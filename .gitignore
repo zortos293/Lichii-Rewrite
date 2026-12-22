@@ -1,0 +1,30 @@
+# Build output
+/build/
+/out/
+/install/
+/.cache/
+/dist/
+CMakeUserPresets.json
+compile_commands.json
+
+# Editors
+/.vscode/
+/.idea/
+/.vs/
+*.swp
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Never commit game data, keys, firmware or captures
+*.keys
+*.nsp
+*.xci
+*.nca
+*.nsz
+*.xcz
+*.nso
+*.nro
+*.rdc
