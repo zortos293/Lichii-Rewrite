@@ -19,6 +19,9 @@ constexpr u64 kStride = 2 * sizeof(u32);
 constexpr u64 kDevice = 0x4e564e44;
 constexpr u32 kHandleLimit = 1 << 18;
 constexpr i32 kNoOpenGlInterop = 4;
+constexpr u32 kGpuNoError = 0;
+constexpr i32 kNoFragmentInterlock = 1;
+constexpr i32 kNoZcull = 2;
 
 enum class DeviceInfo : u32 {
     Major = 0,
@@ -56,10 +59,48 @@ std::optional<u32> DeviceInteger(DeviceInfo item, u32 minor) {
 }
 
 struct QueueBuilder {
+    struct Size {
+        u32 bytes{}, set{};
+        u64 Or(u32 fallback) const { return set ? bytes : fallback; }
+    };
+
     u64 device;
-    i32 flags;
-    i32 priority;
+    u64 memory{};
+    u32 memory_size{};
+    QueueId primary{};
+    i32 flags{}, priority{100};
+    Size command{}, compute{}, control{}, flush{};
+
+    template <Function fn>
+    Size& Field() {
+        using enum Function;
+        if constexpr (fn == QueueBuilderGetCommandMemorySize || fn == QueueBuilderSetCommandMemorySize) {
+            return command;
+        } else if constexpr (fn == QueueBuilderGetComputeMemorySize ||
+                             fn == QueueBuilderSetComputeMemorySize) {
+            return compute;
+        } else if constexpr (fn == QueueBuilderGetControlMemorySize ||
+                             fn == QueueBuilderSetControlMemorySize) {
+            return control;
+        } else {
+            static_assert(fn == QueueBuilderGetCommandFlushThreshold ||
+                          fn == QueueBuilderSetCommandFlushThreshold);
+            return flush;
+        }
+    }
+
+    u64 RequiredMemory() const {
+        constexpr auto page = [](u64 size) { return (size + 0xfff) & ~u64{0xfff}; };
+        constexpr u64 kInterlock = 1024 + 2 * 128 * 4;
+        u64 area = 0x7b00 + ((flags & kNoFragmentInterlock) ? 0 : kInterlock);
+        if (!(flags & kNoZcull)) {
+            area = page(area) + 0x1000;
+        }
+        area += compute.Or(0x40000) / 0x800 * 0x800;
+        return command.Or(0x10000) + control.Or(0x4000) + page(area);
+    }
 };
+static_assert(sizeof(QueueBuilder) == 0x40);
 
 struct BufferBuilder {
     u64 device, pool{};
@@ -368,12 +409,11 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         }
     } else if constexpr (fn == QueueBuilderSetDefaults) {
         const auto device = memory_.Read<u64>(args.b.address);
-        if (!device || !memory_.Write(args.b.address, QueueBuilder{*device, 0, 100})) {
+        if (!device || !memory_.Write(args.b.address, QueueBuilder{*device})) {
             return std::unexpected(Error::InvalidMemory);
         }
-    } else if constexpr (fn == QueueBuilderGetDevice || fn == QueueBuilderGetFlags ||
-                         fn == QueueBuilderGetQueuePriority || fn == QueueBuilderSetFlags ||
-                         fn == QueueInitialize) {
+    } else if constexpr (fn == QueueInitialize ||
+                         kNames[static_cast<u16>(fn)].starts_with("nvnQueueBuilder")) {
         auto builder = memory_.Read<QueueBuilder>(args.b.address);
         if (!builder) {
             return std::unexpected(Error::InvalidMemory);
@@ -384,16 +424,38 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             return give(static_cast<u32>(builder->flags));
         } else if constexpr (fn == QueueBuilderGetQueuePriority) {
             return give(static_cast<u32>(builder->priority));
+        } else if constexpr (fn == QueueBuilderGetMemory) {
+            return give(builder->memory);
+        } else if constexpr (fn == QueueBuilderGetMemorySize) {
+            return give(builder->memory_size);
+        } else if constexpr (fn == QueueBuilderGetQueueMemorySize) {
+            if (!Device(builder->device)) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            if (builder->flags & ~(kNoFragmentInterlock | kNoZcull)) {
+                return Unsupported(fn);
+            }
+            return give(builder->RequiredMemory());
         } else if constexpr (fn == QueueBuilderSetFlags) {
             builder->flags = args.flags;
-            if (!memory_.Write(args.b.address, *builder)) {
-                return std::unexpected(Error::InvalidMemory);
+        } else if constexpr (fn == QueueBuilderSetQueuePriority) {
+            builder->priority = args.priority;
+        } else if constexpr (fn == QueueBuilderSetQueueMemory) {
+            builder->memory = args.memory.address;
+            builder->memory_size = static_cast<u32>(args.size);
+        } else if constexpr (fn == QueueBuilderSetPrimaryQueue) {
+            const auto* primary = FindQueue(args.primary.address);
+            if (args.primary.address && !primary) {
+                return std::unexpected(Error::InvalidObject);
             }
-        } else {
+            builder->primary = primary ? primary->id : QueueId{};
+        } else if constexpr (fn == QueueInitialize) {
             if (!Device(builder->device) || queues_.contains(args.q.address)) {
                 return std::unexpected(Error::InvalidObject);
             }
-            if (builder->flags) {
+            if (builder->flags || builder->priority != 100 || builder->memory || builder->memory_size ||
+                builder->primary != QueueId{} || builder->command.set || builder->compute.set ||
+                builder->control.set || builder->flush.set) {
                 return Unsupported(fn);
             }
             if (!next_queue_) {
@@ -408,6 +470,19 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             }
             queues_.emplace(args.q.address, Queue{id});
             return give(1);
+        } else {
+            auto& size = builder->template Field<fn>();
+            if constexpr (requires { args.size.address; }) {
+                if (!memory_.Write(args.size.address, size.set ? size.bytes : 0u)) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                return give(size.set);
+            } else {
+                size = {static_cast<u32>(args.size), 1};
+            }
+        }
+        if (!memory_.Write(args.b.address, *builder)) {
+            return std::unexpected(Error::InvalidMemory);
         }
     } else if constexpr (fn == MemoryPoolInitialize) {
         const auto builder = memory_.Read<PoolBuilder>(args.b.address);
@@ -649,6 +724,11 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             if (auto result = Submit(*queue, handles, inputs); !result) {
                 return std::unexpected(result.error());
             }
+        } else if constexpr (fn == QueueGetError) {
+            return give(kGpuNoError);
+        } else if constexpr (fn == QueueGetTotalCommandMemoryUsed || fn == QueueGetTotalControlMemoryUsed ||
+                             fn == QueueGetTotalComputeMemoryUsed || fn == QueueResetMemoryUsageCounts) {
+            return give(0);
         } else if constexpr (fn == QueueFinish) {
             if (queue->tail && !replay_.Finished(*queue->tail)) {
                 return Wait{*queue->tail, {}};
@@ -803,6 +883,34 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::QueueBuilderGetDevice{});
     case QueueBuilderGetQueuePriority:
         return route(a64::QueueBuilderGetQueuePriority{});
+    case QueueBuilderSetQueuePriority:
+        return route(a64::QueueBuilderSetQueuePriority{});
+    case QueueBuilderGetCommandMemorySize:
+        return route(a64::QueueBuilderGetCommandMemorySize{});
+    case QueueBuilderSetCommandMemorySize:
+        return route(a64::QueueBuilderSetCommandMemorySize{});
+    case QueueBuilderGetControlMemorySize:
+        return route(a64::QueueBuilderGetControlMemorySize{});
+    case QueueBuilderSetControlMemorySize:
+        return route(a64::QueueBuilderSetControlMemorySize{});
+    case QueueBuilderGetComputeMemorySize:
+        return route(a64::QueueBuilderGetComputeMemorySize{});
+    case QueueBuilderSetComputeMemorySize:
+        return route(a64::QueueBuilderSetComputeMemorySize{});
+    case QueueBuilderGetCommandFlushThreshold:
+        return route(a64::QueueBuilderGetCommandFlushThreshold{});
+    case QueueBuilderSetCommandFlushThreshold:
+        return route(a64::QueueBuilderSetCommandFlushThreshold{});
+    case QueueBuilderSetQueueMemory:
+        return route(a64::QueueBuilderSetQueueMemory{});
+    case QueueBuilderSetPrimaryQueue:
+        return route(a64::QueueBuilderSetPrimaryQueue{});
+    case QueueBuilderGetMemory:
+        return route(a64::QueueBuilderGetMemory{});
+    case QueueBuilderGetMemorySize:
+        return route(a64::QueueBuilderGetMemorySize{});
+    case QueueBuilderGetQueueMemorySize:
+        return route(a64::QueueBuilderGetQueueMemorySize{});
     case QueueInitialize:
         return route(a64::QueueInitialize{});
     case QueueFinalize:
@@ -813,6 +921,16 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::QueueFlush{});
     case QueueFinish:
         return route(a64::QueueFinish{});
+    case QueueGetError:
+        return route(a64::QueueGetError{});
+    case QueueGetTotalCommandMemoryUsed:
+        return route(a64::QueueGetTotalCommandMemoryUsed{});
+    case QueueGetTotalControlMemoryUsed:
+        return route(a64::QueueGetTotalControlMemoryUsed{});
+    case QueueGetTotalComputeMemoryUsed:
+        return route(a64::QueueGetTotalComputeMemoryUsed{});
+    case QueueResetMemoryUsageCounts:
+        return route(a64::QueueResetMemoryUsageCounts{});
     case QueueFenceSync:
         return route(a64::QueueFenceSync{});
     case QueueWaitSync:

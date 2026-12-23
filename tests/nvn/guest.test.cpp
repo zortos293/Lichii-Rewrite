@@ -354,6 +354,125 @@ TEST_CASE("Return bits follow the generated A64 signature") {
     CHECK(m.Call("nvnCommandBufferIsRecording", {kCommand}) == 1);
 }
 
+TEST_CASE("Queue status reads a live queue without issuing, retiring or writing fault info") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    const auto query = m.Lookup("nvnQueueGetError");
+    constexpr auto info = kBuilder + 0x100;
+    constexpr u64 sentinel = 0xdeadbeef01234567;
+    REQUIRE(m.arena->Write(info, sentinel));
+    CHECK(m.Run(query, {kQueue, 0}) == 0);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueSubmitCommands", {kQueue, 0, 0});
+    CHECK(m.Run(query, {kQueue, info}) == 0);
+    REQUIRE_FALSE(m.error);
+    CHECK(m.trace.issued.empty());
+    m.Call("nvnQueueFlush", {kQueue});
+    CHECK(m.Run(query, {kQueue, kCode}) == 0);
+    REQUIRE_FALSE(m.error);
+    CHECK(m.trace.issued.size() == 1);
+    CHECK(m.trace.completed.empty());
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.trace.completed.size() == 1);
+    CHECK(m.Run(query, {kQueue, info}) == 0);
+    REQUIRE_FALSE(m.error);
+    const auto old = m.arena->Read<QueueId>(kQueue);
+    REQUIRE(old);
+    m.Call("nvnQueueFinalize", {kQueue});
+    CHECK(m.Run(query, {kQueue, info}) == kQueue);
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.Call("nvnQueueInitialize", {kQueue, kBuilder}) == 1);
+    CHECK(m.Call("nvnQueueGetError", {kQueue, info}) == 0);
+    REQUIRE(m.arena->Write(kQueue, *old));
+    CHECK(m.Run(query, {kQueue, info}) == kQueue);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.arena->Read<u64>(info) == sentinel);
+}
+
+TEST_CASE("A failed replay stops queue status instead of reporting a GPU result") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    RecordColors(m);
+    const auto query = m.Lookup("nvnQueueGetError");
+    m.trace.unavailable = true;
+    const auto pumped = m.guest.Pump();
+    REQUIRE_FALSE(pumped);
+    CHECK(pumped.error() == Error::InvalidMemory);
+    CHECK(m.Run(query, {kQueue, kBuilder}) == kQueue);
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(m.trace.issued.empty());
+}
+
+TEST_CASE("Queue builder size overrides are independent, including explicit zero") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr auto output = kBuilder + 0x80;
+    constexpr auto other = kQueue + 0x1000;
+    const auto command = m.Lookup("nvnQueueBuilderGetCommandMemorySize");
+    REQUIRE(m.arena->Write(output, ~u64{}));
+    CHECK(m.Run(command, {kBuilder, output}) == 0);
+    REQUIRE_FALSE(m.error);
+    CHECK(m.arena->Read<u64>(output) == 0xffffffff00000000);
+    m.Call("nvnQueueBuilderSetCommandMemorySize", {kBuilder, 0});
+    m.Call("nvnQueueBuilderSetComputeMemorySize", {kBuilder, 0x1ffffffff});
+    CHECK(m.Run(command, {kBuilder, output}) == 1);
+    CHECK(m.arena->Read<u32>(output) == 0);
+    CHECK(m.Call("nvnQueueBuilderGetComputeMemorySize", {kBuilder, output}) == 1);
+    CHECK(m.arena->Read<u32>(output) == 0xffffffff);
+    CHECK(m.Call("nvnQueueBuilderGetControlMemorySize", {kBuilder, output}) == 0);
+    CHECK(m.arena->Read<u32>(output) == 0);
+    CHECK(m.Run(command, {kBuilder, kCode}) == kBuilder);
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(m.Run(command, {kStack - 8, output}) == kStack - 8);
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnQueueInitialize"), {other, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    CHECK(m.Run(command, {kBuilder, output}) == 0);
+    REQUIRE_FALSE(m.error);
+    CHECK(m.Call("nvnQueueInitialize", {other, kBuilder}) == 1);
+}
+
+TEST_CASE("Queue memory requirements use the device defaults, not the caller's allocation") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    const auto required = m.Lookup("nvnQueueBuilderGetQueueMemorySize");
+    CHECK(m.Run(required, {kBuilder}) == 0x5e000);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueBuilderSetQueueMemory", {kBuilder, kGpu, 0x7000});
+    CHECK(m.Call("nvnQueueBuilderGetMemory", {kBuilder}) == kGpu);
+    CHECK(m.Call("nvnQueueBuilderGetMemorySize", {kBuilder}) == 0x7000);
+    m.Call("nvnQueueBuilderSetQueuePriority", {kBuilder, 37});
+    CHECK(m.Call("nvnQueueBuilderGetQueuePriority", {kBuilder}) == 37);
+    m.Run(m.Lookup("nvnQueueBuilderSetPrimaryQueue"), {kBuilder, kCommand});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnQueueBuilderSetPrimaryQueue", {kBuilder, kQueue});
+    CHECK(m.Run(required, {kBuilder}) == 0x5e000);
+    m.Call("nvnQueueBuilderSetFlags", {kBuilder, 2});
+    m.Call("nvnQueueBuilderSetCommandMemorySize", {kBuilder, 0x30000});
+    m.Call("nvnQueueBuilderSetComputeMemorySize", {kBuilder, 0x507ff});
+    m.Call("nvnQueueBuilderSetControlMemorySize", {kBuilder, 0x7000});
+    m.Call("nvnQueueBuilderSetCommandFlushThreshold", {kBuilder, 0x9000});
+    CHECK(m.Run(required, {kBuilder}) == 0x90000);
+    m.Call("nvnQueueBuilderSetFlags", {kBuilder, 0x80});
+    CHECK(m.Run(required, {kBuilder}) == kBuilder);
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    CHECK(m.Call("nvnQueueBuilderGetMemory", {kBuilder}) == 0);
+    CHECK(m.Call("nvnQueueBuilderGetQueuePriority", {kBuilder}) == 100);
+    CHECK(m.Run(required, {kBuilder}) == 0x5e000);
+    m.Call("nvnQueueFinalize", {kQueue});
+    for (auto name : {"nvnQueueResetMemoryUsageCounts", "nvnQueueGetTotalCommandMemoryUsed",
+                      "nvnQueueGetTotalComputeMemoryUsed", "nvnQueueGetTotalControlMemoryUsed"}) {
+        CAPTURE(name);
+        CHECK(m.Run(m.Lookup(name), {kQueue}) == kQueue);
+        CHECK(m.error == Error::InvalidObject);
+    }
+}
+
 TEST_CASE("Queue waits survive sync reuse and cannot retire without renderer completion") {
     Machine m;
     m.Start();
@@ -1600,6 +1719,28 @@ TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots thro
         m.Call("nvnQueueFinalize", {kQueue});
         CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
     }
+}
+
+TEST_CASE("Amberlith judges its compiled queue builder and memory usage queries", "[.amberlith]") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    for (u64 offset : {0xe5e30u, 0xe2a70u}) {
+        CAPTURE(offset);
+        cpu::Registers regs{};
+        regs.pc = image + offset;
+        regs.sp = kStack - 0x1000;
+        regs.x[24] = image + 0x20b000;
+        m.calls.clear();
+        m.RunRegisters(regs);
+        REQUIRE_FALSE(m.error);
+        CHECK(regs.x[2] == 1);
+        CHECK(regs.x[3] == 1);
+        CHECK(regs.x[4] == 0);
+    }
+    REQUIRE(m.calls.size() == 14);
+    CHECK(m.calls.back() == Function::QueueGetTotalComputeMemoryUsed);
 }
 
 TEST_CASE("Amberlith judges its compiled texture builder and view queries", "[.amberlith]") {
