@@ -110,7 +110,11 @@ TEST_CASE("Both generated SVC tables carry split inputs, outputs and named refus
         CHECK(caller.Call(0x10)[0] == 1);
         caller.Check(0x0d, {kCurrentThread.value, 36});
         CHECK(caller.Call(0x0c, {0, kCurrentThread.value})[1] == 36);
+        caller.Check(0x0f, {kCurrentThread.value, 0xfffffffe, 0});
+        CHECK(caller.Call(0x10)[0] == 0);
         caller.Check(0x18, {0, 0, 0, 0}, kTimedOut);
+        caller.Check(0x19, {caller.handle.value});
+        caller.Check(0x18, {0, 0, 0, a64 ? 1ULL << 32 : 1}, kCancelled);
         caller.Check(0x33, {}, kNotImplemented);
         caller.Check(0x1234, {}, kNotImplemented);
     }
@@ -120,6 +124,30 @@ TEST_CASE("Both generated SVC tables carry split inputs, outputs and named refus
         REQUIRE(found != missing.end());
         CHECK(found->count >= 2);
     }
+}
+
+TEST_CASE("Process information uses the arena accounting and the live thread limit") {
+    Caller caller;
+    const auto info = [&](InfoType type) {
+        auto result = caller.Call(0x29, {0, static_cast<u32>(type), kCurrentProcess.value});
+        REQUIRE(result[0] == 0);
+        return result[1];
+    };
+    const auto usage = caller.arena->Accounting();
+    CHECK(info(InfoType::TotalMemorySize) == usage.total);
+    CHECK(info(InfoType::UsedMemorySize) == usage.used);
+    CHECK(info(InfoType::FreeThreadCount) == 1);
+    CHECK(info(InfoType::StackRegionAddress) == caller.arena->Regions().stack.address);
+    CHECK(info(InfoType::StackRegionSize) == caller.arena->Regions().stack.size);
+    const auto limits = caller.Call(0x29, {0, 9});
+    REQUIRE(limits[0] == 0);
+    CHECK(caller.Call(0x30, {0, limits[1], 1})[1] == 2);
+    CHECK(caller.Call(0x31, {0, limits[1], 1})[1] == 1);
+    CHECK(caller.Call(0x37, {0, limits[1], 1})[1] == 1);
+    caller.Check(0x30, {0, limits[1], 5}, kInvalidEnumValue);
+    caller.Check(0x16, {limits[1]});
+    caller.Check(0x30, {0, limits[1], 1}, kInvalidHandle);
+    caller.Check(0x29, {0, 11, 0, 4}, kInvalidCombination);
 }
 
 TEST_CASE("Amberlith svc: open two event pairs, waits, cancellation and handle lifetime") {

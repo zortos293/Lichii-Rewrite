@@ -38,9 +38,19 @@ TEST_CASE("Recompiled A64 enters with real TLS and reaches sm: through both IPC 
                               AddImmediate(2, 19, 0),
                               Svc(0x22),
                               Store(0, 20, 72),
+                              AddImmediate(1, 21, 0),
+                              Svc(0x24),
+                              Store(1, 20, 80),
+                              Movz(1, 18),
+                              AddImmediate(2, 21, 0),
+                              Movz(3, 0),
+                              Svc(0x29),
+                              Store(0, 20, 88),
+                              Store(1, 20, 96),
                               Svc(7),
                               Brk(1)};
     Program program{code};
+    program.initial.x[21] = kCurrentProcess.value;
     auto& memory = program.process->Memory();
     REQUIRE(memory.Write(kData + 0x100, "sm:"));
     REQUIRE(memory.Write(kData + 0x1000, std::array<u32, 4>{17, 2, 0x003a6d73, 0}));
@@ -49,6 +59,10 @@ TEST_CASE("Recompiled A64 enters with real TLS and reaches sm: through both IPC 
     REQUIRE_FALSE(weak.expired());
     program.Run();
     REQUIRE_FALSE(program.guest->Fault());
+    REQUIRE_FALSE(weak.expired());
+    CHECK(program.Read(80) == 81);
+    CHECK(program.Read(88) == 0);
+    CHECK(program.Read(96) == 0);
     CHECK(program.Read(0) != 0);
     CHECK(program.Read(0) == program.Read(16));
     CHECK(memory.Query(program.Read(8)).type == MemoryType::ThreadLocal);
@@ -136,6 +150,8 @@ TEST_CASE("Direct launch refuses checked-only or A32 and never widens a partial 
                               Store(0, 20),           Svc(7)};
     Program checked{code, {.minimum_host_page = 16384}};
     CHECK(checked.guest->Start(checked.initial) == kInvalidState);
+    Program no_id{code, {.direct_cpu = true}, true, 0};
+    CHECK(no_id.guest->Start(no_id.initial) == kInvalidState);
     Program a32{code, {.direct_cpu = true}, false};
     CHECK(a32.guest->Start(a32.initial) == kInvalidState);
     Program large{code, {.minimum_host_page = 16384, .direct_cpu = true}};

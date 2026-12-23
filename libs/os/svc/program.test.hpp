@@ -19,13 +19,14 @@ constexpr u32 kReadTls = 0xd53bd069;
 
 struct Program {
     explicit Program(std::span<const u32> code, memory::Options options = {.direct_cpu = true},
-                     bool a64 = true) {
+                     bool a64 = true, u64 process_id = 81) {
         auto arena = memory::Arena::Create(32, options);
         REQUIRE(arena);
         const auto bytes = std::span{reinterpret_cast<const u8*>(code.data()), code.size_bytes()};
         REQUIRE(arena->Map(kCode, kSize, MemoryType::Code, MemoryPermission::ReadExecute, bytes).Ok());
         REQUIRE(arena->Map(kData, kSize, MemoryType::CodeData, MemoryPermission::ReadWrite).Ok());
         auto limits = arena->Limits();
+        ProcessInfo info{.id = process_id, .name = "test", .is_64bit = a64};
         if (arena->CpuBase() && a64) {
             const std::array images{cpu::CodeImage{kCode, kSize, {}}};
             auto backend = cpu::Process::Create({.model = cpu::Model::CortexA57,
@@ -33,11 +34,10 @@ struct Program {
                                                  .arena = {arena->CpuBase(), 32},
                                                  .modules = images});
             REQUIRE(backend.has_value());
-            process = MakeRef<Process>(ProcessInfo{.id = 81, .name = "test"}, std::move(arena), limits);
+            process = MakeRef<Process>(info, std::move(arena), limits);
             process->AttachCpu(std::move(*backend));
         } else {
-            process =
-                MakeRef<Process>(ProcessInfo{.name = "test", .is_64bit = a64}, std::move(arena), limits);
+            process = MakeRef<Process>(info, std::move(arena), limits);
         }
         service::InstallFamilies(*registry);
         guest = std::make_unique<Guest>(process, registry);

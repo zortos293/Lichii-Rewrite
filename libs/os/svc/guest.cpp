@@ -27,8 +27,8 @@ Guest::~Guest() {
 
 Result Guest::Start(cpu::Registers initial, i32 priority, i32 core) {
     auto& kernel = *kernel_;
-    if (kernel.started || !kernel.registry || !kernel.process->Info().is_64bit || !kernel.arena ||
-        !kernel.arena->CpuBase()) {
+    if (kernel.started || !kernel.registry || !kernel.process->Info().id ||
+        !kernel.process->Info().is_64bit || !kernel.arena || !kernel.arena->CpuBase()) {
         return kInvalidState;
     }
     kernel.started = true;
