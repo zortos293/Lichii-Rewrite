@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <barrier>
 #include <chrono>
@@ -9,6 +10,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "cpu/aot/builder.hpp"
 #include "cpu/core/process.hpp"
 #include "cpu/testing/a64.hpp"
 #include "cpu/testing/guest.hpp"
@@ -174,6 +176,183 @@ TEST_CASE("All 64 dynamic image slots can be unmapped and reused", "[cpu]") {
         CHECK_FALSE((*process)->Map({kBase + 64 * 4096, 8, {}}));
         for (u32 i = 0; i < 64; ++i)
             (*process)->Unmap(kBase + i * 4096);
+    }
+}
+
+class PendingModule {
+public:
+    PendingModule(RecompiledProcess& process, const ProcessConfig& config)
+        : process_(process), generation_(process.Generation()) {
+        auto worker = aot::Start(config, generation_, [&](u64, LxSnxModule* module) {
+            module_.reset(module);
+            return true;
+        });
+        REQUIRE(worker.joinable());
+        worker.join();
+        REQUIRE(module_);
+    }
+
+    bool Publish() {
+        if (!process_.Publish(generation_, module_.get()))
+            return false;
+        module_.release();
+        return true;
+    }
+
+private:
+    RecompiledProcess& process_;
+    u64 generation_;
+    std::unique_ptr<LxSnxModule, decltype(&lx_snx_module_free)> module_{nullptr, lx_snx_module_free};
+};
+
+TEST_CASE("A mapped image can publish across unrelated changes but not an edit or a remap", "[cpu]") {
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    memory.Commit(kFar, 0x4000);
+    memory.Write(kBase, {Movz(0, 42), Svc(0), kReturn});
+    const std::array entries{kBase};
+    const std::array modules{CodeImage{kBase, 12, entries}};
+    auto created = RecompiledProcess::Create({Model::CortexA57, Isa::A64, memory.arena(), {}});
+    REQUIRE(created);
+    auto& process = **created;
+    REQUIRE(process.Map(modules.front()));
+    REQUIRE(process.Map({kFar, 12, {}}));
+    PendingModule pending(process, {Model::CortexA57, Isa::A64, memory.arena(), modules});
+    SECTION("unrelated map") {
+        REQUIRE(process.Map({kFar + 4096, 12, {}}));
+    }
+    SECTION("unrelated invalidation") {
+        process.Invalidate(kFar, 4);
+    }
+    SECTION("unrelated unmap") {
+        process.Unmap(kFar);
+    }
+    SECTION("edit crossing the image boundary") {
+        process.Invalidate(kBase - 4, 5);
+        REQUIRE_FALSE(pending.Publish());
+        return;
+    }
+    SECTION("remap at the same address") {
+        process.Unmap(kBase);
+        REQUIRE_FALSE(pending.Publish());
+        REQUIRE(process.Map(modules.front()));
+        REQUIRE_FALSE(pending.Publish());
+        return;
+    }
+    REQUIRE(pending.Publish());
+    ScriptedHost host;
+    Registers registers{.pc = kBase};
+    process.NewThread(host)->Run(registers);
+    CHECK_FALSE(host.exception);
+    CHECK(registers.x[0] == 42);
+    CHECK(process.GetStats().misses == 0);
+}
+
+TEST_CASE("The public process reuses a dynamic image at the same address", "[cpu]") {
+    namespace fs = std::filesystem;
+    using namespace std::chrono_literals;
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    memory.Write(kBase, {Movz(0, 42), Svc(0), kReturn});
+    const std::array entries{kBase};
+    const auto directory =
+        fs::temp_directory_path() / ("lichii-remap-" + std::to_string(std::random_device{}()));
+    REQUIRE(fs::create_directory(directory));
+    auto process = Process::Create({Model::CortexA57, Isa::A64, memory.arena(), {}, directory});
+    REQUIRE(process);
+    const CodeImage image{kBase, 12, entries};
+    REQUIRE((*process)->Map(image));
+    const auto cached = [&] {
+        const auto nro = directory / "nro";
+        return fs::exists(nro) && std::ranges::any_of(fs::directory_iterator(nro), [](const auto& entry) {
+                   return fs::exists(entry.path() / "aot.cache");
+               });
+    };
+    const auto until = std::chrono::steady_clock::now() + 20s;
+    while (!cached() && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(1ms);
+    REQUIRE(cached());
+    (*process)->Unmap(kBase);
+    ScriptedHost host;
+    auto thread = (*process)->NewThread(host);
+    for (u32 i = 1; i <= 64; ++i) {
+        REQUIRE((*process)->Map(image));
+        REQUIRE((*process)->GetStats().cached == i);
+        Registers registers{.pc = kBase};
+        thread->Run(registers);
+        REQUIRE_FALSE(host.exception);
+        REQUIRE(registers.x[0] == 42);
+        (*process)->Unmap(kBase);
+    }
+    CHECK((*process)->GetStats().misses == 0);
+    CHECK((*process)->GetStats().functions == 0);
+    process->reset();
+    Registers registers{.pc = kBase};
+    thread->Run(registers);
+    REQUIRE(host.exception);
+    CHECK(host.exception->kind == Exception::Kind::InstructionAbort);
+    thread.reset();
+    fs::remove_all(directory);
+}
+
+TEST_CASE("A suspended caller cannot reuse the previous page after a remap", "[cpu]") {
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    memory.Commit(kFar, 0x4000);
+    memory.Write(kBase, {kCallX1, Svc(1), kCallX1, Svc(0)});
+    memory.Write(kFar, {Movz(0, 7), kReturn});
+    const std::array modules{CodeImage{kBase, 16, {}}};
+    auto process = RecompiledProcess::Create({Model::CortexA57, Isa::A64, memory.arena(), modules});
+    REQUIRE(process);
+    const std::array entries{kFar};
+    const std::array dynamic{CodeImage{kFar, 8, entries}};
+    REQUIRE((*process)->Map(dynamic.front()));
+    PendingModule pending(**process, {Model::CortexA57, Isa::A64, memory.arena(), dynamic});
+    REQUIRE(pending.Publish());
+    std::barrier ready(2);
+    ScriptedHost host;
+    u64 first{};
+    host.svc = [&](Registers& state, u32 number) {
+        if (!number)
+            return Next::Exit;
+        first = state.x[0];
+        ready.arrive_and_wait();
+        ready.arrive_and_wait();
+        return Next::Resume;
+    };
+    Registers registers{.x = {0, kFar}, .pc = kBase};
+    std::jthread caller([&] { (*process)->NewThread(host)->Run(registers); });
+    ready.arrive_and_wait();
+    (*process)->Unmap(kFar);
+    memory.Write(kFar, {Movz(0, 42), kReturn});
+    const auto remapped = (*process)->Map({kFar, 8, {}});
+    ready.arrive_and_wait();
+    caller.join();
+    REQUIRE(remapped);
+    REQUIRE_FALSE(host.exception);
+    CHECK(first == 7);
+    CHECK(registers.x[0] == 42);
+}
+
+TEST_CASE("A startup group checks all its images but not dynamic code in a gap", "[cpu]") {
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    memory.Write(kBase, {Movz(0, 7), Svc(0), kReturn});
+    memory.Write(kBase + 8192, {Movz(0, 42), Svc(0), kReturn});
+    const std::array first{kBase}, last{kBase + 8192};
+    const std::array modules{CodeImage{kBase, 12, first}, CodeImage{kBase + 8192, 12, last}};
+    const ProcessConfig config{Model::CortexA57, Isa::A64, memory.arena(), modules};
+    auto process = RecompiledProcess::Create(config);
+    REQUIRE(process);
+    PendingModule pending(**process, config);
+    REQUIRE((*process)->Map({kBase + 4096, 12, {}}));
+    SECTION("a later startup image was invalidated") {
+        (*process)->Invalidate(kBase + 8192, 4);
+        CHECK_FALSE(pending.Publish());
+    }
+    SECTION("only the gap changed") {
+        (*process)->Invalidate(kBase + 4096, 4);
+        CHECK(pending.Publish());
     }
 }
 

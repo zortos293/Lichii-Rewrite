@@ -149,6 +149,10 @@ void lx_snx_module_free(LxSnxModule* module) {
     snx_recompiled_free(module);
 }
 
+void lx_snx_module_range(const LxSnxModule* module, uint64_t* start, uint64_t* end) {
+    snx_recompiled_range(module, start, end);
+}
+
 int lx_snx_module_cached(const LxSnxModule* module) {
     return snx_recompiled_functions(module) != 0 && snx_recompiled_x64_functions(module) == 0;
 }
