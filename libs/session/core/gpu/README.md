@@ -1,4 +1,4 @@
-# Guest NVN calls in a headless session
+# Guest NVN calls and presentation
 
 The session looks for a defined, public A64 `nvnBootstrapLoader` function. The loader
 reads the NRO's MOD0 dynamic table, including the ELF64 symbol count from `DT_HASH`.
@@ -16,10 +16,36 @@ routes need no stack arguments. Only a successful call updates X0.
 
 Register the G6 tracker **before** entering the CPU, even with lazy Vulkan creation.
 C2 holds the registration for the duration of a guest run, including during SVCs.
-The first matching call opens a surface-free device on one owner thread. A program
-that never calls NVN needs no Vulkan driver. The session keeps VI's display endpoint
-for this opening. There is no window acquisition, refresh clock or presentation here.
-Headless Vulkan rejects presentation, and this path never signals `Presented`.
+The first matching call opens Vulkan on one owner thread. A program that never
+calls NVN needs no Vulkan driver. By default `session::Guest` uses a surface-free
+device and no window resolver. Headless sessions cannot initialize an NVN window
+and never call `Present` or signal `Presented`.
+
+## Windowed launch
+
+Supply the initial `LxSurface` to `session::Guest` before `Start`. Keep the external
+parent alive through `Join`. The graphics owner creates and polls a
+[host window](../../../host/window/README.md), resizes the renderer from its drawable
+size at presentation and releases Vulkan before losing the native surface. A close
+request or surface loss stops the guest through `WaitUntil`. Surface replacement
+during a run is not supported.
+
+The session retains the VI endpoint registered for this process. A separate 60 Hz
+clock signals `Vsync` at VI's emulated refresh rate, including before the first NVN
+call. The native pointer must identify an aligned A64 libnx
+[NWindow](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/include/switch/display/native_window.h#L17-L21)
+with [NWin magic](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/display/native_window.c#L61-L92)
+and a created, initialized
+[Binder](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/include/switch/display/binder.h#L8-L14).
+The signed binder ID at byte 12 must resolve via `FindWindow`. The VI parcel's ID
+at byte 24 is not the native object. See the [libnx notice](../../../os/service/vi/README.md#sources).
+No commercial native-window layout is inferred.
+
+On an ordered queue completion, the session checks the opening again and calls
+`VulkanRenderer::Present`. Only a successful `PresentImage` with an accepted
+`vkQueuePresentKHR` and a completed source blit fence signals `Presented`. That is
+source completion, not proof of scanout. A stale opening, suspended surface,
+retry or Vulkan failure stops this path without that signal.
 
 ## Memory and completion
 
@@ -51,9 +77,16 @@ uniform upload and tests pool protection before and after finalization. Another 
 issues rejected IPC requests and resizes its heap. Additional modes test stopping a
 live caller, a bad pointer and a failed renderer mapping.
 
+`tests/session-gpu/window` compiles a separate synthetic C++26 A64 NRO. It opens VI
+over HIPC, waits on refresh, constructs a libnx-layout prefix from the returned
+parcel and resets the presenting event after each present. It rotates two filled
+textures, closes and reopens VI, renders a red clear and verifies the result on
+the Xvfb root window under lavapipe. Other modes check stale acquisition, parcel
+rejection, headless refusal and destruction of the X11 parent while waiting on VI.
+
 Set `LICHII_AMBERLITH_NRO` as in [the public runner](../../../../tests/amberlith/README.md)
 to also check installation against the pinned NRO. The export test is not a suite run.
 The [public layer](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/layer.c#L270-L318)
 uses the two-stage resolver. The session uses the [guest adapter](../../../gpu/nvn/guest/README.md)
 and its API 55.8 configuration. It cannot draw deko3d commands or supply missing
-texture, program or window state.
+texture or program state.

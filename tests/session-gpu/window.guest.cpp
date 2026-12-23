@@ -156,6 +156,13 @@ extern "C" void Boot() {
     Call("nvnQueuePresentTexture", &queue, &window, index);
     Svc<0x17>(reopened);
     Call("nvnWindowFinalize", &window);
+    if (mode == 4) {
+        const auto vsync = vi.Send(vi.app, 5202, 2);
+        for (;;) {
+            Svc<0x18>(0, reinterpret_cast<u64>(&vsync), 1, 2'000'000'000);
+            Svc<0x17>(vsync);
+        }
+    }
     Svc<7>(0);
 }
 

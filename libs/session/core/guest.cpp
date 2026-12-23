@@ -162,10 +162,21 @@ std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegis
 }
 
 bool Guest::WaitUntil(Clock::time_point deadline) {
-    if (run_ && run_->graphics.Closed()) {
-        run_->guest.Stop();
+    if (!run_ || surface_.kind == LX_SURFACE_NONE) {
+        return !run_ || run_->guest.Wait(deadline);
     }
-    return !run_ || run_->guest.Wait(deadline);
+    for (;;) {
+        if (run_->graphics.Closed()) {
+            run_->guest.Stop();
+        }
+        const auto check = Clock::now() + std::chrono::milliseconds{20};
+        if (deadline <= check) {
+            return run_->guest.Wait(deadline);
+        }
+        if (run_->guest.Wait(check)) {
+            return true;
+        }
+    }
 }
 
 void Guest::Stop() {

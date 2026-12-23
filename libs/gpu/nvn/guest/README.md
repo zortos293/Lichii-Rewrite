@@ -1,8 +1,8 @@
 # Switch 1 A64 NVN calls
 
 `Guest` owns one address space's recorder, mapped resources, [textures](../texture/README.md),
-replay, queues and syncs.
-Serialize access on the renderer owner thread. No emulator session installs it yet.
+replay, queues, syncs and one live window.
+The [session](../../../session/core/gpu/README.md) serializes access on the renderer owner thread.
 The [test host](machine.test.hpp) uses the real CPU and OS arena. Its two backends
 are a [trace](../../../../tests/nvn/guest.test.cpp) and
 [Vulkan on lavapipe](../../../../tests/nvn/clear.test.cpp).
@@ -53,7 +53,7 @@ target or program from a title. Use a new program key per specialization.
 does not signal completion. `QueueFenceSync` fences the queue's current tail,
 including an empty submission for a new queue. `QueueWaitSync` inserts a GPU
 dependency. `QueueFinish` and a nonzero `SyncWait` can return a `Wait`. Park that
-CPU thread, releasing its core. A missing timeout means queue finish; a sync timeout
+CPU thread, releasing its core. A missing timeout means a queue marker; a sync timeout
 is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
 
 1. Check `Guest::Pump()` and stop on error or renderer failure. A failed generation
@@ -65,6 +65,23 @@ is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
 3. On completion or timeout, call `Resume` with the saved wait, original frame
    and deadline status. Only copy X0 and resume if it returns true. Do not spin on
    blocked queues. Drain or stop the device before destroying outstanding leases.
+
+## Windows
+
+Pass a `WindowSystem` only when presentation is available. Its resolver reads the
+native object through checked guest memory and returns the signed ID of a live
+opening. The adapter never interprets it as a host handle. Initialization fixes the
+opening and pins each distinct, non-overlapping RGBA8 texture. Builder setters copy
+up to four texture addresses, not the guest array pointer. A builder can describe
+other intervals, but only interval one and full-image SDR presentation are supported.
+
+`WindowAcquireTexture` and `QueueAcquireTexture` rotate through the active slots.
+Only free slots are returned, so a supplied sync is already satisfied. An invalid
+output address consumes no slot. `QueuePresentTexture` accepts an acquired slot and
+returns a `Wait` for an ordered submission. On completion the adapter refreshes
+the image generation and calls `WindowSystem::Present`. Only success releases that
+slot. Stop on failure. Finalization can release a stale opening, but not an in-flight
+presentation. Never reuse a resolved ID across VI close and reopen.
 
 ## Reproduce the guest boundary
 
@@ -105,6 +122,12 @@ It checks every pixel returned by the guest against Amberlith's
 [red and mid-red cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3861-L3867).
 The default Linux `tests/nvn/readback` needs no NRO. It uses synthetic A64 calls to
 check scissored clears, target switches and packed subrectangles on lavapipe.
+
+The optional trace also runs the compiled
+[Acquire](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3328-L3343)
+routine at image offset `0xe4320` twice. It uses `BringUp`'s queue and first target,
+a supplied second texture and a simulated native opening. It checks return indices
+0 and 1, not rendering or a full window case.
 
 ## Sources
 
