@@ -15,11 +15,11 @@ surface or guest arena goes away.
 2. Map each fresh pool ID once. Outside CPU execution, call `WillWrite` **before**
    a host write. Use `WillRead` before a CPU read. `Resolve` lands pending work and
    returns the current generation for one checked pool range. Stop on `Failure()`.
-3. In the composition layer, specialize each shader with `Caps().ShaderCaps(stage)`.
-   Register only trusted G3 output. Give each new combination of specialized modules and
-   layout a fresh program key. Supply its complete push byte count, including gaps.
-   This path accepts up to 128 bytes in whole words. The caller owns the correspondence
-   between the declared range and shader code. G7 owns the imported modules.
+3. Specialize each shader with `Renderer::ShaderCaps(stage)`. Only vertex, fragment and
+   compute return capabilities. Use `Renderer::RegisterGraphics` for trusted vertex and
+   fragment output. Both resource lists must be empty. Graphics and compute share one
+   program key space. Use a fresh key per specialization and layout. G7 owns imported
+   modules, even if the second import fails. See the [registration contract](../../../../docs/adr/gpu-contracts.md#translation-and-binding).
 4. Supply the replay resource provider. Pin buffer ranges, upload storage and image
    mappings through retirement, including while a queue is blocked. Return `Resolve`'s
    current generation at execution. `Written` reports replay order, not completed
@@ -40,6 +40,12 @@ or host access can force earlier work to land first. Each image write goes throu
 staging, Vulkan readback, fence wait, invalidation, conversion and a generation-checked
 G6 write. G6 handles buffer copies and their fences. A failed command stops the renderer.
 Do not retire failed work. Drain or stop the device before discarding replay's leases.
+
+Registration accepts whole words from 0 through 128 bytes. It does not reflect SPIR-V.
+Supply the same number of bytes on every draw. The pinned translator's
+[default Maxwell graphics layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/pipeline.c#L691-L697)
+reserves 128 bytes. The 64-byte range in the triangle test covers that specific pair of
+shaders, not every program. An empty descriptor list does not imply zero push bytes.
 
 ## Scope and verification
 
@@ -94,10 +100,12 @@ The test supplies synthetic Switch 1 command frames, GPU addresses and a one-slo
 allocator. It uses a real memory arena, pins, recorder, replay, shader translator, pipeline
 cache and Vulkan queue on lavapipe. The synthetic Maxwell vertex program uses vertex ID
 bits to select the signs of X and Y. It emits `(-1,-1)`, `(1,-1)`, `(-1,1)` at Z = -1.
-The vertex push selects clipping or depth adjustment. The test overwrites that word after
-each submit, compares every pixel against a pixel-center triangle equation and scissor,
-then checks the Xvfb screen independently. The compute shader has no observable output;
-that test checks dispatch and retirement only.
+The test registers through `Renderer`, destroys the shader cache and clears the original
+hashes before drawing. It repeats with 64- and 128-byte push ranges. The vertex push
+selects clipping or depth adjustment. The test overwrites that word after each submit,
+compares every pixel against a pixel-center triangle equation and scissor, then checks
+the Xvfb screen independently. The compute shader has no observable output; that test
+checks dispatch and retirement only.
 
 The synthetic instruction encodings and push layout use the pinned ScarletNX
 [Maxwell decoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm53.decode),

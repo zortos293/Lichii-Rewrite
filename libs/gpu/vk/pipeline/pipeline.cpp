@@ -16,7 +16,7 @@
 namespace lichii::gpu::vk {
 namespace {
 
-VkShaderStageFlagBits StageFlag(shader::Stage stage) {
+std::optional<VkShaderStageFlagBits> StageFlag(shader::Stage stage) {
     switch (stage) {
     case shader::Stage::Vertex:
         return VK_SHADER_STAGE_VERTEX_BIT;
@@ -25,7 +25,7 @@ VkShaderStageFlagBits StageFlag(shader::Stage stage) {
     case shader::Stage::Compute:
         return VK_SHADER_STAGE_COMPUTE_BIT;
     default:
-        throw Error{"unsupported pipeline stage", VK_ERROR_FEATURE_NOT_PRESENT};
+        return std::nullopt;
     }
 }
 
@@ -397,18 +397,29 @@ std::expected<std::unique_ptr<Pipelines>, Error> Pipelines::Open(const Device& d
     return std::unexpected(error);
 }
 
+std::optional<shader::HostCaps> Pipelines::ShaderCaps(shader::Stage stage) const {
+    const auto flag = StageFlag(stage);
+    if (!flag) {
+        return std::nullopt;
+    }
+    return cache->device.Caps().ShaderCaps(*flag);
+}
+
 std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stage,
                                                               const shader::HostCaps& caps,
                                                               const shader::Translated& translated) try {
     const auto& device = cache->device;
     const auto flag = StageFlag(stage);
-    if (caps != device.Caps().ShaderCaps(flag)) {
+    if (!flag) {
+        throw Error{"unsupported pipeline stage", VK_ERROR_FEATURE_NOT_PRESENT};
+    }
+    if (caps != device.Caps().ShaderCaps(*flag)) {
         throw Error{"shader capabilities mismatch", VK_ERROR_FEATURE_NOT_PRESENT};
     }
-    if (!HasMain(translated.spirv, flag, device.Caps().properties.limits)) {
+    if (!HasMain(translated.spirv, *flag, device.Caps().properties.limits)) {
         throw Error{"missing SPIR-V stage entry point", VK_ERROR_INITIALIZATION_FAILED};
     }
-    Source source{flag, translated.spirv, {}};
+    Source source{*flag, translated.spirv, {}};
     for (const auto& resource : translated.resources) {
         source.slots.push_back(Describe(device, resource));
     }
@@ -423,7 +434,7 @@ std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stag
         info.pCode = it->first.words.data();
         const auto module = CreateHandle<VkShaderModule>("shader module", device.Api().vkCreateShaderModule,
                                                          device.Handle(), &info, nullptr);
-        shader = {this, module, flag, it->first.slots};
+        shader = {this, module, *flag, it->first.slots};
         ++cache->stats.shader_modules;
         shader.words = it->first.words;
     }

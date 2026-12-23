@@ -133,12 +133,15 @@ Result Recorder::Execute(const Binding& args) {
         if (!memory_.Write(args.b.address, *builder)) {
             return std::unexpected(Error::InvalidMemory);
         }
-    } else if constexpr (fn == MemoryPoolGetFlags || fn == MemoryPoolGetSize) {
+    } else if constexpr (fn == MemoryPoolGetFlags || fn == MemoryPoolGetSize ||
+                         fn == MemoryPoolSetDebugLabel) {
         const auto* pool = pools_.Find(args.p.address);
         if (!pool) {
             return std::unexpected(Error::InvalidObject);
         }
-        if constexpr (fn == MemoryPoolGetSize) {
+        if constexpr (fn == MemoryPoolSetDebugLabel) {
+            return 0;
+        } else if constexpr (fn == MemoryPoolGetSize) {
             return pool->description.storage.size;
         }
         return static_cast<u32>(pool->description.flags);
@@ -160,15 +163,24 @@ Result Recorder::Execute(const Binding& args) {
         buffers_.insert_or_assign(args.cb.address, Buffer{args.cb.address, object.id});
         return 1;
     } else {
-        const auto it = buffers_.find(args.cb.address);
-        if (it == buffers_.end() || memory_.Read<u64>(args.cb.address) != it->second.id) {
+        const auto command_buffer = [&] {
+            if constexpr (fn == CommandBufferSetDebugLabel) {
+                return args.o.address;
+            } else {
+                return args.cb.address;
+            }
+        }();
+        const auto it = buffers_.find(command_buffer);
+        if (it == buffers_.end() || memory_.Read<u64>(command_buffer) != it->second.id) {
             return std::unexpected(Error::InvalidObject);
         }
         auto& buffer = it->second;
         if (refilling_ && buffer.address != *refilling_) {
             return std::unexpected(Error::InvalidState);
         }
-        if constexpr (fn == CommandBufferFinalize) {
+        if constexpr (fn == CommandBufferSetDebugLabel) {
+            return 0;
+        } else if constexpr (fn == CommandBufferFinalize) {
             if (!memory_.Write(buffer.address, BufferObject{})) {
                 return std::unexpected(Error::InvalidMemory);
             }
@@ -422,10 +434,12 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::MemoryPoolInitialize{}, a64::MemoryPoolInitialize{});
     route(a32::MemoryPoolGetFlags{}, a64::MemoryPoolGetFlags{});
     route(a32::MemoryPoolGetSize{}, a64::MemoryPoolGetSize{});
+    route(a32::MemoryPoolSetDebugLabel{}, a64::MemoryPoolSetDebugLabel{});
     route(a32::MemoryPoolFinalize{}, a64::MemoryPoolFinalize{});
     route(a32::DeviceFinalizeCommandHandle{}, a64::DeviceFinalizeCommandHandle{});
     route(a32::CommandBufferInitialize{}, a64::CommandBufferInitialize{});
     route(a32::CommandBufferFinalize{}, a64::CommandBufferFinalize{});
+    route(a32::CommandBufferSetDebugLabel{}, a64::CommandBufferSetDebugLabel{});
     route(a32::CommandBufferAddCommandMemory{}, a64::CommandBufferAddCommandMemory{});
     route(a32::CommandBufferAddControlMemory{}, a64::CommandBufferAddControlMemory{});
     route(a32::CommandBufferGetCommandMemorySize{}, a64::CommandBufferGetCommandMemorySize{});
