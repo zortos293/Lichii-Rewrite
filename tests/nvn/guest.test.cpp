@@ -34,12 +34,12 @@ struct Trace final : Renderer, Mappings {
     std::deque<Submission> issued;
     std::vector<Submission> completed;
     std::vector<f32> depths;
-    u32 barriers{}, waits{};
+    u32 barriers{}, waits{}, signals{};
 
     void Submit(Submission submission) override { issued.push_back(submission); }
     void Barrier(Submission, BarrierKind) override { ++barriers; }
     void Wait(Submission, SyncpointId, u64) override { ++waits; }
-    void Signal(Submission, SyncpointId, u64) override {}
+    void Signal(Submission, SyncpointId, u64) override { ++signals; }
     void Clear(const DrawState& state, const ClearCall& call) override {
         if (state.depth && state.depth->format == Format::D32Float) {
             depths.push_back(std::get<gpu::ClearDepthStencil>(call.value).depth.value());
@@ -169,14 +169,13 @@ struct Machine final : cpu::Host, Memory::Mapping {
     }
 
     void Drain() {
-        auto& replay = guest.Stream();
-        replay.Pump();
+        REQUIRE(guest.Pump());
         while (!trace.issued.empty()) {
             const auto submission = trace.issued.front();
-            REQUIRE(replay.Complete(submission));
+            REQUIRE(guest.Complete(submission));
             trace.completed.push_back(submission);
             trace.issued.pop_front();
-            replay.Pump();
+            REQUIRE(guest.Pump());
         }
     }
 
@@ -341,7 +340,7 @@ TEST_CASE("Queue waits survive sync reuse and cannot retire without renderer com
     m.Call("nvnSyncFinalize", {kSync});
     REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
     CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 3);
-    REQUIRE(m.guest.Stream().Pump() == 1);
+    REQUIRE((m.guest.Pump() == 1u));
     CHECK(m.trace.waits == 0);
     m.Run(m.Lookup("nvnQueueFinalize"), {kQueue});
     CHECK(m.error == Error::InvalidState);
@@ -385,7 +384,7 @@ TEST_CASE("Guest permissions are checked across calls, including command payload
         REQUIRE(m.arena->Unmap(storage + page, page).Ok());
         m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, storage});
         CHECK(m.error == Error::InvalidMemory);
-        CHECK(m.guest.Stream().Pump() == 0);
+        CHECK((m.guest.Pump() == 0u));
     }
     SECTION("read-only input and a failed output are distinct") {
         const auto name = "nvnDeviceGetInteger";
@@ -421,11 +420,26 @@ TEST_CASE("GPU addresses and immutable uploads stay pinned until the submission 
         REQUIRE_FALSE(m.error);
     }
     SECTION("An execution-time generation failure latches instead of reusing an old range") {
-        const auto buffer = m.guest.Storage().Buffer(kGpu, 4);
+        const auto buffer = m.guest.Storage().Buffer(kGpu, 256);
         REQUIRE(buffer);
+        const ImageView depth{buffer->value, Format::D32Float, {8, 8}, Linear{32}};
+        m.inputs.depth = Pinned<ImageView>{depth, buffer->owner};
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 0.25f);
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        const auto flush = m.Lookup("nvnQueueFlush");
         m.trace.unavailable = true;
-        CHECK(m.guest.Storage().Generation(buffer->value) == 0);
+        m.Run(flush, {kQueue});
+        CHECK(m.error == Error::InvalidMemory);
         CHECK(m.guest.Storage().Failed());
+        m.trace.unavailable = false;
+        CHECK_FALSE(m.guest.Pump());
+        CHECK_FALSE(m.guest.Complete({QueueId{1}, SubmissionId{1}}));
+        CHECK(m.trace.depths.empty());
+        CHECK(m.trace.signals == 0);
+        CHECK(m.trace.issued.empty());
     }
     SECTION("The upload snapshot is independent of the guest's handle and storage window") {
         CHECK_FALSE(m.guest.Storage().Buffer(kGpu - 1, 1));
@@ -442,7 +456,7 @@ TEST_CASE("GPU addresses and immutable uploads stay pinned until the submission 
         m.Call("nvnMemoryPoolFinalize", {pool});
         CHECK_FALSE(m.guest.Storage().Buffer(kGpu, 4));
         m.trace.generation = 7;
-        REQUIRE(m.guest.Stream().Pump() == 1);
+        REQUIRE((m.guest.Pump() == 1u));
         REQUIRE(m.trace.copies == std::vector{BufferRange{PoolId{1}, 20, 4, 7}});
         CHECK_FALSE(m.arena->Unmap(storage, page).Ok());
         CHECK_FALSE(m.arena->Unmap(kUpload, page).Ok());
@@ -465,7 +479,7 @@ TEST_CASE("Handle arrays and object identities stay within one address space") {
     CHECK(m.error == Error::InvalidMemory);
     m.Run(submit, {kQueue, 0x7fffffff, kBuilder});
     CHECK(m.error == Error::LimitExceeded);
-    CHECK(m.guest.Stream().Pump() == 0);
+    CHECK((m.guest.Pump() == 0u));
     Machine second;
     second.Start();
     second.Initialize();

@@ -20,6 +20,8 @@ public:
 
 class MappedResources final : public Resources {
 public:
+    struct MissingGeneration {};
+
     explicit MappedResources(Mappings& mappings) : mappings_{mappings} {}
     [[nodiscard]] bool Open(const Pool& pool);
     void Close(PoolId id);
@@ -28,11 +30,12 @@ public:
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
     [[nodiscard]] std::optional<Pinned<SampledImage>> Texture(u64) override { return {}; }
-    u64 Generation(BufferRange range) override;
-    void Written(BufferRange) override {}
     [[nodiscard]] bool Failed() const { return failed_; }
 
 private:
+    u64 Generation(BufferRange range) override;
+    void Written(BufferRange) override {}
+
     struct Mapping {
         PoolId id;
         u64 size;

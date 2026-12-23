@@ -21,7 +21,8 @@ public:
     [[nodiscard]] std::optional<Function> Trap(u64 next_pc, u32 svc) const;
     [[nodiscard]] Outcome Invoke(Function fn, Frame<u64>& frame, Inputs inputs = {});
     [[nodiscard]] bool Resume(Wait wait, Frame<u64>& frame, bool expired) const;
-    Replay& Stream() { return replay_; }
+    [[nodiscard]] std::expected<std::size_t, Error> Pump();
+    [[nodiscard]] bool Complete(Submission submission);
     MappedResources& Storage() { return resources_; }
 
 private:

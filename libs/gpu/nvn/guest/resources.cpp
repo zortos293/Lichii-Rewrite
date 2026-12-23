@@ -76,7 +76,7 @@ u64 MappedResources::Generation(BufferRange range) {
     const auto current = mappings_.Resolve(range.pool, range.offset, range.size);
     if (!current) {
         failed_ = true;
-        return 0;
+        throw MissingGeneration{};
     }
     return current->generation;
 }

@@ -136,7 +136,25 @@ Result Guest::Submit(Queue& queue, std::span<const Handle> handles, Inputs input
     return 0;
 }
 
+std::expected<std::size_t, Error> Guest::Pump() {
+    if (resources_.Failed()) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+    try {
+        return replay_.Pump();
+    } catch (const MappedResources::MissingGeneration&) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+}
+
+bool Guest::Complete(Submission submission) {
+    return !resources_.Failed() && replay_.Complete(submission);
+}
+
 bool Guest::Resume(Wait wait, Frame<u64>& frame, bool expired) const {
+    if (resources_.Failed()) {
+        return false;
+    }
     const bool done = replay_.Finished(wait.target);
     if (!done && !(expired && wait.timeout_ns && *wait.timeout_ns <= std::numeric_limits<i64>::max())) {
         return false;
@@ -382,9 +400,8 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                 return Wait{*queue->tail, {}};
             }
         } else if constexpr (fn == QueueFlush) {
-            replay_.Pump();
-            if (resources_.Failed()) {
-                return std::unexpected(Error::InvalidMemory);
+            if (const auto result = Pump(); !result) {
+                return std::unexpected(result.error());
             }
         } else if constexpr (fn == QueueFenceSync || fn == QueueWaitSync) {
             auto* sync = FindSync(args.sync.address);
@@ -418,6 +435,9 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
 }
 
 Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
+    if (resources_.Failed()) {
+        return std::unexpected(Error::InvalidMemory);
+    }
     const auto route = [&]<class Binding>(Binding args) -> Outcome {
         if (!Binding::Decode(frame, args)) {
             return std::unexpected(Error::ShortStack);

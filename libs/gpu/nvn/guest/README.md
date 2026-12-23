@@ -54,9 +54,11 @@ dependency. `QueueFinish` and a nonzero `SyncWait` can return a `Wait`. Park tha
 CPU thread, releasing its core. A missing timeout means queue finish; a sync timeout
 is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
 
-1. Call `Stream().Pump()`. Stop on `Storage().Failed()` or renderer failure.
+1. Check `Guest::Pump()` and stop on error or renderer failure. A failed generation
+   refresh stops replay before issuing the affected command, signal or submission.
+   The adapter latches this failure; never retry an interrupted batch.
 2. Outside `Pump`, consume actual renderer completions (including writeback).
-   Call `Stream().Complete` once per successful result and check its return. Never
+   Call `Guest::Complete` once per successful result and check its return. Never
    complete failed work. Pump again after retiring work to release dependent queues.
 3. On completion or timeout, call `Resume` with the saved wait, original frame
    and deadline status. Only copy X0 and resume if it returns true. Do not spin on
