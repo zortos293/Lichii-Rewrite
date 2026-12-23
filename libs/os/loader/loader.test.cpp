@@ -146,6 +146,18 @@ TEST_CASE("NRO redirects only a unique public A64 function in the MOD0 export ta
     constexpr std::array<u32, 4> thunks{0xd4200000, 0xd65f03c0, kSvc, 0xd65f03c0};
     const Options options{.redirect = NroRedirect{"route", thunks, 8}};
 
+    SECTION("A short thunk table occupies a whole host page") {
+        for (u64 page : {16384u, 65536u}) {
+            auto program =
+                LoadNro(file, {.memory = {.minimum_host_page = page}, .redirect = options.redirect});
+            REQUIRE(program);
+            REQUIRE(program->images.size() == 2);
+            CHECK(program->images[1].size == program->arena->HostPage());
+            CHECK(program->arena->Query(program->thunk_base).size == program->images[1].size);
+        }
+        return;
+    }
+
     SECTION("The branch preserves the link register and the CPU sees both immutable images") {
         auto program = LoadNro(file, options);
         REQUIRE(program);

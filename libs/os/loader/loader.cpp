@@ -39,8 +39,8 @@ bool Magic(Bytes bytes, u64 offset, std::string_view magic) {
            std::memcmp(bytes.data() + offset, magic.data(), magic.size()) == 0;
 }
 
-u64 PageSize(u64 bytes) {
-    return (bytes + memory::kPage - 1) & ~(memory::kPage - 1);
+u64 PageSize(u64 bytes, u64 page = memory::kPage) {
+    return (bytes + page - 1) & ~(page - 1);
 }
 
 std::string Name(Bytes bytes) {
@@ -280,6 +280,7 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
     Loaded loaded{};
     loaded.title = title;
     loaded.registers.pc = kBase;
+    u64 thunk_size{};
     u64 base = kBase;
     for (const auto& [name, bytes, layout] : inputs) {
         if (base + layout.size > kBase + kBudget) {
@@ -302,9 +303,9 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
             if (i == 0 && nro && options.redirect) {
                 const auto& [symbol, code, entry] = *options.redirect;
                 if (auto pc = NroExport(inputs.front(), symbol)) {
-                    const auto address = (layout.size + arena->HostPage() - 1) & ~(arena->HostPage() - 1);
-                    const auto size = PageSize(code.size_bytes());
-                    if (entry >= code.size_bytes() || entry % 4 || size > kBudget - address ||
+                    const auto address = PageSize(layout.size, arena->HostPage());
+                    thunk_size = PageSize(code.size_bytes(), arena->HostPage());
+                    if (entry >= code.size_bytes() || entry % 4 || thunk_size > kBudget - address ||
                         address + entry - *pc >= (1 << 27)) {
                         return std::unexpected(Error::Patch);
                     }
@@ -313,8 +314,8 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
                     loaded.thunk_base = base + address;
                     const Bytes thunks{reinterpret_cast<const u8*>(code.data()), code.size_bytes()};
                     if (!arena
-                             ->Map(loaded.thunk_base, size, MemoryType::Code, MemoryPermission::ReadExecute,
-                                   thunks)
+                             ->Map(loaded.thunk_base, thunk_size, MemoryType::Code,
+                                   MemoryPermission::ReadExecute, thunks)
                              .Ok()) {
                         return std::unexpected(Error::Mapping);
                     }
@@ -336,7 +337,7 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
         base += layout.size;
     }
     if (loaded.thunk_base) {
-        loaded.images.push_back({loaded.thunk_base, PageSize(options.redirect->code.size_bytes()), {}});
+        loaded.images.push_back({loaded.thunk_base, thunk_size, {}});
     }
     const auto stack = arena->Regions().stack;
     const auto result = arena->Map(stack.End() - title.stack_size, title.stack_size, MemoryType::Stack,
