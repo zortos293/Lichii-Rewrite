@@ -27,7 +27,7 @@
     "gpu/memory": ["cpu/fault"],
     "gpu/media": ["gpu", "gpu/memory"],
     "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host", "host/window/native"],
-    "gpu/vk/overlay": ["host/overlay"],
+    "gpu/vk/overlay": ["gpu/vk/device", "host/overlay"],
     "host": ["host/*"],
     "host/overlay": [],
     "host/overlay/quick": ["host/overlay"],

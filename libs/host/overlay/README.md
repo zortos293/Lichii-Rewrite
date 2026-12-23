@@ -22,6 +22,10 @@ offscreen frame instead of a swapchain, and never gives the frontend the rendere
    Synchronize the frame's compute writes before reading it. Retire submissions before destroying
    the pass or changing image pairs. This pass does not handle HDR or color space conversion.
 
+For a native surface, use the renderer's `Device::Api()` and `Device::Handle()`. In the window's
+synchronous `SurfaceLost` callback, retire submissions, release the pass and its views, then
+destroy the renderer device before returning. The borrowed native handles expire on return.
+
 ## Linux proof
 
 After `tools/setup.sh linux` and the Linux build, run:

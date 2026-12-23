@@ -52,10 +52,14 @@ bool CheckPixels(const Fixture& gpu) {
                 expected = {18, 86, 239, 255};
             }
             const auto actual = pixels[y * kExtent.width + x];
-            if (expected != actual && wrong++ == 0) {
+            if (expected == actual) {
+                continue;
+            }
+            if (wrong == 0) {
                 std::fprintf(stderr, "First mismatch at %u,%u: RGBA %u,%u,%u,%u\n", x, y, actual.red,
                              actual.green, actual.blue, actual.alpha);
             }
+            ++wrong;
         }
     }
     vkUnmapMemory(gpu.device, gpu.readback);
