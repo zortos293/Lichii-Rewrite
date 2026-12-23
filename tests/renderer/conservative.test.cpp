@@ -187,6 +187,16 @@ TEST_CASE("One unsupported transformed triangle vetoes the entire readback and s
     CHECK((scene.Read() == Plane{}));
 }
 
+TEST_CASE("Conservative spans cannot bypass an active alpha comparison") {
+    Scene scene;
+    scene.state.alpha_test = Compare::Never;
+    scene.Submit(std::array{At(1, 1), At(27, 32), At(8, 50)});
+    const auto done = scene.gpu->NextCompletion();
+    REQUIRE_FALSE(done);
+    CHECK(done.error().operation == "conservative raster state");
+    CHECK((scene.Read() == Plane{}));
+}
+
 TEST_CASE("Unknown fragment inputs and depth side effects cannot consume conservative spans") {
     std::span<const u32> fragment;
     SECTION("missing flat input") {

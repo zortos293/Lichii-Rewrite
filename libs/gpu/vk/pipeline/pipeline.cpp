@@ -369,27 +369,24 @@ struct Pipelines::Cache {
             const std::lock_guard lock{mutex};
             ++stats.pipeline_calls;
         }
-        const u32 comparison = std::to_underlying(key.state.alpha_test);
-        constexpr VkSpecializationMapEntry entry{pipeline::kAlphaSpecId, 0, sizeof(comparison)};
-        const VkSpecializationInfo alpha{1, &entry, sizeof(comparison), &comparison};
-        const auto stage = [&](const PipelineShader& shader) {
-            auto info = StageInfo(shader);
-            if (shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT && key.state.alpha_test != Compare::Always) {
-                info.pSpecializationInfo = &alpha;
-            }
-            return info;
-        };
         if (geometry) {
             result->pipeline =
                 pipeline::CreateSpans(device, driver, result->layout, key.state, StageInfo(*key.first),
-                                      StageInfo(*geometry), stage(*key.fragment), report);
+                                      StageInfo(*geometry), StageInfo(*key.fragment), report);
         } else if (key.fragment) {
             std::array<VkPipelineShaderStageCreateInfo, 4> stages;
             std::size_t count{};
+            const u32 comparison = std::to_underlying(key.state.alpha_test);
+            constexpr VkSpecializationMapEntry entry{pipeline::kAlphaSpecId, 0, sizeof(comparison)};
+            const VkSpecializationInfo alpha{1, &entry, sizeof(comparison), &comparison};
             const auto* fragment = key.state.discard ? nullptr : key.fragment;
             for (const auto* shader : {key.first, control, key.evaluation, fragment}) {
                 if (shader) {
-                    stages[count++] = stage(*shader);
+                    auto& stage = stages[count++];
+                    stage = StageInfo(*shader);
+                    if (shader == fragment && key.state.alpha_test != Compare::Always) {
+                        stage.pSpecializationInfo = &alpha;
+                    }
                 }
             }
             result->pipeline = pipeline::CreateGraphics(device, driver, result->layout, key.state,
