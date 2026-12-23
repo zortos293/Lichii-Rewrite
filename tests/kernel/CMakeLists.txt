@@ -1,0 +1,5 @@
+lichii_test(cores SOURCES cores.test.cpp DEPS os/kernel/sched)
+lichii_test(wait SOURCES wait.test.cpp DEPS os/kernel/sync)
+lichii_test(mutex SOURCES mutex.test.cpp DEPS os/kernel/sync)
+lichii_test(amberlith SOURCES amberlith.test.cpp DEPS os/kernel/sync)
+lichii_test(binding SOURCES binding.test.cpp DEPS os/kernel/sched cpu/testing)
