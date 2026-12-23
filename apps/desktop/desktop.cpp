@@ -159,8 +159,25 @@ public:
         });
     }
 
-    void Scan(QUrl folder, bool fake) {
+    void Scan(QUrl folder, bool fake, bool exefs, QUrl romfs) {
         fake_ = fake;
+        exefs_ = exefs;
+        romfs_ = romfs.toLocalFile();
+        if (exefs) {
+            const auto path = folder.toLocalFile();
+            if (fake || path.isEmpty() || (!romfs.isEmpty() && romfs_.isEmpty())) {
+                Q_EMIT Scanned({}, "Choose a local ExeFS directory and an optional local RomFS file.");
+                return;
+            }
+            Q_EMIT Scanned(
+                {QVariantMap{{"name", QDir(path).dirName()}, {"art", 0}, {"path", path}, {"romfs", romfs_}}},
+                {});
+            return;
+        }
+        if (!romfs.isEmpty()) {
+            Q_EMIT Scanned({}, "RomFS requires an ExeFS directory.");
+            return;
+        }
         if (folder.isEmpty() && !fake) {
             Q_EMIT Scanned({}, {});
             return;
@@ -208,7 +225,7 @@ public:
     }
 
     void Start(QString path, QString fault, QString report, SetSurface surface) {
-        if (!report.isEmpty() && (fake_ || QFileInfo::exists(report))) {
+        if (!report.isEmpty() && (fake_ || exefs_ || QFileInfo::exists(report))) {
             Q_EMIT Finished("Amberlith needs a real worker and a new output file.", {});
             return;
         }
@@ -244,7 +261,7 @@ public:
         if (fake_) {
             BootPending();
         } else {
-            Send(DebugRequest{homebrew::kSelect, homebrew::kDesktop});
+            Send(DebugRequest{homebrew::kSelect, exefs_ ? homebrew::kDesktopExeFs : homebrew::kDesktop});
         }
     }
 
@@ -276,6 +293,12 @@ private:
     void BootPending() {
         auto launch = std::exchange(pending_, {});
         deadline_ = QDeadlineTimer(QDeadlineTimer::Forever);
+        if (!romfs_.isEmpty()) {
+            const auto path = romfs_.toUtf8().toHex().toStdString();
+            if (!Send(DebugRequest{homebrew::kRomFs, homebrew::kRomFsPrefix + path + "\"}"})) {
+                return;
+            }
+        }
         if (!report_path_.isEmpty()) {
             deadline_ = QDeadlineTimer(15 * 60 * 1000);
             const auto mode = QByteArray("quick notime cpu fs kernel service\n").toHex().toStdString();
@@ -396,6 +419,8 @@ private:
     QDeadlineTimer deadline_;
     std::optional<Pending> pending_;
     bool fake_{};
+    bool exefs_{};
+    QString romfs_;
     QString report_path_;
     QByteArray report_;
     int launch_ = 1;

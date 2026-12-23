@@ -31,8 +31,24 @@ lichii_link(lichii-desktop QT base)
 target_link_libraries(lichii-desktop PRIVATE Qt6::Quick lichii-desktop-uiplugin)
 
 if(BUILD_TESTING)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(guests "${PROJECT_BINARY_DIR}/tests/session/romfs.bin")
+  set(fixtures main.npdm rtld main unmounted "plain data.romfs")
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND guests "${PROJECT_BINARY_DIR}/tests/session-gpu/window.nro")
+    list(APPEND fixtures present subsdk3)
+  endif()
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixture")
+  list(TRANSFORM fixtures PREPEND "fixture/")
+  add_custom_command(OUTPUT ${fixtures}
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/exefs.py" ${guests}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fixture"
+    DEPENDS exefs.py "${PROJECT_SOURCE_DIR}/tests/session/application.py" ${guests} VERBATIM)
+  add_custom_target(desktop-exefs DEPENDS ${fixtures})
+  add_dependencies(desktop-exefs session-romfs)
+
   qt_add_executable(test-apps-desktop-window window.test.cpp)
-  add_dependencies(test-apps-desktop-window lichii-run)
+  add_dependencies(test-apps-desktop-window lichii-run desktop-exefs)
   lichii_link(test-apps-desktop-window QT base settings)
   target_link_libraries(test-apps-desktop-window PRIVATE Qt6::Quick Qt6::Test lichii-desktop-uiplugin)
   set_target_properties(test-apps-desktop-window PROPERTIES WIN32_EXECUTABLE OFF)
@@ -40,8 +56,9 @@ if(BUILD_TESTING)
   add_test(NAME apps/desktop/window COMMAND test-apps-desktop-window -platform offscreen)
 
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_dependencies(desktop-exefs test-session-window)
     qt_add_executable(test-apps-desktop-surface surface.test.cpp)
-    add_dependencies(test-apps-desktop-surface lichii-run test-session-window)
+    add_dependencies(test-apps-desktop-surface lichii-run desktop-exefs)
     lichii_link(test-apps-desktop-surface QT base)
     target_link_libraries(test-apps-desktop-surface PRIVATE Qt6::Quick Qt6::Test lichii-desktop-uiplugin)
     add_test(NAME apps/desktop/surface
