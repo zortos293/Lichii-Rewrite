@@ -36,3 +36,20 @@ An explicit `SamplerDescription{}` selects nearest minification and magnificatio
 no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
 bias. `border_color` holds four floating-point components in RGBA order. It
 defaults to transparent black and applies to axes that use `ClampToBorder`.
+
+# Vertex transform feedback
+
+`shader::HostCaps::max_feedback_stride` is the effective byte limit for one
+vertex on stream zero. Zero means unavailable. `PipelineFacts::feedback`
+selects a shader variant. `FeedbackLayout::stride` counts bytes per vertex.
+`slots` lists output words in capture order: position components are 28–31,
+and generic attribute `n` starts at `32 + 4*n` (last component 159).
+This follows the [Maxwell output word numbering](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/shader.h#L127-L135).
+
+`DrawState::feedback` requests capture for this draw only. Its absence leaves
+the shader usable for ordinary draws, including draws during a pause.
+`FeedbackTarget::output` covers the whole destination. `counter` covers one
+32-bit byte offset relative to its start. Capture reads this cursor and
+updates it with the actual number of bytes in the buffer after the draw.
+Replay retains both pins until completion. The renderer must reject a
+requested capture it cannot perform.

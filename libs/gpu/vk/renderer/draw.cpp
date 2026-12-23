@@ -106,6 +106,9 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
+        if (state.feedback) {
+            throw Error{"transform feedback", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
         const auto* args = std::get_if<Direct>(&call.arguments);
         const auto* indirect = std::get_if<Indirect>(&call.arguments);
         if ((!args && !indirect) || (args && !state.indices && args->base_vertex) ||

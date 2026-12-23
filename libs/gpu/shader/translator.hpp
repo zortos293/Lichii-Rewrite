@@ -26,6 +26,7 @@ struct HostCaps {
     bool quad{}, draw_parameters{}, output_layer{}, geometry{}, tessellation{};
     bool storage_read_without_format{}, storage_write_without_format{};
     u32 uniform_buffers{18};
+    u32 max_feedback_stride{};
     bool operator==(const HostCaps&) const = default;
 };
 
@@ -46,6 +47,12 @@ enum class StorageFormat : u8 {
     R32Uint
 };
 
+struct FeedbackLayout {
+    u32 stride;
+    std::vector<u8> slots;
+    bool operator==(const FeedbackLayout&) const = default;
+};
+
 struct PipelineFacts {
     std::array<u32, 3> local_size{1, 1, 1};
     u32 shared_bytes{};
@@ -55,6 +62,7 @@ struct PipelineFacts {
     u64 integer_textures{}, signed_textures{};
     u32 clip_mask{};
     std::array<StorageFormat, 8> storage_formats{};
+    std::optional<FeedbackLayout> feedback{};
     bool operator==(const PipelineFacts&) const = default;
 };
 
