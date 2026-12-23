@@ -89,10 +89,10 @@ TEST_CASE("every message survives a round trip") {
     CHECK(Types(kToFrontend).size() == std::variant_size_v<ToFrontend>);
 
     for (const auto& message : kToEmulator) {
-        CHECK(DecodeToEmulator(MustEncode(message)) == message);
+        CHECK((DecodeToEmulator(MustEncode(message)) == message));
     }
     for (const auto& message : kToFrontend) {
-        CHECK(DecodeToFrontend(MustEncode(message)) == message);
+        CHECK((DecodeToFrontend(MustEncode(message)) == message));
     }
 }
 
@@ -110,7 +110,8 @@ TEST_CASE("a message cut short anywhere is refused") {
     for (const auto& message : kToFrontend) {
         const auto bytes = MustEncode(message);
         for (size_t size = 0; size < bytes.size(); ++size) {
-            CHECK(DecodeToFrontend(std::span{bytes}.first(size)) == std::unexpected{MessageError::WrongSize});
+            CHECK(
+                (DecodeToFrontend(std::span{bytes}.first(size)) == std::unexpected{MessageError::WrongSize}));
 
             // The same, with a header that admits the shorter size.
             if (size >= sizeof(LxMessageHeader)) {
@@ -126,62 +127,62 @@ TEST_CASE("a message cut short anywhere is refused") {
 TEST_CASE("a message with extra bytes is refused") {
     auto bytes = MustEncode(ToEmulator{Pause{}});
     bytes.push_back(0);
-    CHECK(DecodeToEmulator(bytes) == std::unexpected{MessageError::WrongSize});
-    CHECK(DecodeToEmulator(Raw(LX_MESSAGE_PAUSE, {0})) == std::unexpected{MessageError::WrongSize});
+    CHECK((DecodeToEmulator(bytes) == std::unexpected{MessageError::WrongSize}));
+    CHECK((DecodeToEmulator(Raw(LX_MESSAGE_PAUSE, {0})) == std::unexpected{MessageError::WrongSize}));
 }
 
 TEST_CASE("a message of another version is refused before anything else") {
     auto bytes = MustEncode(ToEmulator{Pause{}});
     bytes[4] = LX_API_VERSION + 1;
     bytes[6] = 0xff;
-    CHECK(DecodeToEmulator(bytes) == std::unexpected{MessageError::WrongVersion});
+    CHECK((DecodeToEmulator(bytes) == std::unexpected{MessageError::WrongVersion}));
 }
 
 TEST_CASE("a message for the other side or of an unknown type is refused") {
-    CHECK(DecodeToEmulator(MustEncode(kToFrontend.front())) == std::unexpected{MessageError::WrongType});
-    CHECK(DecodeToFrontend(MustEncode(kToEmulator.front())) == std::unexpected{MessageError::WrongType});
-    CHECK(DecodeToEmulator(Raw(0, {})) == std::unexpected{MessageError::WrongType});
+    CHECK((DecodeToEmulator(MustEncode(kToFrontend.front())) == std::unexpected{MessageError::WrongType}));
+    CHECK((DecodeToFrontend(MustEncode(kToEmulator.front())) == std::unexpected{MessageError::WrongType}));
+    CHECK((DecodeToEmulator(Raw(0, {})) == std::unexpected{MessageError::WrongType}));
 }
 
 TEST_CASE("a value outside its range is refused") {
     const auto bad = std::unexpected{MessageError::BadValue};
-    CHECK(DecodeToEmulator(Raw(LX_MESSAGE_KEY_INPUT, {0x28, 0, 2})) == bad);
-    CHECK(DecodeToEmulator(Raw(LX_MESSAGE_APPLET_ANSWER, {1, 0, 0, 0, 5})) == bad);
-    CHECK(DecodeToFrontend(Raw(LX_MESSAGE_STATE, {6})) == bad);
+    CHECK((DecodeToEmulator(Raw(LX_MESSAGE_KEY_INPUT, {0x28, 0, 2})) == bad));
+    CHECK((DecodeToEmulator(Raw(LX_MESSAGE_APPLET_ANSWER, {1, 0, 0, 0, 5})) == bad));
+    CHECK((DecodeToFrontend(Raw(LX_MESSAGE_STATE, {6})) == bad));
 
     const float infinity = std::numeric_limits<float>::infinity();
     for (const float outside : {infinity, -0.5f, 1.5f}) {
-        CHECK(DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, outside, 0}})) == bad);
-        CHECK(DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, 0, outside}})) == bad);
+        CHECK((DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, outside, 0}})) == bad));
+        CHECK((DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, 0, outside}})) == bad));
     }
-    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES + 1, 1, 1, 1.0f, 0}})) ==
-          bad);
-    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES, 1, 1, 0.0f, 0}})) ==
-          bad);
-    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{}})) != bad);
+    CHECK((DecodeToEmulator(
+               MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES + 1, 1, 1, 1.0f, 0}})) == bad));
+    CHECK((DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES, 1, 1, 0.0f, 0}})) ==
+           bad));
+    CHECK((DecodeToEmulator(MustEncode(ToEmulator{SetSurface{}})) != bad));
 }
 
 TEST_CASE("a count larger than the message is refused without allocating for it") {
     const auto wrong_size = std::unexpected{MessageError::WrongSize};
-    CHECK(DecodeToFrontend(Raw(LX_MESSAGE_TOAST, {0, 0xff, 0xff, 0xff, 0xff})) == wrong_size);
-    CHECK(DecodeToFrontend(Raw(LX_MESSAGE_DEBUG_REPLY, {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff})) ==
-          wrong_size);
+    CHECK((DecodeToFrontend(Raw(LX_MESSAGE_TOAST, {0, 0xff, 0xff, 0xff, 0xff})) == wrong_size));
+    CHECK((DecodeToFrontend(Raw(LX_MESSAGE_DEBUG_REPLY, {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff})) ==
+           wrong_size));
 
     std::vector<u8> snapshot(8 + 4 + 4, 0);
     snapshot.insert(snapshot.end(), {0xff, 0xff, 0xff, 0xff});
-    CHECK(DecodeToFrontend(Raw(LX_MESSAGE_SESSION_SNAPSHOT, snapshot)) == wrong_size);
+    CHECK((DecodeToFrontend(Raw(LX_MESSAGE_SESSION_SNAPSHOT, snapshot)) == wrong_size));
 }
 
 TEST_CASE("a message longer than the limit is refused on both sides") {
     const DebugReply reply{0, "", std::vector<u8>(LX_MAX_MESSAGE_SIZE)};
-    CHECK(Encode(ToFrontend{reply}) == std::unexpected{MessageError::WrongSize});
-    CHECK(MessageSize(std::array<u8, 8>{1, 0, 0, 4, LX_API_VERSION, 0, 108, 0}) ==
-          std::unexpected{MessageError::WrongSize});
+    CHECK((Encode(ToFrontend{reply}) == std::unexpected{MessageError::WrongSize}));
+    CHECK((MessageSize(std::array<u8, 8>{1, 0, 0, 4, LX_API_VERSION, 0, 108, 0}) ==
+           std::unexpected{MessageError::WrongSize}));
 }
 
 TEST_CASE("a stream reader learns the size from the header") {
     const auto bytes = MustEncode(ToEmulator{SetSetting{"ab", "1"}});
-    CHECK(MessageSize(std::span{bytes}.first<sizeof(LxMessageHeader)>()) == bytes.size());
-    CHECK(MessageSize(std::array<u8, 8>{7, 0, 0, 0, LX_API_VERSION, 0, 4, 0}) ==
-          std::unexpected{MessageError::WrongSize});
+    CHECK((MessageSize(std::span{bytes}.first<sizeof(LxMessageHeader)>()) == bytes.size()));
+    CHECK((MessageSize(std::array<u8, 8>{7, 0, 0, 0, LX_API_VERSION, 0, 4, 0}) ==
+           std::unexpected{MessageError::WrongSize}));
 }

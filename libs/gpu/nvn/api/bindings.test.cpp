@@ -16,10 +16,10 @@ static_assert(std::is_same_v<a32::WindowBuilderSetTextures::Signature,
 TEST_CASE("NVN resolves every hook and route, refusing unknown names") {
     REQUIRE(kNames.size() == 677);
     for (std::size_t i = 0; i < kNames.size(); ++i) {
-        CHECK(Resolve(kNames[i]) == static_cast<Function>(i));
+        CHECK((Resolve(kNames[i]) == static_cast<Function>(i)));
     }
-    CHECK(Resolve("nvnBootstrapLoader") == a64::BootstrapLoader::kFunction);
-    CHECK(Resolve("nvnDeviceGetProcAddress") == a32::DeviceGetProcAddress::kFunction);
+    CHECK((Resolve("nvnBootstrapLoader") == a64::BootstrapLoader::kFunction));
+    CHECK((Resolve("nvnDeviceGetProcAddress") == a32::DeviceGetProcAddress::kFunction));
     const auto unknown = Resolve("nvnMissingCall");
     REQUIRE_FALSE(unknown);
     CHECK(unknown.error() == "nvnMissingCall");
