@@ -15,6 +15,11 @@ Window {
     title: Application.name
 
     property url folder
+    property bool fake: false
+    property string report: ""
+    property int attempt: 1
+    property string guestName: ""
+    property string buildId: ""
     property string fault: ""
     property string phase: "idle"
     property string status: ""
@@ -29,14 +34,26 @@ Window {
     readonly property int gap: compact ? 16 : 28
     readonly property var game: library.model[library.currentIndex] ?? null
 
+    onGameChanged: {
+        if (!busy) {
+            status = ""
+            problem = ""
+            guestName = ""
+            buildId = ""
+        }
+    }
+
     function launch() {
         if (!game || busy || preferences.visible)
             return
         phase = "starting"
         problem = ""
-        status = "Starting test…"
+        status = fake ? "Starting test…" : "Starting homebrew…"
+        attempt = 1
+        guestName = ""
+        buildId = ""
         recorded = ({})
-        desktop.start(game.path, fault)
+        desktop.start(game.path, fault, report)
         fault = ""
     }
 
@@ -44,7 +61,7 @@ Window {
         if (!busy || phase === "stopping")
             return
         phase = "stopping"
-        status = "Stopping test…"
+        status = "Stopping…"
         desktop.stop()
     }
 
@@ -56,7 +73,7 @@ Window {
         problem = ""
         status = ""
         search.clear()
-        desktop.scan(folder)
+        desktop.scan(folder, fake)
     }
 
     onClosing: close => {
@@ -81,15 +98,32 @@ Window {
         onRunning: {
             if (window.phase === "starting") {
                 window.phase = "running"
-                window.status = "Test running  ·  Synthetic frames"
+                window.status = window.fake ? "Test running  ·  Synthetic frames"
+                    : window.report ? `Amberlith OS checks  ·  Launch ${window.attempt}` : "Homebrew running"
+            }
+        }
+        onMetadata: (title, build) => {
+            window.guestName = title
+            window.buildId = build
+        }
+        onResuming: launch => {
+            if (window.phase !== "stopping") {
+                window.phase = "starting"
+                window.attempt = launch
+                window.status = `Resuming Amberlith  ·  Launch ${launch}`
             }
         }
         onFinished: (error, recorded) => {
+            const stopped = window.phase === "stopping"
             window.phase = "idle"
             window.problem = error
             window.recorded = recorded
             const count = Object.keys(recorded).length
-            window.status = count ? `Stopped  ·  ${count} override${count === 1 ? "" : "s"} recorded` : "Test stopped"
+            if (window.fake)
+                window.status = count ? `Stopped  ·  ${count} override${count === 1 ? "" : "s"} recorded` : "Test stopped"
+            else
+                window.status = error ? "" : stopped ? "Homebrew stopped"
+                    : window.report ? `Report saved  ·  ${window.attempt} launches` : "Homebrew exited"
             if (window.closePending && !preferences.saving)
                 window.close()
             else if (!preferences.visible)
@@ -99,7 +133,7 @@ Window {
 
     FolderDialog {
         id: picker
-        title: "Choose a folder of synthetic .bin files"
+        title: window.fake ? "Choose a folder of synthetic .bin files" : "Choose a folder of .nro files"
         onAccepted: {
             window.folder = selectedFolder
             window.browse()
@@ -176,7 +210,8 @@ Window {
                 font.weight: Font.Bold
             }
             Text {
-                text: "Fake core   /   No game emulation"
+                text: window.fake ? "Fake core   /   No game emulation"
+                    : window.report ? "Amberlith   /   OS checks" : "Homebrew   /   NRO"
                 color: "#c5c2ce"
                 font.pixelSize: 14
             }
@@ -199,6 +234,7 @@ Window {
             objectName: "preferences"
             visible: false
             backend: desktop
+            fake: window.fake
             gap: window.gap
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -271,12 +307,6 @@ Window {
                     model: window.games.filter(item => item.name.toLowerCase().includes(search.text.toLowerCase()))
                     Keys.onReturnPressed: window.launch()
                     Keys.onEnterPressed: window.launch()
-                    onCurrentIndexChanged: {
-                        if (!window.busy) {
-                            window.status = ""
-                            window.problem = ""
-                        }
-                    }
                     ScrollBar.vertical: ScrollBar {}
                     delegate: Rectangle {
                         id: row
@@ -335,7 +365,8 @@ Window {
                     wrapMode: Text.Wrap
                     color: "#ccc9d6"
                     font.pixelSize: 17
-                    text: window.scanning ? "Reading folder…" : window.scanError || (window.games.length ? "No matching files" : "Choose a folder with synthetic .bin files.")
+                    text: window.scanning ? "Reading folder…" : window.scanError || (window.games.length
+                        ? "No matching files" : window.fake ? "Choose a folder with synthetic .bin files." : "Choose a folder with .nro files.")
                 }
                 ColumnLayout {
                     visible: !!window.game
@@ -348,7 +379,8 @@ Window {
                         Layout.fillHeight: true
                     }
                     Text {
-                        text: "TEST FILE    /    BIN    /    " + (window.game?.size ?? "")
+                        text: (window.fake ? "TEST FILE    /    BIN" : "NRO") + "    /    " + (window.game?.size ?? "")
+                            + (window.buildId && !/^0+$/.test(window.buildId) ? "    /    BUILD " + window.buildId.slice(0, 8) : "")
                         font.pixelSize: 12
                         font.letterSpacing: 1.5
                         font.weight: Font.DemiBold
@@ -356,7 +388,7 @@ Window {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: window.game?.name ?? ""
+                        text: window.guestName || (window.game?.name ?? "")
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         font.pixelSize: window.compact ? 28 : 38
@@ -373,7 +405,7 @@ Window {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: window.problem || window.status || "Ready to test"
+                        text: window.problem || window.status || (window.fake ? "Ready to test" : "Ready to start")
                         textFormat: Text.PlainText
                         wrapMode: Text.WrapAnywhere
                         color: window.problem ? "#ffab9c" : "#a6e8c5"
@@ -384,7 +416,8 @@ Window {
                         ActionButton {
                             objectName: "launch"
                             primary: true
-                            text: window.busy ? "Stop test" : window.problem ? "Try again" : "Start test"
+                            text: window.busy ? (window.fake ? "Stop test" : "Stop") : window.problem ? "Try again"
+                                : window.fake ? "Start test" : "Start"
                             enabled: window.phase !== "stopping"
                             Layout.fillWidth: true
                             implicitHeight: 46
@@ -394,7 +427,7 @@ Window {
                             objectName: "gameSettings"
                             text: "Game settings"
                             implicitHeight: 46
-                            onClicked: preferences.open(window.game.path, window.game.name)
+                            onClicked: preferences.open(window.game.path, window.guestName || window.game.name)
                         }
                     }
                 }
