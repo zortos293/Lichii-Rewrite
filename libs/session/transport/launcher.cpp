@@ -53,6 +53,10 @@ public:
         if (!command) {
             return command.error() == MessageError::WrongVersion ? LX_BAD_VERSION : LX_BAD_MESSAGE;
         }
+        if (const auto* surface = std::get_if<SetSurface>(&*command);
+            surface && (surface->kind == LX_SURFACE_ANDROID || surface->kind == LX_SURFACE_METAL_LAYER)) {
+            return LX_REFUSED;
+        }
         std::lock_guard sending{send_};
         {
             std::lock_guard lock{mutex_};

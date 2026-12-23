@@ -28,6 +28,11 @@ that also links `session/core` can use `InProcess(host)`. `Send` takes one encod
 [the session contract](../../docs/session.md) and returns the emulator's `LxStatus`. The host callback
 may send a reply. Keep it short and call `Close` from outside the callback.
 
+`Launch`, `Send` and `Close` are synchronous. Run them on a frontend worker, not the UI thread.
+On Windows send `LX_SURFACE_OWN_WINDOW` with a zero handle for an independent game window.
+Android native window and Metal layer pointers are local-only: the launcher refuses both kinds before
+writing to the pipe. The contract has no cross-process Android surface transfer.
+
 `Poll` returns an exit reason once the child exits. After `State{Ended}`, or to stop early, call
 `Close` to release the session and join the callback thread. Destruction does the same. A hard crash
 or a killed worker cannot send a final snapshot. Process failures come from `Poll` or `Close`, not a

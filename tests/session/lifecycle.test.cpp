@@ -1,6 +1,7 @@
 #include <atomic>
 #include <bit>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <thread>
 
@@ -255,12 +256,30 @@ TEST_CASE("killing the frontend takes its hung emulator with it") {
     REQUIRE(WatchChildren());
     auto frontend = Child::Spawn(kFrontend);
     REQUIRE(frontend);
+    REQUIRE(frontend->channel.output.WriteWord(0));
     const auto emulator = frontend->channel.input.ReadWord();
     REQUIRE(emulator);
     REQUIRE(*emulator != 0);
     frontend->Kill();
     REQUIRE(frontend->Wait(2s));
     CHECK(Reaped(*emulator));
+}
+
+TEST_CASE(
+    "a frontend worker can launch, set an independent window and close without sending local pointers") {
+    auto task = std::async(std::launch::async, [] {
+        Frontend frontend;
+        auto client = Launch(kFrontend, frontend.Host());
+        if (!client) {
+            return false;
+        }
+        frontend.client = std::move(*client);
+        return frontend.Send(SetSurface{LX_SURFACE_ANDROID, 800, 600, 1, 123}) == LX_REFUSED &&
+               frontend.Send(SetSurface{LX_SURFACE_METAL_LAYER, 800, 600, 1, 456}) == LX_REFUSED &&
+               frontend.Send(SetSurface{LX_SURFACE_OWN_WINDOW, 800, 600, 1, 0}) == LX_OK &&
+               frontend.client->Close() == Exit{Reason::Normal};
+    });
+    REQUIRE(task.get());
 }
 
 TEST_CASE("C API validates the host and surface") {
