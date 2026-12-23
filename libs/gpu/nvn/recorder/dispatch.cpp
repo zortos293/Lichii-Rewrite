@@ -271,6 +271,13 @@ Result Recorder::Execute(const Binding& args) {
                 return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
             }
             return Append(buffer, std::move(*state));
+        } else if constexpr (fn == CommandBufferDrawTexture) {
+            const auto destination = memory_.Read<std::array<f32, 4>>(args.dst.address);
+            const auto source = memory_.Read<std::array<f32, 4>>(args.src.address);
+            if (!destination || !source) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, DrawTexture{args.handle, *destination, *source});
         } else if constexpr (fn == CommandBufferDrawArrays) {
             return Append(buffer, DrawArrays{static_cast<i32>(args.prim), args.first, args.count});
         } else if constexpr (fn == CommandBufferDrawArraysInstanced) {
@@ -599,6 +606,7 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
     route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
+    route(a32::CommandBufferDrawTexture{}, a64::CommandBufferDrawTexture{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
