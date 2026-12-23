@@ -108,9 +108,9 @@ interface nn::am::service::ISelfController {
     [16] SetOutOfFocusSuspendingEnabled(b8 enabled);
     # 3.0.0+. How the album turns the game's screenshots, which are written here as they come
     @stub [19] SetAlbumImageOrientation(u32 orientation);
-    @todo [40] CreateManagedDisplayLayer() -> u64 layer_id;
+    [40] CreateManagedDisplayLayer() -> u64 layer_id;
     @stub [41] IsSystemBufferSharingEnabled();
-    @todo [44] CreateManagedDisplaySeparableLayer() -> (u64 layer_id, u64 recording_layer_id);
+    [44] CreateManagedDisplaySeparableLayer() -> (u64 layer_id, u64 recording_layer_id);
     [62] SetIdleTimeDetectionExtension(u32 extension);
     [63] GetIdleTimeDetectionExtension() -> u32 extension;
     # 5.0.0+

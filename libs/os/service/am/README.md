@@ -25,6 +25,14 @@ starts with apm. Then:
 5. On NRO cleanup libnx resets focus handling and closes child IDs, the proxy and the root session.
    The NSO process-exit path is not implemented.
 
+## Managed display layers
+
+Self-controller 40 allocates a display layer ID. Command 44 allocates two distinct IDs in
+display, recording order. IDs are unique across sessions in one registry, from 1 to 0xffff.
+If the request cannot fit, AM returns `NotAvailable` without consuming an ID. The application
+passes the ID and its resource user ID to VI `OpenLayer` (2020). VI owns the window, queue and
+layer lifetime, and uses 0x10000 and above for its own manager and stray layers.
+
 ## Library applets
 
 Without a frontend, creating a library applet returns `NotAvailable`. For tests, call

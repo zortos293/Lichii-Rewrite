@@ -137,9 +137,44 @@ private:
     std::atomic<bool> vr_3d_{false};
 };
 
+class Resources {
+public:
+    explicit Resources(std::shared_ptr<applet::Frontend> ui) : frontend(std::move(ui)) {
+        LICHII_ASSERT(budget->SetLimit(LimitableResource::PhysicalMemory, 16 * 1024 * 1024));
+    }
+
+    Result AllocateLayers(u64& display, u64* recording = nullptr) {
+        const std::scoped_lock lock{mutex_};
+        constexpr u64 kFirstViLayer = 0x10000;
+        const u64 count = recording ? 2 : 1;
+        if (next_layer_ + count > kFirstViLayer) {
+            return kNotAvailable;
+        }
+        display = next_layer_++;
+        if (recording) {
+            *recording = next_layer_++;
+        }
+        return kSuccess;
+    }
+
+    const Ref<ResourceLimit> budget = MakeRef<ResourceLimit>();
+    const std::shared_ptr<applet::Frontend> frontend;
+
+private:
+    std::mutex mutex_;
+    u64 next_layer_ = 1;
+};
+
 class SelfController final : public ISelfController {
 public:
-    SelfController() { launchable_->Signal(); }
+    explicit SelfController(std::shared_ptr<Resources> resources) : resources_(std::move(resources)) {
+        launchable_->Signal();
+    }
+
+    Result CreateManagedDisplayLayer(u64& layer_id) override { return resources_->AllocateLayers(layer_id); }
+    Result CreateManagedDisplaySeparableLayer(u64& layer_id, u64& recording_layer_id) override {
+        return resources_->AllocateLayers(layer_id, &recording_layer_id);
+    }
 
     Result GetLibraryAppletLaunchableEvent(Ref<Event>& event) override {
         event = launchable_;
@@ -194,6 +229,7 @@ private:
     struct Focus {
         bool notify, background, suspend;
     };
+    const std::shared_ptr<Resources> resources_;
     const Ref<Event> launchable_ = MakeRef<Event>();
     const Ref<Event> suspended_ = MakeRef<Event>();
     std::atomic<bool> notify_operation_{false};
@@ -375,9 +411,10 @@ private:
 
 class Proxy final : public IApplicationProxy {
 public:
-    Proxy(Process& client, Ref<ResourceLimit> budget, std::shared_ptr<applet::Frontend> frontend)
-        : window_(std::make_shared<WindowController>(client.Info().id)),
-          creator_(MakeCreator(client, std::move(budget), std::move(frontend))) {}
+    Proxy(Process& client, const std::shared_ptr<Resources>& resources)
+        : self_(std::make_shared<SelfController>(resources)),
+          window_(std::make_shared<WindowController>(client.Info().id)),
+          creator_(MakeCreator(client, resources->budget, resources->frontend)) {}
 
     Result GetApplicationFunctions(std::shared_ptr<IApplicationFunctions>& functions) override {
         functions = functions_;
@@ -415,7 +452,7 @@ public:
 private:
     const std::shared_ptr<Functions> functions_ = std::make_shared<Functions>();
     const std::shared_ptr<CommonState> common_ = std::make_shared<CommonState>();
-    const std::shared_ptr<SelfController> self_ = std::make_shared<SelfController>();
+    const std::shared_ptr<SelfController> self_;
     const std::shared_ptr<AudioController> audio_ = std::make_shared<AudioController>();
     const std::shared_ptr<WindowController> window_;
     const std::shared_ptr<ILibraryAppletCreator> creator_;
@@ -423,8 +460,8 @@ private:
 
 class Service final : public IApplicationProxyService {
 public:
-    Service(Process& client, Ref<ResourceLimit> budget, std::shared_ptr<applet::Frontend> frontend)
-        : client_(client), proxy_(std::make_shared<Proxy>(client, std::move(budget), std::move(frontend))) {}
+    Service(Process& client, const std::shared_ptr<Resources>& resources)
+        : client_(client), proxy_(std::make_shared<Proxy>(client, resources)) {}
 
     Result OpenApplicationProxy(ipc::ProcessId pid, Ref<Process> process,
                                 std::shared_ptr<IApplicationProxy>& proxy) override {
@@ -447,12 +484,9 @@ private:
 } // namespace
 
 void Register(ServiceRegistry& registry, std::shared_ptr<applet::Frontend> frontend) {
-    auto budget = MakeRef<ResourceLimit>();
-    const bool configured = budget->SetLimit(LimitableResource::PhysicalMemory, 16 * 1024 * 1024);
-    LICHII_ASSERT(configured);
-    registry.Register(IApplicationProxyService::kInfo, [budget, frontend](Process& client) {
-        return std::make_shared<Service>(client, budget, frontend);
-    });
+    auto resources = std::make_shared<Resources>(std::move(frontend));
+    registry.Register(IApplicationProxyService::kInfo,
+                      [resources](Process& client) { return std::make_shared<Service>(client, resources); });
 }
 
 } // namespace lichii::os::service::am

@@ -277,6 +277,30 @@ TEST_CASE_METHOD(Fixture, "am-self: set, read and restore the idle and sleep set
     }
 }
 
+TEST_CASE_METHOD(Fixture, "am-self: managed layer IDs stay below VI's range across sessions") {
+    Boot();
+    const auto single = Call(self, 40);
+    CHECK(single[1] == 14);
+    CHECK(single[12] == 1);
+    CHECK(single[13] == 0);
+    const auto pair = Call(Open(proxy, 1), 44);
+    CHECK(pair[1] == 16);
+    CHECK(pair[12] == 2);
+    CHECK(pair[13] == 0);
+    CHECK(pair[14] == 3);
+    CHECK(pair[15] == 0);
+    Boot();
+    CHECK(Call(self, 40)[12] == 4);
+    for (u32 id = 5; id < 0xffff; id += 2) {
+        const auto layers = Call(self, 44);
+        REQUIRE(layers[12] == id);
+        REQUIRE(layers[14] == id + 1);
+    }
+    Call(self, 44, {}, result::am::kNotAvailable);
+    CHECK(Call(self, 40)[12] == 0xffff);
+    Call(self, 40, {}, result::am::kNotAvailable);
+}
+
 TEST_CASE_METHOD(Fixture, "am-functions: desired language, startup events and empty channels") {
     Boot();
     const auto language = Call(functions, 21);
@@ -443,15 +467,16 @@ struct Applets : Fixture {
         REQUIRE(process->Handles().Close(transfer));
         Push(holder, 100, storage);
     }
-    void Controllers() {
+    void Controllers(bool single = false) {
         Create(0x0c, 8);
         std::vector<u8> options(20);
         std::vector<u8> args(0x430);
         Set(options, 0, 20);
         Set(options, 4, static_cast<u32>(args.size()));
         Set(options, 12, 7);
-        args[0] = 1;
+        args[0] = single ? 2 : 1;
         args[1] = 4;
+        args[5] = single;
         Push(holder, 100, Store(options));
         Push(holder, 100, Store(args));
     }
@@ -507,6 +532,16 @@ TEST_CASE_METHOD(Applets, "foreground controller support: player count, selected
     CHECK(frontend->controllers->maximum == 4);
     CHECK(frontend->controllers->styles == 7);
     CHECK_FALSE(frontend->controllers->single);
+}
+
+TEST_CASE_METHOD(Applets, "foreground controller support: single mode overrides multiplayer bounds") {
+    Controllers(true);
+    frontend->selection = applet::Selection{1, 0};
+    CHECK(Launch(12)[0] == 1);
+    REQUIRE(frontend->controllers);
+    CHECK(frontend->controllers->single);
+    CHECK(frontend->controllers->minimum == 1);
+    CHECK(frontend->controllers->maximum == 1);
 }
 
 TEST_CASE_METHOD(Applets, "holder cancellation completes without frontend or output") {

@@ -54,16 +54,20 @@ std::optional<std::vector<u8>> ShowKeyboard(Frontend& frontend, std::span<const 
 std::optional<std::vector<u8>> ShowControllers(Frontend& frontend, std::span<const u8> options,
                                                std::span<const u8> args) {
     if (options.size() != 20 || Word(options, 0) != options.size() || Word(options, 4) != args.size() ||
-        options[10] != 0 || args.size() < 7 || args[0] > args[1] || args[1] == 0 || args[1] > 8) {
+        options[10] != 0 || args.size() < 7) {
         return {};
     }
-    const Controllers request{args[0], args[1], args[5] != 0, Word(options, 12)};
+    Controllers request{args[0], args[1], args[5] != 0, Word(options, 12)};
+    if (request.single) {
+        request.minimum = request.maximum = 1;
+    } else if (request.minimum > request.maximum || request.maximum == 0 || request.maximum > 8) {
+        return {};
+    }
     const auto selection = frontend.SelectControllers(request);
     std::vector<u8> reply(12);
     if (!selection) {
         reply[8] = 2;
-    } else if (selection->players < request.minimum || selection->players > request.maximum ||
-               (request.single && selection->players != 1)) {
+    } else if (selection->players < request.minimum || selection->players > request.maximum) {
         return {};
     } else {
         reply[0] = selection->players;
