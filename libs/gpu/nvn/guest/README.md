@@ -1,7 +1,7 @@
 # Switch 1 A64 NVN calls
 
 `Guest` owns one address space's recorder, mapped resources, [textures](../texture/README.md),
-replay, queues, syncs, events, samplers and one live window.
+replay, queues, syncs, events, samplers, descriptor pools and one live window.
 The [session](../../../session/core/gpu/README.md) serializes access on the renderer owner thread.
 The [test host](machine.test.hpp) uses the real CPU and OS arena. Its two backends
 are a [trace](../../../../tests/nvn/guest.test.cpp) and
@@ -40,8 +40,8 @@ are a [trace](../../../../tests/nvn/guest.test.cpp) and
 
 `DeviceInitialize` accepts one live API 55 device with zero flags. A builder can
 round-trip other flags, but initializing a debug or deferred-finalize device
-reports `Unsupported`. `DeviceGetInteger` answers the API version, reserved
-descriptor counts, command and control alignments and minimum sizes, and shader
+reports `Unsupported`. `DeviceGetInteger` answers the API version, descriptor sizes,
+pool limits, reserved counts, command and control alignments and minimum sizes, and shader
 code padding. Other items report `Unsupported` without writing the output.
 
 On this release path, `DeviceApplyDeferredFinalizes` has no deferred objects to
@@ -64,6 +64,22 @@ References: [ScarletNX device behavior and constants](https://github.com/scarlet
 Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_command.c#L730-L747)
 and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
 
+## Fixed-function and vertex state
+
+The [A64 state calls](state.cpp) operate on guest bytes, not device handles. A byte copy
+is an independent state. The [packed layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L428-L488)
+uses four bytes for a channel mask, color state, polygon state or vertex attribute,
+eight for a blend state, depth/stencil state or vertex stream, and 24 for multisampling.
+The last 16 bytes of a multisample state hold X and Y in the low and high nibbles,
+respectively, in sixteenths of a pixel. The grid uses the larger of the two sample counts.
+
+Getters validate every output range before writing any result. Channel booleans take
+one byte, enums four and the A64 vertex attribute offset eight. The `[state]` tests
+use synthetic A64 calls to check [defaults and updates](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2597-L3057)
+against packed words as well as getter results. They do not bind state to command
+buffers. Those commands still report `Unsupported`; setting a field does not change
+`DrawState` or render anything.
+
 ## Samplers
 
 The 48-byte builder carries 44 bytes of state and the generation of the one
@@ -75,12 +91,38 @@ the same address. Set the device again before initializing a sampler.
 48-byte objects. Queries and comparisons require live objects at their original
 addresses. Border colors round-trip as four raw words through all three APIs.
 Bias, anisotropy and builder LOD snap return in S0. Debug IDs are zero on
-the release device. Debug labels, descriptor registration and texture sampling
-are separate, unsupported operations.
+the release device. Debug labels and texture sampling remain unsupported.
 
 References: ScarletNX [object sizes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L176-L190)
 and [sampler state](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L1512-L1701),
 and Amberlith's [builder and object cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1343-L1499).
+
+## Descriptor pools
+
+Initialize a texture or sampler pool in a CPU- and GPU-accessible memory pool.
+The byte offset must fit in 32 bits and align to 32 bytes. The count includes
+reserved entries and cannot exceed 1,048,576 textures or 4,096 samplers. A
+sampler pool with room for both built-ins starts with linear clamp-to-edge
+samplers at IDs 0 and 1, with anisotropies 1 and 2. Other slots keep their bytes.
+
+Registration writes one 32-byte Maxwell descriptor at `offset + 32 * id`.
+`RegisterSampler` uses the initialized snapshot. `RegisterSamplerBuilder` checks
+the builder's device generation and encodes its current state. Both preserve
+all four raw border words alongside the three sRGB bytes. LOD snap remains
+builder and sampler state, not a field in the reference TSC. For texture
+and image registrations see [texture descriptors](../texture/README.md#texture-descriptors).
+
+The descriptor pool has its own lifetime. After the backing pool closes, only
+finalization is valid, even if another pool takes the same address. Finalization
+leaves the descriptors in memory. Registration does not bind a pool to a command
+buffer or sample an image.
+
+The [synthetic A64 tests](../../../../tests/nvn/guest.test.cpp) compare all eight words
+against outputs of the pinned ScarletNX [TSC encoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic.c#L247-L284).
+This is an altered C++ implementation of its [pool behavior](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L742-L917).
+See the [deko3d notice](../../vk/image/README.md#sources-and-notices),
+Amberlith's [storage checks](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_draw.c#L596-L640)
+and [descriptor pool case](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1501-L1578).
 
 ## Queue status and memory
 

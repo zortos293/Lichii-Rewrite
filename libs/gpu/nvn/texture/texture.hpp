@@ -38,6 +38,8 @@ public:
                                     Resources& resources);
     [[nodiscard]] std::optional<Pinned<ImageView>> Image(u64 address) const;
     [[nodiscard]] std::expected<Pinned<ImageView>, Error> Surface(u64 address, u64 view) const;
+    [[nodiscard]] std::expected<std::array<u32, 8>, Error> Descriptor(u64 address, u64 view, bool image,
+                                                                      const Recorder& recorder) const;
     [[nodiscard]] bool Empty() const { return textures_.empty(); }
 
 private:

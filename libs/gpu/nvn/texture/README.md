@@ -73,6 +73,21 @@ writable and readable pins respectively. In the session these call `WillWrite` a
 `WillRead`, which land pending GPU writes. The CPU and Vulkan use the same guest
 allocation and GOB offsets. Finish queued GPU work before reading its results.
 
+## Texture descriptors
+
+`RegisterTexture` and `RegisterImage` write Maxwell TICs for the formats and
+targets above. Pitched textures need one level and a pitch that fits in 16 bits
+in units of 32 bytes. Block-linear descriptors keep the parent extent, tile
+shifts and last mip. Image registration sets the load/store bit for that layout.
+The descriptor stores a 48-bit GPU address, not the CPU mapping.
+
+A view selects the mip interval and advances the base by the first layer's
+stride. It may select one array layer as 2D, swap RGBA8 and BGRA8, and override
+the texture's channel swizzle. API 55 depth channels default to `(R, 0, 0, 1)`.
+Other target conversions, depth/color reinterpretation and stencil views fail
+before writing the slot. The texture and its original backing pool must both
+be live. None of these choices change the renderer's `ImageView`.
+
 ## Evidence and sources
 
 - [Amberlith texture cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1983-L2379)
@@ -80,6 +95,12 @@ allocation and GOB offsets. Finish queued GPU work before reading its results.
   also check untouched neighbors and the physical layout of layer and slice 2.
 - [ScarletNX surface fields](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L1348-L1410)
   and [texel span rules](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_copy.c#L1111-L1136).
+
+- The synthetic pool tests compare all eight words to the pinned ScarletNX
+  [TIC encoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic.c#L157-L245)
+  and [format table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic_format.inc).
+  The 16×16 array fixture views layer 2, mips 1–2 as 2D BGRA8 with swizzle
+  `(G, B, 1, 0)` at a simulated GPU address.
 
 - [A64 tests](../../../../tests/nvn/guest.test.cpp) use synthetic calls and an optional
   [compiled Amberlith fixture](../guest/README.md#reproduce-the-guest-boundary).

@@ -6,6 +6,8 @@
 
 namespace lichii::gpu::nvn {
 
+inline constexpr i32 kMaxTextureDescriptors = 1 << 20, kMaxSamplerDescriptors = 1 << 12;
+
 struct Wait {
     static constexpr u64 kTimeoutExpired = 2;
     Submission target;
@@ -53,6 +55,20 @@ private:
         u64 serial, pool;
         Pinned<BufferRange> storage;
     };
+    struct DescriptorPool {
+        enum class Kind { Texture, Sampler };
+        struct Header {
+            u64 serial;
+            u32 offset;
+            i32 count;
+            bool operator==(const Header&) const = default;
+        };
+        static_assert(sizeof(Header) == 16);
+        Header header;
+        Kind kind;
+        u64 pool;
+        PoolId id;
+    };
     struct Window {
         struct Slot {
             Pinned<ImageView> image;
@@ -69,6 +85,11 @@ private:
     Outcome InvokeWindow(Function fn, Frame<u64>& frame);
     Outcome InvokeSampler(Function fn, Frame<u64>& frame);
     const Sampler* FindSampler(u64 address) const;
+    std::expected<SamplerState, Error> ReadSamplerBuilder(u64 address) const;
+    Outcome InvokeDescriptor(Function fn, Frame<u64>& frame);
+    Result InitializeDescriptors(DescriptorPool::Kind kind, u64 address, u64 backing, i64 offset, i32 count);
+    template <class Binding>
+    Result DescriptorCall(const Binding& args);
     template <class Binding>
     Result SamplerCall(const Binding& args);
     template <class Binding>
@@ -94,6 +115,8 @@ private:
     DeviceState device_{};
     u32 device_generation_{1};
     std::unordered_map<u64, Sampler> samplers_;
+    u64 next_descriptor_pool_{1};
+    std::unordered_map<u64, DescriptorPool> descriptor_pools_;
     u64 next_buffer_{1};
     std::unordered_map<u64, Buffer> buffers_;
     u32 next_queue_{1};
