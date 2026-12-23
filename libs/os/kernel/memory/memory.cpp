@@ -31,6 +31,7 @@ public:
             locked->Edit(source, [](Block& b) {
                 b.permission = Permission::ReadWrite;
                 b.attribute = 0;
+                b.loan = nullptr;
             });
             static_cast<void>(change.Done());
         }
@@ -461,10 +462,16 @@ std::expected<Ref<TransferMemory>, Result> Arena::CreateTransferMemory(Process& 
     if (!t.Protect(source, permission)) {
         return std::unexpected{kOutOfMemory};
     }
-    t.Edit(source, [permission](Block& b) {
-        b.permission = permission;
-        b.attribute = kLocked;
-    });
+    try {
+        t.Edit(source, [&](Block& b) {
+            b.permission = permission;
+            b.attribute = kLocked;
+            b.loan = loan.Get();
+        });
+    } catch (const std::bad_alloc&) {
+        LICHII_ASSERT(t.Protect(source, Permission::ReadWrite));
+        return std::unexpected{kOutOfResource};
+    }
     loan->locked = &t;
     static_cast<void>(change.Done());
     return loan;

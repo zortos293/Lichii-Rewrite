@@ -86,6 +86,56 @@ TEST_CASE("Pins hold checked spans and aligned words through concurrent edits") 
     CHECK(arena->Unmap(kPage, 2 * kPage).Ok());
 }
 
+TEST_CASE("A transfer retained past teardown restores the exact heap range once") {
+    struct Changes final : Observer {
+        void Begin(std::span<const Region> regions) noexcept override { last = regions.front(); }
+        void End(bool committed) noexcept override { count += committed; }
+        void Invalidate(Region) noexcept override {}
+        Region last{};
+        int count = 0;
+    } changes;
+    constexpr auto kTransfers = LimitableResource::TransferMemories;
+    constexpr u64 kHost = 4 * kPage;
+    auto space = Arena::Create(32, {.observer = &changes, .minimum_host_page = kHost, .direct_cpu = true});
+    REQUIRE(space);
+    auto& arena = *space;
+    auto limits = arena.Limits();
+    REQUIRE(limits->SetLimit(kTransfers, 1));
+    auto process = MakeRef<Process>(ProcessInfo{}, std::move(space), limits);
+    REQUIRE(arena.SetHeapSize(2 << 20).Ok());
+    const Region source{arena.Regions().heap.address + arena.HostPage(), arena.HostPage()};
+    auto partial = arena.CreateTransferMemory(*process, {source.address, kPage}, P::Read);
+    REQUIRE_FALSE(partial);
+    CHECK(partial.error() == kInvalidMemoryRegion);
+    REQUIRE(arena.Write(source.address, 42u));
+    const auto usage = arena.Accounting().used;
+    auto transfer = arena.CreateTransferMemory(*process, source, P::Read);
+    REQUIRE(transfer);
+    Ref<KObject> retained{*transfer};
+    REQUIRE(process->Handles().Add(std::move(*transfer)));
+    process->Handles().Clear();
+    CHECK(limits->Current(kTransfers) == 1);
+    CHECK(arena.Accounting().used == usage);
+    CHECK(arena.SetHeapSize(0) == kInvalidCurrentMemory);
+    CHECK(arena.Query(source.address).permission == P::Read);
+    CHECK(changes.count == 2);
+    {
+        Pins pins{arena};
+        auto* word = pins.Word(source.address, P::Read);
+        REQUIRE(word);
+        std::thread closer([copy = std::move(retained)]() mutable { copy = nullptr; });
+        closer.join();
+        CHECK(*word == 42);
+        CHECK(limits->Current(kTransfers) == 0);
+        CHECK(changes.count == 3);
+        CHECK(changes.last.address == source.address);
+        CHECK(changes.last.size == source.size);
+        CHECK(arena.Write(source.address, 43u));
+        CHECK(arena.SetHeapSize(0) == kBusy);
+    }
+    CHECK(arena.SetHeapSize(0).Ok());
+}
+
 TEST_CASE("The loader installs patched text with zero padding and only guest execute permission") {
     auto arena = Arena::Create(39);
     REQUIRE(arena);
