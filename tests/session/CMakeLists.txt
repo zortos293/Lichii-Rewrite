@@ -26,11 +26,13 @@ add_test(NAME tests/session/headless COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CU
   ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:lichii-run>")
 set_tests_properties(tests/session/headless tests/session/lifecycle PROPERTIES TIMEOUT 120)
 
-add_custom_command(OUTPUT exefs.bin
-  COMMAND "${CMAKE_C_COMPILER}" --target=aarch64-none-elf -c "${CMAKE_CURRENT_SOURCE_DIR}/exefs.s" -o exefs.o
-  COMMAND "${CMAKE_OBJCOPY}" -O binary -j .text exefs.o exefs.bin
-  DEPENDS exefs.s VERBATIM)
-add_custom_target(session-exefs ALL DEPENDS exefs.bin)
-add_test(NAME tests/session/exefs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/exefs.py"
-  ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:lichii-run>")
-set_tests_properties(tests/session/exefs PROPERTIES TIMEOUT 120)
+foreach(guest IN ITEMS exefs romfs)
+  add_custom_command(OUTPUT ${guest}.bin
+    COMMAND "${CMAKE_C_COMPILER}" --target=aarch64-none-elf -c "${CMAKE_CURRENT_SOURCE_DIR}/${guest}.s" -o ${guest}.o
+    COMMAND "${CMAKE_OBJCOPY}" -O binary -j .text ${guest}.o ${guest}.bin
+    DEPENDS ${guest}.s VERBATIM)
+  add_custom_target(session-${guest} ALL DEPENDS ${guest}.bin)
+  add_test(NAME tests/session/${guest} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/${guest}.py"
+    ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:lichii-run>")
+  set_tests_properties(tests/session/${guest} PROPERTIES TIMEOUT 120)
+endforeach()

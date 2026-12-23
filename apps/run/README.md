@@ -53,10 +53,29 @@ uses the metadata's program ID, priority, core, address space and stack. The onl
 is `core.memory`, a TOML string (`auto`, `gib4`, `gib6`, `gib8`, `gib10` or `gib12`). Once loaded,
 the JSON includes `title_id` as 16 hexadecimal digits and the full hexadecimal `build_ids` with
 `main` first, then the other modules in load order. No ExeFS fault triggers a journal restart.
+This route does not redirect an NSO's NVN bootstrap.
 
-This route does not mount application data or redirect an NSO's NVN bootstrap. To run the synthetic
-four-module CPU and SVC check, build the `lichii-run` and `session-exefs` targets and run
-`ctest --preset linux -R tests/session/exefs`.
+### Plain application data
+
+```sh
+lichii-run --until-exit --exefs ./exefs --romfs ./data.romfs
+```
+
+`--romfs FILE` is optional and only works with `--exefs`. Use a trusted, unchanging, plain RomFS
+image outside the ExeFS directory. The worker reads one regular file with no links, up to 128 MiB
+including metadata. It checks the 0x50-byte header, data before the four ordered tables, table and
+record bounds, the root record, names up to 255 bytes, file extents and at most 65,536 records.
+It does not follow directory links or verify hash chains. Missing or invalid input fails the load
+before guest entry. Use a separate new path for `--result`.
+
+The guest sees only the immutable bytes through `fsp-srv` commands 200 (current process) and
+201 (matching program ID). A different ID or no `--romfs` returns `TargetNotFound`. The worker
+does not search for a companion file, share a host directory or reuse data on the next launch.
+The virtual SD card remains empty at startup. `--sdmc` stays separate.
+
+Build `lichii-run`, `session-exefs` and `session-romfs`, then run
+`ctest --preset linux -R 'tests/session/(exefs|romfs)'`. The two synthetic A64 applications check
+CPU entry and SVCs across four modules, and read the entire image through IPC across two modules.
 
 ### Amberlith
 

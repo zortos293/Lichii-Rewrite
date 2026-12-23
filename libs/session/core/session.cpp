@@ -9,6 +9,7 @@
 #include <thread>
 #include <utility>
 
+#include "os/service/fs/register.hpp"
 #include "session/core/audio.hpp"
 #include "session/core/card.hpp"
 #include "session/core/fake.hpp"
@@ -26,6 +27,7 @@ using Clock = std::chrono::steady_clock;
 struct ConfiguredBoot {
     settings::Store overrides;
     GuestOptions options;
+    std::optional<std::filesystem::path> romfs;
 
     bool Supports(std::string_view key) const {
         return options.input == GuestInput::ExeFs ? key == "core.memory" : homebrew::Supports(key);
@@ -174,6 +176,10 @@ private:
                 guest_.emplace();
             }
             events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
+        } else if (request.id == headless::kRomFs && state_ == SessionState::Idle && configured_ &&
+                   configured_->options.input == GuestInput::ExeFs && !configured_->romfs) {
+            configured_->romfs = headless::RomFsPath(request.json);
+            return configured_->romfs.has_value();
         } else if (request.id == headless::kCard && request.json.starts_with(headless::kModePrefix) &&
                    state_ == SessionState::Idle && !card_ && (!configured_ || desktop_audio_)) {
             card_ = headless::Card::Prepare(request.json);
@@ -199,6 +205,13 @@ private:
         auto services = card_ ? card_->Services() : std::make_shared<os::service::ServiceRegistry>();
         if (!card_) {
             os::service::InstallFamilies(*services);
+            if (configured_ && configured_->romfs) {
+                auto image = headless::ReadRomFs(*configured_->romfs);
+                if (!image) {
+                    return image.error();
+                }
+                os::service::fs::Register(*services, {.romfs = std::move(*image)});
+            }
         }
         if (configured_ && boot) {
             configured_->Prepare(desktop_audio_, card_ != nullptr);

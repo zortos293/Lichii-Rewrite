@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -17,6 +18,7 @@ inline constexpr auto kReal = R"({"core":"real"})";
 inline constexpr auto kFakeExit = R"({"method":"fake.exit"})";
 inline constexpr u32 kCard = 2;
 inline constexpr u32 kSimulation = 3;
+inline constexpr u32 kRomFs = 4;
 inline constexpr std::string_view kModePrefix = R"({"method":"session.sd","mode_hex":")";
 inline constexpr auto kReport = R"({"file":"report.jsonl"})";
 inline constexpr auto kRelaunch = R"({"event":"amberlith.relaunch"})";
@@ -24,6 +26,9 @@ inline constexpr size_t kMaxMode = 1024;
 inline constexpr size_t kMaxReport = 32 * 1024 * 1024;
 
 std::optional<DebugRequest> ReadMode(const std::filesystem::path& root);
+DebugRequest RomFsRequest(std::string_view path);
+std::optional<std::filesystem::path> RomFsPath(std::string_view json);
+std::expected<std::shared_ptr<const std::vector<u8>>, Fatal> ReadRomFs(const std::filesystem::path& path);
 bool WriteReport(const std::filesystem::path& root, std::span<const u8> bytes);
 
 } // namespace lichii::session::headless
