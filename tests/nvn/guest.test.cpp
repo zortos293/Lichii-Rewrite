@@ -424,6 +424,37 @@ TEST_CASE_METHOD(ProgramFixture, "A64 shader setup never publishes a rejected pr
     CHECK_FALSE(Snapshot().stages[1]);
 }
 
+TEST_CASE_METHOD(ProgramFixture, "Vertex capture preserves group order and rejects unsupported layouts") {
+    REQUIRE(m.arena->Write<u8>(kVertex + 0x6ec, 1));
+    REQUIRE(m.arena->Write<u8>(kVertex + 0x6e8, 3));
+    REQUIRE(m.arena->Write<u16>(kVertex + 0x6dc, 24));
+    REQUIRE(m.arena->Write(kVertex + 0xdc, std::array<u8, 3>{63, 0, 32}));
+    REQUIRE(m.arena->Write(kVertex + 0x2dc, std::array<u8, 3>{3, 0, 1}));
+    REQUIRE(m.arena->Write(kVertex + 0x4dc, std::array<u8, 3>{1, 3, 2}));
+    REQUIRE(Set() == 1);
+    const auto program = Snapshot();
+    const auto call = m.Lookup("nvnProgramSetShaders");
+    constexpr std::pair<u32, u8> invalid[] = {{0x6e8, 0},  {0x6e8, 129}, {0x6e9, 1}, {0x6e4, 1}, {0x6dc, 0},
+                                              {0x6dc, 20}, {0x6de, 4},   {0x6e0, 4}, {0xdc, 31}, {0xdc, 64},
+                                              {0x2dc, 4},  {0x4dc, 0},   {0x4dc, 2}};
+    for (const auto& [field, value] : invalid) {
+        CAPTURE(field, value);
+        const auto saved = m.arena->Read<u8>(kVertex + field);
+        REQUIRE(saved);
+        REQUIRE(m.arena->Write(kVertex + field, value));
+        m.Run(call, {kProgram, 2, kStages});
+        CHECK(m.error == Error::Unsupported);
+        REQUIRE(m.arena->Write(kVertex + field, *saved));
+    }
+    REQUIRE(m.arena->Write<u8>(kVertex + 0xdc, 33));
+    const auto saved = Snapshot();
+    REQUIRE(saved.record == program.record);
+    const auto vertex = saved.stages[0]->Request({}, {});
+    REQUIRE(vertex);
+    CHECK(vertex->facts.feedback == shader::FeedbackLayout{24, {159, 28, 29, 30, 33, 34}});
+    CHECK_FALSE(saved.stages[1]->feedback);
+}
+
 TEST_CASE_METHOD(ProgramFixture, "Subroutine linkage snapshots exactly the declaring stages") {
     constexpr u64 maps = kSecond + 0x100, vertex = maps + 16, fragment = vertex + 128;
     REQUIRE(m.arena->Write(kVertex + 0x7c0, 1u));
@@ -532,6 +563,66 @@ TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.a
     }
     m.pins.reset();
     m.Call("nvnProgramFinalize", {program});
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "A64 feedback rejects unsupported bindings and unpaired controls") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    constexpr u64 control = kGpu + 0x5000;
+    SECTION("buffer one") {
+        m.Run(m.Lookup("nvnCommandBufferBindTransformFeedbackBuffer"), {kCommand, 1, control, 64});
+        CHECK(m.error == Error::Unsupported);
+        return;
+    }
+    SECTION("two ranges") {
+        m.Run(m.Lookup("nvnCommandBufferBindTransformFeedbackBuffers"), {kCommand, 0, 2, kBuilder});
+        CHECK(m.error == Error::Unsupported);
+        return;
+    }
+    SECTION("no capture layout") {
+        m.Call("nvnCommandBufferBeginTransformFeedback", {kCommand, control});
+    }
+    SECTION("pause without begin") {
+        m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, control});
+    }
+    SECTION("resume without pause") {
+        m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, control});
+    }
+    SECTION("end without begin") {
+        m.Call("nvnCommandBufferEndTransformFeedback", {kCommand, control});
+    }
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.trace.graphics.empty());
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Feedback draw reads whole vertex counts only at execution") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferDrawTransformFeedback", {kCommand, 4, kGpu + 0x5000});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    std::array<u32, 2> control{};
+    SECTION("invalid stride") {
+        control = {0, 48};
+    }
+    SECTION("partial vertex") {
+        control = {8, 44};
+    }
+    SECTION("empty stream") {
+        control = {8, 0};
+    }
+    REQUIRE(m.arena->Write(kStorage + 0x5000, control));
+    m.pins.emplace(*m.arena);
+    const auto result = m.guest.Pump();
+    if (control[1]) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidMemory);
+    } else {
+        REQUIRE(result);
+    }
+    CHECK(m.trace.graphics.empty());
 }
 
 TEST_CASE_METHOD(GraphicsFixture<Trace>, "Without shader draw parameters each direct draw pushes its base") {

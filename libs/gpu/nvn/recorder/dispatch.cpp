@@ -241,6 +241,30 @@ Result Recorder::Execute(const Binding& args) {
                 return std::unexpected(Error::InvalidMemory);
             }
             return Append(buffer, SetScratch{pool->id, static_cast<u64>(args.offset), args.size});
+        } else if constexpr (fn == CommandBufferBindTransformFeedbackBuffer) {
+            if (args.index != 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, BindFeedback{{args.address, args.size}});
+        } else if constexpr (fn == CommandBufferBindTransformFeedbackBuffers) {
+            if (args.first != 0 || args.n != 1) {
+                return Unsupported(fn);
+            }
+            const auto range = memory_.Read<VertexRange>(args.ranges.address);
+            if (!range) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, BindFeedback{*range});
+        } else if constexpr (fn == CommandBufferBeginTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::Begin, args.control});
+        } else if constexpr (fn == CommandBufferPauseTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::Pause, args.control});
+        } else if constexpr (fn == CommandBufferResumeTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::Resume, args.control});
+        } else if constexpr (fn == CommandBufferEndTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::End, args.control});
+        } else if constexpr (fn == CommandBufferDrawTransformFeedback) {
+            return Append(buffer, DrawFeedback{static_cast<i32>(args.prim), args.control});
         } else if constexpr (fn == CommandBufferBindVertexBuffer) {
             if (args.index < 0 || args.index >= 16) {
                 return Unsupported(fn);
@@ -606,6 +630,13 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
     route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
+    route(a32::CommandBufferBindTransformFeedbackBuffer{}, a64::CommandBufferBindTransformFeedbackBuffer{});
+    route(a32::CommandBufferBindTransformFeedbackBuffers{}, a64::CommandBufferBindTransformFeedbackBuffers{});
+    route(a32::CommandBufferBeginTransformFeedback{}, a64::CommandBufferBeginTransformFeedback{});
+    route(a32::CommandBufferPauseTransformFeedback{}, a64::CommandBufferPauseTransformFeedback{});
+    route(a32::CommandBufferResumeTransformFeedback{}, a64::CommandBufferResumeTransformFeedback{});
+    route(a32::CommandBufferEndTransformFeedback{}, a64::CommandBufferEndTransformFeedback{});
+    route(a32::CommandBufferDrawTransformFeedback{}, a64::CommandBufferDrawTransformFeedback{});
     route(a32::CommandBufferDrawTexture{}, a64::CommandBufferDrawTexture{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});

@@ -133,7 +133,10 @@ the control words, stage, offsets, and Maxwell header against the full range of 
 live shader-code pool. It snapshots the 20-word header, instructions, and bank 1
 constants while it holds the range pin. The copy keeps the original pool ID,
 offset, size, and generation without keeping the mapping alive. Only single-entry
-vertex and fragment stages without stream capture are supported.
+vertex and fragment stages are supported. A vertex stage can declare one
+[capture layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2061-L2090)
+for stream and buffer zero. The snapshot preserves the order of the position
+and generic component groups. Their combined width must equal the byte stride.
 
 `ProgramSetSubroutineLinkage` requires one map per declaring stage and no other
 maps. A program without declarations returns false, including for a zero count.

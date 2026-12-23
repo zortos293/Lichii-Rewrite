@@ -46,6 +46,13 @@ query. `Drain` reads the completed result into the issuing queue's total before 
 next draw reuses the slot. No query spans a render pass boundary. Devices without
 precise queries can draw but cannot supply sample counts.
 
+For transform feedback, registration reads the vertex entry point's Xfb mode,
+buffer and stride. A direct draw with a capture target requires enabled
+`VK_EXT_transform_feedback`, one output of at most 64 MiB and a separate
+four-byte cursor. The renderer stages both, enables capture only around the
+draw, then commits the result and the device's byte count after the fence.
+The same pipeline can draw with capture paused or off.
+
 Clock reads submit a timestamp on the graphics queue after prior work drains. The
 first reading sets the origin. Subsequent readings use differences modulo the queue's
 `timestampValidBits` and `timestampPeriod` in nanoseconds per tick. If the interval

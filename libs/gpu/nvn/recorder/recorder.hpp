@@ -143,6 +143,7 @@ using GraphicsStages = std::array<std::optional<ShaderHash>, 2>;
 struct BindProgram {
     u32 mask;
     GraphicsStages stages{};
+    u32 feedback_stride{};
 };
 struct BindTexture {
     i32 stage, slot;
@@ -212,6 +213,18 @@ struct BindStreams {
 struct VertexRange {
     u64 address, size;
 };
+struct BindFeedback {
+    VertexRange range;
+};
+enum class FeedbackStep { Begin, Pause, Resume, End };
+struct FeedbackControl {
+    FeedbackStep step;
+    u64 address;
+};
+struct DrawFeedback {
+    i32 primitive;
+    u64 address;
+};
 struct BindVertexBuffers {
     u32 first;
     std::vector<VertexRange> ranges;
@@ -232,7 +245,7 @@ using Command =
                  EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
                  BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
                  BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-                 SetPrimitiveRestart, ResetSamples, Report>;
+                 SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback>;
 
 enum class Error {
     UnknownFunction,
