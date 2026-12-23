@@ -1,4 +1,6 @@
 #include <array>
+#include <chrono>
+#include <format>
 #include <fstream>
 #include <map>
 #include <random>
@@ -64,7 +66,78 @@ struct Executable {
     }
 };
 
+struct Reference {
+    std::string a57;
+    std::string a78c;
+};
+
+std::map<std::string, Reference> ReadReferences() {
+    std::ifstream input("qemu.tsv");
+    REQUIRE(input);
+    std::map<std::string, Reference> references;
+    std::string name;
+    while (input >> name) {
+        Reference reference;
+        REQUIRE(input >> reference.a57 >> reference.a78c);
+        REQUIRE(references.emplace(name, reference).second);
+    }
+    REQUIRE(input.eof());
+    return references;
+}
+
 } // namespace
+
+TEST_CASE("A64 probes and ten kernels match recorded QEMU results", "[cpu][conformance]") {
+    const auto references = ReadReferences();
+    std::ofstream report("benchmarks.tsv");
+    REQUIRE(report);
+    report << "guest\tkernel\tchecksum\telapsed_ns\n";
+    for (auto model : {cpu::Model::CortexA57, cpu::Model::CortexA78C}) {
+        const bool switch2 = model == cpu::Model::CortexA78C;
+        const auto* label = switch2 ? "A78C" : "A57";
+        CAPTURE(label);
+        unsigned kernels = 0;
+        unsigned probes = 0;
+        for (const auto& [name, reference] : references) {
+            const auto& expected = switch2 ? reference.a78c : reference.a57;
+            CAPTURE(name, expected);
+            Executable guest("kernels", model);
+            ScriptedHost host;
+            auto thread = guest.process->NewThread(host);
+            cpu::Registers registers{.sp = kBase + 0x400000, .pc = guest.symbols.at(name)};
+            registers.x[a64::kLink] = kReturn;
+            const auto start = std::chrono::steady_clock::now();
+            thread->Run(registers);
+            const auto elapsed = std::chrono::steady_clock::now() - start;
+            if (name.starts_with("k_"))
+                ++kernels;
+            else {
+                REQUIRE(name.starts_with("probe_"));
+                ++probes;
+            }
+            if (expected == "undefined") {
+                REQUIRE(name.starts_with("probe_"));
+                REQUIRE(host.exception);
+                CHECK(host.exception->kind == cpu::Exception::Kind::UndefinedInstruction);
+                CHECK(host.exception->address == registers.pc);
+                CHECK(host.exception->detail == static_cast<u32>(guest.memory.Read(registers.pc)));
+                continue;
+            }
+            REQUIRE_FALSE(host.exception);
+            REQUIRE(registers.pc == kReturn + 4);
+            const auto checksum = std::format("{:016x}", registers.x[0]);
+            CHECK(checksum == expected);
+            if (name.starts_with("k_")) {
+                const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed);
+                report << label << '\t' << name.substr(2) << '\t' << checksum << '\t' << ns.count() << '\n';
+            }
+        }
+        CHECK(kernels == 10);
+        CHECK(probes == 10);
+    }
+    report.close();
+    CHECK(report);
+}
 
 TEST_CASE("Freestanding A64 program starts two workers and replaces its own code", "[cpu]") {
     Executable guest("guest", cpu::Model::CortexA57);
