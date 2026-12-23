@@ -1,5 +1,6 @@
 #include "gpu/vk/renderer/renderer.hpp"
 
+#include "gpu/vk/pipeline/state.hpp"
 #include "gpu/vk/renderer/target.hpp"
 #include "gpu/vk/renderer/vertex.hpp"
 
@@ -9,6 +10,11 @@
 
 namespace lichii::gpu::vk {
 namespace {
+
+bool WritesStencil(const StencilFace& face) {
+    return face.write_mask && (face.fail != StencilOp::Keep || face.depth_fail != StencilOp::Keep ||
+                               face.pass != StencilOp::Keep);
+}
 
 VkViewport Validate(const Viewport& v, const VkPhysicalDeviceLimits& limits) {
     const auto& bounds = limits.viewportBoundsRange;
@@ -172,9 +178,10 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         if (state.depth) {
             const auto& a = image.storage;
             const auto& b = state.depth->storage;
-            if (state.depth->format != Format::D32Float || state.depth->extent != image.extent ||
+            if ((state.depth->format != Format::D32Float && state.depth->format != Format::D24UnormS8Uint) ||
+                state.depth->extent != image.extent ||
                 (a.pool == b.pool && a.offset < b.offset + b.size && b.offset < a.offset + a.size)) {
-                throw Error{"matching non-overlapping D32Float target", VK_ERROR_FEATURE_NOT_PRESENT};
+                throw Error{"matching non-overlapping depth target", VK_ERROR_FEATURE_NOT_PRESENT};
             }
         }
         const auto& limits = Caps().properties.limits;
@@ -240,6 +247,10 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         Bind(*pipeline, state.bindings, VK_PIPELINE_BIND_POINT_GRAPHICS);
         if (!state.raster.discard) {
+            if (state.alpha_test != Compare::Always) {
+                api.vkCmdPushConstants(commands_, pipeline->layout, pipeline->stages,
+                                       pipeline::kAlphaReferenceOffset, sizeof(f32), &state.alpha_reference);
+            }
             const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
             api.vkCmdSetViewport(commands_, 0, 1, &viewport);
             api.vkCmdSetScissor(commands_, 0, 1, &scissor);
@@ -271,7 +282,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             feedback_->Readback(commands_);
         }
         target_->Readback(commands_);
-        if (depth_target_ && state.depth_stencil.depth_write) {
+        const auto& ds = state.depth_stencil;
+        if (depth_target_ &&
+            (ds.depth_write || (ds.stencil_test && (WritesStencil(ds.front) || WritesStencil(ds.back))))) {
             depth_target_->Readback(commands_);
         }
         Send(commands_);

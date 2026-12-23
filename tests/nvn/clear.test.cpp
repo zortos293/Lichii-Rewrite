@@ -546,6 +546,88 @@ TEST_CASE("A64 paired clears retain both block-linear targets after the depth po
     CHECK(m.arena->Unmap(kReadStorage, 0x10000).Ok());
 }
 
+TEST_CASE("A64 D24S8 uses a packed depth page and refuses incompatible render views") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kSecond});
+    constexpr u64 pool = kPool + 0x200, builder = kBuilder + 0x200, view = builder + 0x100;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {builder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {builder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {builder, kReadStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {builder, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, builder}) == 1);
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x35});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, pool, 0});
+    CHECK(m.Call("nvnTextureBuilderGetStorageClass", {kBuilder}) == 0x146);
+    CHECK(m.Call("nvnTextureBuilderGetRawStorageClass", {kBuilder}) == 2);
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    constexpr u64 many = kSecond + 0x200;
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 4096});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(kBuilder, many));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder, 0, kSecond});
+    REQUIRE(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnTextureViewSetDefaults", {view});
+    for (u32 format : {0x25u, 0x34u}) {
+        m.Call("nvnTextureViewSetFormat", {view, format});
+        m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder, 0, kSecond, view});
+        REQUIRE(m.error == Error::Unsupported);
+    }
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1, 0x5b, 0xff}, 1.f);
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    for (u32 i = 0; i < 0x10000; i += 4) {
+        REQUIRE(m.arena->Read<u32>(kReadStorage + i) == (i < 8 * 6 * 4 ? 0xffffff5bu : 0u));
+    }
+}
+
+TEST_CASE("A64 resolve makes the previous submission's D32F clear visible before completion") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 offset = 0x2000;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x40});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x34});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, offset});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    const auto submit = [&] {
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    };
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 0.625f);
+    submit();
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferResolveDepthBuffer", {kCommand});
+    submit();
+    m.Call("nvnTextureFinalize", {kSecond});
+    CHECK(m.arena->Read<f32>(kStorage + offset) == 0.f);
+    REQUIRE((m.guest.Pump() == 2u));
+    REQUIRE_FALSE(m.trace.renderer->Failure());
+    CHECK(m.trace.completions == 0);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 32; ++x) {
+            REQUIRE(m.arena->Read<f32>(kStorage + offset + y * 128 + x * 4) == (x < 8 ? 0.625f : 0.f));
+        }
+    }
+    m.Drain();
+    CHECK(m.trace.completions == 2);
+}
+
 TEST_CASE("An unsupported Vulkan suffix cannot retire a second in-list fence") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);
@@ -1444,6 +1526,62 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports device ticks on either si
     CHECK(second <= after);
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>,
+                 "A64 alpha comparisons and dynamic colors affect individual draws") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnColorStateSetDefaults", {kBuilder});
+    const auto compare = [&](u64 mode) {
+        m.Call("nvnColorStateSetAlphaTest", {kBuilder, mode});
+        m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    };
+    constexpr u64 data = kBuilder + 64;
+    u32 draws{};
+    const auto draw = [&] {
+        REQUIRE(m.arena->Write(data, std::array<f32, 4>{}));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, data, 15});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        REQUIRE(m.arena->Write(data, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+        m.Call("nvnCommandBufferCopyTextureToBuffer",
+               {kCommand, kFirst, 0, data, kGpu + 0x8000 + 256 * draws});
+        ++draws;
+    };
+    m.Call("nvnCommandBufferSetAlphaRef", {kCommand}, 1.f);
+    for (u64 mode : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 5u}) {
+        compare(mode);
+        draw();
+    }
+    m.Call("nvnCommandBufferSetAlphaRef", {kCommand}, 0.5f);
+    draw();
+    m.Call("nvnColorStateSetBlendEnable", {kBuilder, 0, 1});
+    compare(5);
+    m.Call("nvnBlendStateSetDefaults", {data});
+    m.Call("nvnBlendStateSetBlendFunc", {data, 0x61, 1, 0x63, 1});
+    m.Call("nvnCommandBufferBindBlendState", {kCommand, data});
+    for (f32 red : {0.f, 1.f}) {
+        REQUIRE(m.arena->Write(data, std::array{red, 0.f, 0.f, 1.f}));
+        m.Call("nvnCommandBufferSetBlendColor", {kCommand, data});
+        draw();
+    }
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    constexpr u32 red = 0xff0000ff;
+    constexpr std::array expected{0u, 0u, red, red, 0u, 0u, red, red, 0u, red, 0xff000000u, red};
+    REQUIRE(draws == expected.size());
+    for (u32 i = 0; i < draws; ++i) {
+        for (u32 y = 0; y < 6; ++y) {
+            for (u32 x = 0; x < 8; ++x) {
+                CAPTURE(i, x, y);
+                const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+                const auto pixel = kStorage + 0x8000 + 256 * i + (y * 8 + x) * 4;
+                REQUIRE(m.arena->Read<u32>(pixel) == (inside ? expected[i] : 0u));
+            }
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two translated Maxwell triangles") {
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
@@ -2023,6 +2161,14 @@ TEST_CASE_METHOD(TextureDrawFixture, "Unsupported DrawTexture submissions do not
     }
     SECTION("The blit cannot bypass a scissor") {
         m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 0, 63, 64});
+    }
+    SECTION("The blit cannot bypass an alpha test") {
+        m.Call("nvnColorStateSetDefaults", {kBuilder});
+        m.Call("nvnColorStateSetAlphaTest", {kBuilder, 5});
+        m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    }
+    SECTION("The blit cannot write a masked-out sample") {
+        m.Call("nvnCommandBufferSetSampleMask", {kCommand, 0xfffffffe});
     }
     SECTION("The blit cannot bypass rasterizer discard") {
         m.Call("nvnCommandBufferSetRasterizerDiscard", {kCommand, 1});

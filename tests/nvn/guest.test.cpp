@@ -86,6 +86,9 @@ struct Trace final : Renderer, Mappings {
         DepthStencil depth;
         std::vector<Attribute> attributes;
         std::vector<VertexStream> streams;
+        Compare alpha_test;
+        f32 alpha_reference;
+        std::array<f32, 4> blend_constant;
     };
     std::vector<Graphics> graphics;
     std::map<ProgramKey, GraphicsPair> registered;
@@ -125,7 +128,10 @@ struct Trace final : Renderer, Mappings {
                             state.raster,
                             state.depth_stencil,
                             {state.attributes.begin(), state.attributes.end()},
-                            {state.streams.begin(), state.streams.end()}});
+                            {state.streams.begin(), state.streams.end()},
+                            state.alpha_test,
+                            state.alpha_reference,
+                            state.blend_constant});
         const auto& program = state.bindings.program;
         if (const auto it = registered.find(program.key); it != registered.end()) {
             REQUIRE(std::ranges::equal(it->second, program.shaders));
@@ -1894,8 +1900,9 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
     for (auto [name, bits] : {std::pair{"BindBlendState", 0x480481040411ULL},
                               {"BindBlendState", 0x480481040400ULL},
                               {"BindColorState", 0x8200ULL},
-                              {"BindColorState", 0x7300ULL},
-                              {"BindPolygonState", 0x34ULL},
+                              {"BindColorState", 0x0300ULL},
+                              {"BindColorState", 0x9300ULL},
+                              {"BindPolygonState", 0x3cULL},
                               {"BindPolygonState", 0x1cULL},
                               {"BindDepthStencilState", 0ULL},
                               {"BindMultisampleState", 0x4000000000001ULL},
@@ -1908,6 +1915,50 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
     REQUIRE(m.arena->Write(state, std::array<u32, 2>{0x22, 0xff}));
     reject("BindVertexAttribState", 2, state);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Copied A64 alpha and blend commands stay on their queue",
+                 "[bind-state]") {
+    constexpr u64 other = kStack - 0x4000;
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {other, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    constexpr std::array color{0.25f, 0.5f, 0.75f, 1.f};
+    REQUIRE(m.arena->Write(kBuilder, color));
+    m.Call("nvnCommandBufferSetBlendColor", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferSetAlphaRef", {kCommand}, 0.5f);
+    REQUIRE(m.arena->Write(kBuilder, 0x7300u));
+    m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    const auto original = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, original));
+    m.Call("nvnCommandBufferCopyCommands", {kCommand, 1, kBuilder});
+    const auto copy = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, original});
+    Submit(copy);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kSecond);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto draw = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(draw);
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    Submit(draw, other);
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.graphics.size() == 2);
+    const auto& inherited = m.trace.graphics[0];
+    CHECK(inherited.alpha_test == Compare::GreaterEqual);
+    CHECK(inherited.alpha_reference == 0.5f);
+    CHECK(inherited.blend_constant == color);
+    CHECK_FALSE(inherited.color.blend);
+    const auto& fresh = m.trace.graphics[1];
+    CHECK(fresh.alpha_test == Compare::Always);
+    CHECK(fresh.alpha_reference == 0);
+    CHECK(fresh.blend_constant == std::array<f32, 4>{});
 }
 
 TEST_CASE("A64 validates multisample state at consumption and rolls back the whole submission") {
@@ -1994,6 +2045,34 @@ TEST_CASE("A64 refuses invalid downsample pairs and ordinary copies of multisamp
     reject("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 8192, many, 0, kBuilder});
     reject("nvnCommandBufferCopyTextureToTexture", {kCommand, many, 0, kBuilder, kSecond, 0, kBuilder});
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("A64 polygon offsets apply only to the bound polygon mode", "[bind-state]") {
+    Machine m;
+    CreateTargets(m);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    m.Call("nvnCommandBufferSetPolygonOffsetClamp", {kCommand}, 1.5f);
+    for (u32 bits : {0x34u, 0x94u, 0x24u, 0x4cu, 0x14u}) {
+        REQUIRE(m.arena->Write(kBuilder, bits));
+        m.Call("nvnCommandBufferBindPolygonState", {kCommand, kBuilder});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Drain();
+    const auto& draws = m.trace.graphics;
+    REQUIRE(draws.size() == 5);
+    CHECK(draws[0].raster.polygon == PolygonMode::Fill);
+    CHECK(draws[0].raster.slope_factor == 0);
+    CHECK(draws[1].raster.slope_factor == 1.5f);
+    CHECK(draws[2].raster.slope_factor == 1.5f);
+    CHECK(draws[3].raster.slope_factor == 1.5f);
+    CHECK(draws[4].raster.slope_factor == 0);
 }
 
 TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmission", "[bind-state]") {
@@ -4394,7 +4473,7 @@ TEST_CASE("API 55 device queries guard their object, output and known item set")
     m.Start();
     m.Initialize();
     const auto get = m.Lookup("nvnDeviceGetInteger");
-    for (auto [item, value] : std::array<std::pair<u32, u32>, 13>{{{0, 55},
+    for (auto [item, value] : std::array<std::pair<u32, u32>, 14>{{{0, 55},
                                                                    {1, 8},
                                                                    {0x0f, 32},
                                                                    {0x10, 32},
@@ -4406,6 +4485,7 @@ TEST_CASE("API 55 device queries guard their object, output and known item set")
                                                                    {0x16, 256},
                                                                    {0x24, 1048576},
                                                                    {0x25, 4096},
+                                                                   {0x36, 32},
                                                                    {0x4e, 1024}}}) {
         CAPTURE(item);
         REQUIRE(m.Run(get, {kDevice, item, kBuilder}) == kDevice);

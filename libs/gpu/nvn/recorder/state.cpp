@@ -258,11 +258,13 @@ std::expected<Command, Error> Recorder::ReadState(Function fn, u64 address, i32 
     switch (fn) {
     case CommandBufferBindBlendState:
         return Blend(bits);
-    case CommandBufferBindColorState:
-        if (Field(bits, 8, 8) != 0x83) {
+    case CommandBufferBindColorState: {
+        const auto comparison = Field(bits, 12, 4);
+        if (Field(bits, 8, 4) != 3 || !comparison || comparison > 8) {
             return kUnsupported;
         }
-        return BindColor{(bits & 1) != 0};
+        return BindColor{(bits & 1) != 0, static_cast<Compare>(comparison - 1)};
+    }
     case CommandBufferBindChannelMaskState:
         return BindChannelMask{static_cast<u8>(bits & 15)};
     case CommandBufferBindMultisampleState:
@@ -270,10 +272,11 @@ std::expected<Command, Error> Recorder::ReadState(Function fn, u64 address, i32 
     case CommandBufferBindPolygonState: {
         constexpr std::array modes{PolygonMode::Point, PolygonMode::Line, PolygonMode::Fill};
         const auto mode = Field(bits, 3, 2);
-        if (mode >= modes.size() || Field(bits, 5, 3)) {
+        if (mode >= modes.size()) {
             return kUnsupported;
         }
-        return BindPolygon{modes[mode], static_cast<Cull>(Field(bits, 0, 2)), !Field(bits, 2, 1)};
+        return BindPolygon{modes[mode], static_cast<Cull>(Field(bits, 0, 2)), !Field(bits, 2, 1),
+                           (Field(bits, 5, 3) & (1u << mode)) != 0};
     }
     case CommandBufferBindDepthStencilState:
         return Depth(bits);

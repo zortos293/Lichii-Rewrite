@@ -56,6 +56,7 @@ struct State {
     VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     u32 sample_mask{};
     bool alpha_to_coverage{};
+    Compare alpha_test{Compare::Always};
     VkPolygonMode polygon{};
     VkCullModeFlags cull{};
     VkFrontFace front{};
@@ -70,8 +71,12 @@ struct State {
     auto operator<=>(const State&) const = default;
 };
 
+inline constexpr u32 kAlphaReferenceOffset = 24;
+inline constexpr u32 kAlphaSpecId = 0;
+
 bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology topology);
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology);
+void CheckAlphaTest(std::span<const u32> words, u32 push_bytes);
 void CheckVertexInputs(std::span<const u32> words, std::span<const Input> inputs);
 void CheckFormats(const Device& device, const State& state);
 VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelineLayout layout,

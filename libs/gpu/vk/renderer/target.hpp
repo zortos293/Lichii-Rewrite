@@ -55,11 +55,7 @@ public:
     VkImage Image() const { return image_; }
     VkImageView View() const { return view_; }
     VkImageSubresourceRange Range() const {
-        auto aspects = copy_.imageSubresource.aspectMask;
-        if (stencil_bounds_) {
-            aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
-        }
-        return {aspects, 0, 1, 0, 1};
+        return {copies_[0].imageSubresource.aspectMask | copies_[1].imageSubresource.aspectMask, 0, 1, 0, 1};
     }
 
 private:
@@ -70,7 +66,8 @@ private:
     BufferRange storage_{};
     std::optional<ImageTransfer> transfer_;
     std::optional<std::array<f32, 2>> stencil_bounds_;
-    VkBufferImageCopy copy_{};
+    std::array<VkBufferImageCopy, 2> copies_{};
+    u32 copy_count_{1};
     VkImage image_{};
     VkImageView view_{};
     VkImageLayout layout_{};

@@ -204,6 +204,16 @@ TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active c
     draw.alpha_reference = 0.5f;
     CHECK((key() == base));
     draw.alpha_test = Compare::Greater;
+    const auto greater = key();
+    CHECK((greater != base));
+    draw.alpha_reference = 0.125f;
+    CHECK((key() == greater));
+    draw.raster.discard = true;
+    const auto discarded = key();
+    draw.alpha_test = Compare::Always;
+    CHECK((key() == discarded));
+    draw.raster.discard = false;
+    draw.alpha_test = static_cast<Compare>(8);
     CHECK_THROWS_AS(key(), Error);
 }
 
