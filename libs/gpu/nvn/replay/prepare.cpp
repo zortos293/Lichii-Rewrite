@@ -504,15 +504,20 @@ struct Builder {
         return Emit(std::move(draw));
     }
 
-    Status Record(const DrawArrays& draw) {
+    Status Record(const DrawArrays& draw) { return Record(DrawArraysInstanced{draw, 0, 1}); }
+
+    Status Record(const DrawArraysInstanced& command) {
+        const auto& [draw, base_instance, instances] = command;
         const auto primitive = static_cast<u32>(draw.primitive);
-        if (primitive >= kTopologies.size() || draw.first < 0 || draw.count < 0) {
+        if (primitive >= kTopologies.size() || draw.first < 0 || draw.count < 0 || base_instance < 0 ||
+            instances < 0) {
             return std::unexpected(InvalidCommand);
         }
-        if (draw.count == 0) {
+        if (!draw.count || !instances) {
             return {};
         }
-        const Direct direct{static_cast<u32>(draw.count), static_cast<u32>(draw.first)};
+        const Direct direct{static_cast<u32>(draw.count), static_cast<u32>(draw.first),
+                            static_cast<u32>(instances), static_cast<u32>(base_instance)};
         return Graphics(Draw{{kTopologies[primitive], direct}, {}, {}, state});
     }
 
@@ -521,13 +526,17 @@ struct Builder {
             DrawElementsBaseVertex{draw.primitive, draw.index_type, draw.count, 0, draw.index_buffer});
     }
 
-    Status Record(const DrawElementsBaseVertex& draw) {
+    Status Record(const DrawElementsBaseVertex& draw) { return Record(DrawElementsInstanced{draw, 0, 1}); }
+
+    Status Record(const DrawElementsInstanced& command) {
+        const auto& [draw, base_instance, instances] = command;
         const auto primitive = static_cast<u32>(draw.primitive);
         const auto type = static_cast<u32>(draw.index_type);
-        if (primitive >= kTopologies.size() || type >= kIndices.size() || draw.count < 0) {
+        if (primitive >= kTopologies.size() || type >= kIndices.size() || draw.count < 0 ||
+            base_instance < 0 || instances < 0) {
             return std::unexpected(InvalidCommand);
         }
-        if (draw.count == 0) {
+        if (!draw.count || !instances) {
             return {};
         }
         const auto width = u64{1} << type;
@@ -538,7 +547,10 @@ struct Builder {
         if (!range) {
             return std::unexpected(range.error());
         }
-        const Direct direct{.count = static_cast<u32>(draw.count), .base_vertex = draw.base_vertex};
+        const Direct direct{.count = static_cast<u32>(draw.count),
+                            .instances = static_cast<u32>(instances),
+                            .first_instance = static_cast<u32>(base_instance),
+                            .base_vertex = draw.base_vertex};
         return Graphics(
             Draw{{kTopologies[primitive], direct}, IndexBuffer{range->value, kIndices[type], {}}, {}, state});
     }

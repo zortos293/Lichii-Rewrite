@@ -337,6 +337,59 @@ TEST_CASE("Depth and stencil writes advance the attachment generation but read-o
     CHECK(f.resources.writes[1].generation == 1);
 }
 
+TEST_CASE("Instanced draws keep distinct vertex and instance origins and skip empty work") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArraysInstanced", 4, 7, 6, 2, 3);
+    f.Run("nvnCommandBufferDrawElementsInstanced", {{f.kCb, 4, 1, 6, kGpu + 4084, 0xfffffffe, 5, 4}});
+    f.Cmd("DrawArraysInstanced", 4, 0, 6, 0, 0);
+    f.Run("nvnCommandBufferDrawElementsInstanced", {{f.kCb, 4, 1, 6, ~u64{}, 0, 1, 0}});
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto handle = f.End();
+    f.Send(kA, {handle}, {.graphics = kGraphics});
+    f.Release(handle);
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.renderer.draws.size() == 3);
+    const auto& draws = f.renderer.draws;
+    CHECK(draws[0].first == 7);
+    CHECK(draws[0].count == 6);
+    CHECK(draws[0].first_instance == 2);
+    CHECK(draws[0].instances == 3);
+    CHECK_FALSE(f.renderer.indices[0]);
+    CHECK(draws[1].first == 0);
+    CHECK(draws[1].count == 6);
+    CHECK(draws[1].base_vertex == -2);
+    CHECK(draws[1].first_instance == 5);
+    CHECK(draws[1].instances == 4);
+    REQUIRE(f.renderer.indices[1]);
+    CHECK(f.renderer.indices[1]->buffer == BufferRange{PoolId{7}, 4084, 12, 0});
+    CHECK(draws[2].first_instance == 0);
+    CHECK(draws[2].instances == 1);
+}
+
+TEST_CASE("Invalid instance ranges reject submission before any draw executes") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    SECTION("negative base instance") {
+        f.Cmd("DrawArraysInstanced", 4, 0, 6, ~0u, 2);
+    }
+    SECTION("negative instance count") {
+        f.Cmd("DrawArraysInstanced", 4, 0, 6, 0, ~0u);
+    }
+    SECTION("indexed negative base instance") {
+        f.Run("nvnCommandBufferDrawElementsInstanced", {{f.kCb, 4, 1, 6, kGpu, 0, ~0u, 2}});
+    }
+    SECTION("indexed negative instance count") {
+        f.Run("nvnCommandBufferDrawElementsInstanced", {{f.kCb, 4, 1, 6, kGpu, 0, 2, ~0u}});
+    }
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::InvalidCommand);
+    CHECK(f.replay.Pump() == 0);
+    CHECK(f.renderer.events.empty());
+}
+
 TEST_CASE("Direct indices pin exact subranges at submit and refresh generations at execution") {
     Fixture f;
     f.Cmd("BeginRecording");
