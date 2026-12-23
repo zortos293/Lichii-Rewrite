@@ -50,5 +50,16 @@ TEST_CASE("the pinned runner permits sixteen relaunches, not seventeen") {
     }
 }
 
+TEST_CASE("support rehearsals and overlapping starts leave the last interrupted case active") {
+    Journal journal;
+    const auto support = std::format("step support {} 0 0 0 0\t\n", kNotes.size());
+    const auto text = kFirst + support +
+                      "end support 3 muted rehearsal\t\n"
+                      "start support 0 first\t\nstart support 0 second\t\n"
+                      "end support 0 muted second\t\nend support 10 pass verdict\t\ndone support\t\n" +
+                      kStep + "start cpu 0 interrupted\t\n";
+    CHECK(journal.Resume(kMode, text, kNotes));
+}
+
 } // namespace
 } // namespace lichii::session::headless

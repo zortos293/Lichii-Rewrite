@@ -78,10 +78,11 @@ bool End(std::string_view text, std::string_view active) {
     const auto suite = Take(text, " ");
     const auto pass = Take(text, " ");
     const auto result = Take(text, " ");
-    if (result != "pass" && result != "fail" && result != "skip" && result != "crashed") {
+    if (result != "pass" && result != "fail" && result != "skip" && result != "crashed" &&
+        result != "muted") {
         return false;
     }
-    if (suite.empty() || pass != "0" || text.empty()) {
+    if (suite.empty() || pass.empty() || pass.find_first_not_of("0123456789") != pass.npos || text.empty()) {
         return false;
     }
     return active.empty() || (Take(active, " ") == suite && Take(active, " ") == pass && active == text);
@@ -116,7 +117,7 @@ bool Journal::Resume(std::string_view mode, std::string_view journal, std::strin
         const auto record = Take(line, " ");
         if (record == "step" && step.empty() && Step(line, report)) {
             step = Take(line, " ");
-        } else if (record == "start" && !step.empty() && active.empty() && Start(line)) {
+        } else if (record == "start" && !step.empty() && Start(line)) {
             active = line;
         } else if (record == "end" && !step.empty() && End(line, active)) {
             active = {};
