@@ -32,6 +32,7 @@ enum class DeviceInfo : u32 {
     ControlAlignment = 0x14,
     MinCommandSize = 0x15,
     MinControlSize = 0x16,
+    MemoryPoolPageSize = 0x3a,
     ShaderCodePadding = 0x4e,
 };
 
@@ -52,6 +53,8 @@ std::optional<u32> DeviceInteger(DeviceInfo item, u32 minor) {
         return 512;
     case DeviceInfo::MinControlSize:
         return 256;
+    case DeviceInfo::MemoryPoolPageSize:
+        return Pool::kPage;
     case DeviceInfo::ShaderCodePadding:
         return 1024;
     }
@@ -121,9 +124,8 @@ template <class Binding>
 Outcome MappedAccess(Memory memory, GuestRange storage, i32 flags, const Binding& args, Frame<u64>& frame) {
     using enum Function;
     constexpr auto fn = Binding::kFunction;
-    constexpr i32 kCpuNoAccess = 1;
     if constexpr (fn == MemoryPoolMap || fn == BufferMap) {
-        if (flags & kCpuNoAccess) {
+        if (flags & Pool::kCpuNoAccess) {
             ReturnA64<Binding>(frame.core[0], 0);
         } else if (memory.View(storage).empty()) {
             return std::unexpected(Error::InvalidMemory);
@@ -131,7 +133,7 @@ Outcome MappedAccess(Memory memory, GuestRange storage, i32 flags, const Binding
             ReturnA64<Binding>(frame.core[0], storage.address);
         }
     } else {
-        if ((flags & kCpuNoAccess) || args.offset < 0 || !args.size || args.size > storage.size ||
+        if ((flags & Pool::kCpuNoAccess) || args.offset < 0 || !args.size || args.size > storage.size ||
             static_cast<u64>(args.offset) > storage.size - args.size) {
             return std::unexpected(Error::InvalidMemory);
         }
@@ -535,6 +537,40 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                 return std::unexpected(Error::InvalidState);
             }
             return Unsupported(fn);
+        }
+        return give(1);
+    } else if constexpr (fn == MemoryPoolMapVirtual) {
+        const auto* pool = recorder_.FindPool(args.p.address);
+        if (!pool || !pool->Virtual()) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if (args.n < 0 || static_cast<u32>(args.n) > kHandleLimit) {
+            return std::unexpected(Error::LimitExceeded);
+        }
+        struct MappingRequest {
+            u64 physical;
+            i64 source, offset;
+            u64 size;
+            i32 storage_class, padding;
+        };
+        static_assert(sizeof(MappingRequest) == 40);
+        const auto bytes =
+            memory_.ReadBytes({args.requests.address, static_cast<u64>(args.n) * sizeof(MappingRequest)});
+        if (args.n && bytes.empty()) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        for (std::size_t at = 0; at < bytes.size(); at += sizeof(MappingRequest)) {
+            MappingRequest request;
+            std::memcpy(&request, bytes.data() + at, sizeof(request));
+            const auto* physical = request.physical ? recorder_.FindPool(request.physical) : nullptr;
+            if (physical && request.storage_class) {
+                return Unsupported(fn);
+            }
+            if (request.offset < 0 || (request.physical && (!physical || request.source < 0)) ||
+                !resources_.MapVirtual(pool->id, static_cast<u64>(request.offset), request.size, physical,
+                                       static_cast<u64>(request.source))) {
+                return give(0);
+            }
         }
         return give(1);
     } else if constexpr (fn == MemoryPoolFinalize || fn == MemoryPoolGetBufferAddress ||
@@ -955,6 +991,8 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::MemoryPoolGetBufferAddress{});
     case MemoryPoolMap:
         return route(a64::MemoryPoolMap{});
+    case MemoryPoolMapVirtual:
+        return route(a64::MemoryPoolMapVirtual{});
     case MemoryPoolFlushMappedRange:
         return route(a64::MemoryPoolFlushMappedRange{});
     case MemoryPoolInvalidateMappedRange:

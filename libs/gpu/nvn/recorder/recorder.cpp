@@ -163,7 +163,7 @@ void Recorder::Retire(const Pool& pool) {
 
 Result Recorder::AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size) {
     const auto* object = pools_.Find(pool);
-    if (!object) {
+    if (!object || object->Physical()) {
         return std::unexpected(Error::InvalidObject);
     }
     const auto range = object->Slice(offset, size);

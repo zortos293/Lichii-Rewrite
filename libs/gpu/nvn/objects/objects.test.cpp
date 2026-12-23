@@ -19,6 +19,23 @@ TEST_CASE("NVN object storage respects the checked guest span") {
     CHECK(memory.Read<u64>(memory.base + 120) == 7);
 }
 
+TEST_CASE("Virtual GPU address reservations align without wrapping or reusing physical ranges") {
+    constexpr u64 page = Pool::kPage;
+    const Pool virt{PoolId{1}, {1, {0, 2 * page}, 0x221, 0}};
+    const Pool physical{PoolId{2}, {1, {0x2000, page}, 0x10a, 0}};
+    constexpr u64 start = 0x100002000;
+    REQUIRE(physical.GpuAddress(start) == start);
+    const auto base = virt.GpuAddress(start + page);
+    REQUIRE(base);
+    CHECK(*base == 0x100020000);
+    CHECK(physical.GpuAddress(*base + 2 * page) == 0x100040000);
+    CHECK_FALSE(virt.Slice(1, 1024));
+    CHECK_FALSE(virt.GpuAddress(~u64{}));
+    CHECK_FALSE(virt.GpuAddress(-(2 * page)));
+    CHECK_FALSE(physical.GpuAddress(-page));
+    CHECK(virt.GpuAddress(-(3 * page)) == -(3 * page));
+}
+
 TEST_CASE("NVN pool lifetime is independent of the builder and address reuse") {
     std::array<std::byte, 512> bytes{};
     const Memory memory{0x1000, bytes};

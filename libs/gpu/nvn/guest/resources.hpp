@@ -10,6 +10,11 @@ struct UploadSpace {
     std::span<std::byte> bytes;
 };
 
+struct ShaderRange {
+    Pool pool;
+    BufferRange range;
+};
+
 class Mappings {
 public:
     virtual ~Mappings() = default;
@@ -27,6 +32,8 @@ public:
     void Close(PoolId id);
     [[nodiscard]] bool Empty() const { return pools_.empty(); }
     [[nodiscard]] std::optional<u64> Address(PoolId id) const;
+    [[nodiscard]] bool MapVirtual(PoolId id, u64 offset, u64 size, const Pool* physical, u64 source);
+    [[nodiscard]] std::optional<Pinned<ShaderRange>> Shader(u64 address, u64 size);
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
     [[nodiscard]] std::optional<Pinned<SampledImage>> Texture(u64) override { return {}; }
@@ -36,13 +43,21 @@ public:
 private:
     void Written(BufferRange) override {}
 
-    struct Mapping {
-        PoolId id;
-        u64 size;
-        std::shared_ptr<const void> owner;
+    struct Alias {
+        u64 end;
+        u64 source;
+        PoolId physical;
     };
+    struct Mapping {
+        Pool pool;
+        std::shared_ptr<const void> owner;
+        std::map<u64, Alias> aliases;
+    };
+    using Table = std::map<u64, Mapping>;
+    [[nodiscard]] Table::const_iterator Find(u64 address, u64 size) const;
+    [[nodiscard]] std::optional<Pinned<BufferRange>> Pin(const Mapping& mapping, u64 offset, u64 size);
     Mappings& mappings_;
-    std::map<u64, Mapping> pools_;
+    Table pools_;
     bool failed_{};
 };
 

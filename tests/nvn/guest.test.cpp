@@ -87,6 +87,9 @@ struct Trace final : Renderer, Mappings {
     std::optional<Pinned<u64>> MapPool(const Pool& pool) override {
         auto owner = std::make_shared<os::memory::Pins>(*arena);
         const auto storage = pool.description.storage;
+        if (!storage.address) {
+            return Pinned<u64>{kGpu + (static_cast<u64>(pool.id) - 1) * pool_spacing, {}};
+        }
         if (keep_pins && !owner->Access(storage.address, storage.size, P::ReadWrite)) {
             return {};
         }
@@ -130,6 +133,149 @@ TEST_CASE("Pool retirement invalidates open image records and rejects new stale 
     m.Call("nvnTextureFinalize", {kFirst});
     m.Call("nvnTextureFinalize", {kSecond});
     CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("Shader lookup requires a live shader pool and pins only the resolved backing") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    auto& resources = m.guest.Storage();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    for (auto flags : {0x22u, 0x4au}) {
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+        CHECK_FALSE(resources.Shader(kGpu, 4));
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+    }
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x62});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    CHECK_FALSE(resources.Shader(kGpu - 1, 1));
+    CHECK_FALSE(resources.Shader(kGpu, 0));
+    CHECK_FALSE(resources.Shader(kGpu + 0xfffc, 5));
+    CHECK_FALSE(resources.Shader(kGpu + 4, ~u64{}));
+    m.trace.unavailable = true;
+    CHECK_FALSE(resources.Shader(kGpu, 1));
+    m.trace.unavailable = false;
+    m.trace.generation = 7;
+    auto code = resources.Shader(kGpu + 0xfffc, 4);
+    REQUIRE(code);
+    CHECK(code->value.pool.description.storage.address == kStorage);
+    CHECK(code->value.range == BufferRange{code->value.pool.id, 0xfffc, 4, 7});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(resources.Shader(kGpu, 4));
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    auto replacement = resources.Shader(kGpu, 4);
+    REQUIRE(replacement);
+    CHECK(replacement->value.pool.id != code->value.pool.id);
+    CHECK(replacement->value.pool.description.storage.address == kReadStorage);
+    code.reset();
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("Virtual buffer pages resolve checked physical slices in request order") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 page = 0x10000, physical = kFirst, virt = kSecond;
+    m.trace.pool_spacing = 4 * page;
+    const auto pool = [&](u64 object, u64 storage, u64 size, u64 flags) {
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, storage, size});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        return m.Call("nvnMemoryPoolInitialize", {object, kBuilder});
+    };
+    CHECK(pool(virt, 0, page, 0x21) == 0);
+    CHECK(pool(virt, kStorage, page, 0x221) == 0);
+    CHECK(pool(virt, 0, page - 1, 0x221) == 0);
+    CHECK(pool(virt, 0, page, 0x222) == 0);
+    CHECK(pool(virt, 0, page, 0x321) == 0);
+    CHECK(pool(physical, kStorage, page, 0x122) == 0);
+    REQUIRE(pool(physical, kStorage, 2 * page, 0x10a) == 1);
+    REQUIRE(pool(virt, 0, 3 * page, 0x221) == 1);
+    m.Call("nvnDeviceGetInteger", {kDevice, 0x3a, kBuilder});
+    CHECK(m.arena->Read<u32>(kBuilder) == page);
+    CHECK(m.Call("nvnMemoryPoolMap", {physical}) == kStorage);
+    CHECK(m.Call("nvnMemoryPoolMap", {virt}) == 0);
+    CHECK(m.Call("nvnMemoryPoolGetSize", {virt}) == 3 * page);
+    const auto base = m.Call("nvnMemoryPoolGetBufferAddress", {virt});
+    REQUIRE(base % page == 0);
+    auto& resources = m.guest.Storage();
+    CHECK_FALSE(resources.Buffer(base, 1));
+    CHECK_FALSE(resources.Buffer(kGpu, 1));
+    constexpr auto map = "nvnMemoryPoolMapVirtual";
+    using Request = std::array<u64, 5>;
+    const auto apply = [&](Request request) {
+        std::memcpy(m.arena->Base() + kBuilder, request.data(), sizeof(request));
+        return m.Call(map, {virt, 1, kBuilder});
+    };
+    for (auto request :
+         {Request{physical, 1, 0, page}, Request{physical, 0, 1, page}, Request{physical, 0, 0, page + 1},
+          Request{physical, 0, 0, 0}, Request{physical, 0, 0, ~u64{}}, Request{physical, 2 * page, 0, page},
+          Request{physical, 0, 3 * page, page}, Request{physical, -page, 0, page},
+          Request{physical, 0, -page, page}, Request{virt, 0, 0, page}}) {
+        CHECK(apply(request) == 0);
+        CHECK_FALSE(resources.Buffer(base, 1));
+    }
+    m.Run(m.Lookup(map), {virt, 1, kStack - 32});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup(map), {virt, ~u64{}, kBuilder});
+    CHECK(m.error == Error::LimitExceeded);
+    m.Run(m.Lookup(map), {physical, 1, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    const Request tiled{physical, 0, 0, page, 0x1fe};
+    std::memcpy(m.arena->Base() + kBuilder, tiled.data(), sizeof(tiled));
+    m.Run(m.Lookup(map), {virt, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    CHECK_FALSE(resources.Buffer(base, 1));
+    const std::array requests{Request{physical, 0, page, 2 * page}, Request{physical, 0, 3 * page, page}};
+    std::memcpy(m.arena->Base() + kBuilder, requests.data(), sizeof(requests));
+    CHECK(m.Call(map, {virt, 2, kBuilder}) == 0);
+    REQUIRE(resources.Buffer(base + page, 2 * page));
+    CHECK_FALSE(resources.Buffer(base + page - 1, 2));
+    CHECK_FALSE(resources.Buffer(base + 3 * page - 1, 2));
+    REQUIRE(apply({physical, page, 0, page}) == 1);
+    const auto alias = resources.Buffer(base + 256, 1024);
+    REQUIRE(alias);
+    CHECK(alias->value == BufferRange{PoolId{1}, page + 256, 1024, 1});
+    CHECK_FALSE(resources.Shader(base, 4));
+    CHECK_FALSE(resources.Buffer(base + page - 1, 2));
+    REQUIRE(apply({0, 0, page, page}) == 1);
+    CHECK_FALSE(resources.Buffer(base + page, 1));
+    REQUIRE(resources.Buffer(base + 2 * page, page));
+    CHECK(resources.Buffer(base + 2 * page, page)->value.offset == page);
+    REQUIRE(apply({physical, 0, page, page}) == 1);
+    CHECK(resources.Buffer(base + page, 2 * page));
+    m.Call("nvnMemoryPoolFinalize", {physical});
+    CHECK_FALSE(resources.Buffer(base, 1));
+    CHECK(apply({physical, 0, 0, page}) == 0);
+    REQUIRE(pool(physical, kStorage, 2 * page, 0x10a) == 1);
+    CHECK_FALSE(resources.Buffer(base, 1));
+    REQUIRE(apply({physical, 0, 0, page}) == 1);
+    REQUIRE(resources.Buffer(base, 1));
+    CHECK(resources.Buffer(base, 1)->value.pool != alias->value.pool);
+    constexpr auto other = 0x100000;
+    REQUIRE(m.arena->Map(other, 3 * page, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(pool(kPool, other, 3 * page, 0x10c) == 1);
+    REQUIRE(apply({kPool, 0, 0, 3 * page}) == 1);
+    REQUIRE(apply({physical, 0, page, page}) == 1);
+    REQUIRE(resources.Buffer(base, page));
+    REQUIRE(resources.Buffer(base + page, page));
+    REQUIRE(resources.Buffer(base + 2 * page, page));
+    CHECK(resources.Buffer(base, page)->value.offset == 0);
+    CHECK(resources.Buffer(base + page, page)->value.offset == 0);
+    CHECK(resources.Buffer(base + 2 * page, page)->value.offset == 2 * page);
+    CHECK_FALSE(resources.Buffer(base, 3 * page));
+    REQUIRE(apply({kPool, page, page, page}) == 1);
+    REQUIRE(resources.Buffer(base, 3 * page));
+    m.Call("nvnMemoryPoolFinalize", {virt});
+    CHECK_FALSE(resources.Buffer(base, 1));
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK(m.arena->Unmap(other, 3 * page).Ok());
 }
 
 constexpr u64 kEvent = kSync + 0x100;

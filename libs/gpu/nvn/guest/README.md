@@ -124,7 +124,7 @@ Session supplies three `Mappings` operations. Keep the backend alive longer than
 
 | Operation | Session responsibility |
 | --- | --- |
-| `MapPool(pool)` | Allocate a fresh nonzero GPU address, pin the whole private RW storage and map `pool.id` and `pool.description.storage` once. Return the address and a shared lease. Release the mapping and GPU address only when the last lease dies. |
+| `MapPool(pool)` | Allocate a fresh nonzero GPU address. For a virtual pool, reserve a 64 KiB-aligned range without a lease. Otherwise pin the whole private RW storage and map `pool.id` and `pool.description.storage` once. Release the mapping only when its last lease dies. |
 | `ReserveUpload(size)` | Reserve an exclusive, writable, mapped staging slice outside guest-controlled storage. Check `WillWrite` before returning its exact byte span, pool, offset and lease. Do not recycle it until that lease expires. The adapter copies the snapshot into it. |
 | `Resolve(pool, offset, size)` | Return the renderer's current checked range and generation, or no value on failure. Replay refreshes it at execution. `Written` is a notice only; do not invalidate the same range again. |
 
@@ -132,6 +132,20 @@ Session supplies three `Mappings` operations. Keep the backend alive longer than
 a full depth clear, construct a D32Float `ImageView` with that range and pass both
 the view and lease in `Inputs.depth`. Submit inputs are snapshots; do not infer a
 target or program from a title. Use a new program key per specialization.
+
+`MemoryPoolMapVirtual` maps 64 KiB pages of a physical pool into a virtual
+pool with no CPU backing. A null physical pool removes the requested pages.
+Requests apply [in order](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L534-L575):
+a bad range returns false without rolling back earlier valid requests. Only
+buffer storage class zero is supported. A buffer access must resolve to one
+contiguous physical range. Holes, discontiguous spans and direct GPU access
+to a physical pool fail. No shadow allocation or second renderer mapping is needed.
+
+Submission resolves the current alias and pins the physical range through
+writeback. Remapping or closing either pool affects subsequent submissions,
+not pending work. `Storage().Shader(address, size)` returns the live pool
+description and pinned range with its current generation for direct,
+GPU-accessible shader-code pools only. Release the pin after copying the code.
 
 `QueueSubmitCommands` snapshots recordings. `QueueFlush` pumps ready work; it
 does not signal completion. `QueueFenceSync` fences the queue's current tail,

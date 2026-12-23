@@ -1,3 +1,4 @@
+// NVN enum values: Copyright (c) 2020 h1k421 (MIT)
 #pragma once
 
 #include <cstring>
@@ -61,9 +62,23 @@ struct PoolBuilder {
 };
 
 struct Pool {
+    static constexpr i32 kCpuNoAccess = 0x1;
+    static constexpr i32 kCpuUncached = 0x2;
+    static constexpr i32 kCpuCached = 0x4;
+    static constexpr i32 kGpuNoAccess = 0x8;
+    static constexpr i32 kGpuUncached = 0x10;
+    static constexpr i32 kGpuCached = 0x20;
+    static constexpr i32 kShaderCode = 0x40;
+    static constexpr i32 kPhysical = 0x100;
+    static constexpr i32 kVirtual = 0x200;
+    static constexpr u64 kPage = 0x10000;
+
     PoolId id;
     PoolBuilder description;
 
+    [[nodiscard]] bool Virtual() const { return description.flags & kVirtual; }
+    [[nodiscard]] bool Physical() const { return description.flags & kPhysical; }
+    [[nodiscard]] std::optional<u64> GpuAddress(u64 next) const;
     [[nodiscard]] std::optional<GuestRange> Slice(i64 offset, u64 size) const;
 };
 
