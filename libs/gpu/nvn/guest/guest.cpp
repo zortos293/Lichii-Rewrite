@@ -454,7 +454,9 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                 }
                 return std::unexpected(set.error());
             }
-            next_program_ += *set;
+            if (*set) {
+                ++next_program_;
+            }
             return give(*set);
         } else {
             return give(programs_.at(address).Link(memory_, args.n, args.maps.address));

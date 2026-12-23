@@ -21,7 +21,8 @@ u32 Word(Bytes bytes, std::size_t offset) {
 bool ValidLinkage(Bytes map, const ProgramStage& stage) {
     const auto field = [&](u32 at) { return Word(map, at); };
     const auto fits = [&](u32 offset, u64 count, u32 stride) {
-        return offset <= map.size() && count <= (map.size() - offset) / stride;
+        return offset >= 80 && offset % 4 == 0 && offset <= map.size() &&
+               count <= (map.size() - offset) / stride;
     };
     const u32 absolute = field(28), table = field(36), labels = field(40), code = field(48);
     const u32 calls = field(56), call_offset = field(60), functions = field(64), targets = field(68);
@@ -118,7 +119,7 @@ Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 a
         const auto format = Word(control, 8);
         const auto index = Word(control, 0x714);
         if (Word(control, 0) != 0x98761234 || Word(control, 4) != 1 || format < 5 || format > 16 ||
-            index >= 6) {
+            Word(control, 0xc) != 0x120 || Word(control, 0x10) != 0xb || index >= 6) {
             return 0;
         }
         if (index >= stages.size() || (index == 0 && (control[0x6ec] != std::byte{} ||

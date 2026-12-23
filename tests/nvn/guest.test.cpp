@@ -144,6 +144,11 @@ TEST_CASE("A64 programs own a checked lifetime and reject linkage without declar
     CHECK(m.Call("nvnProgramSetSubroutineLinkage", {program, 1, maps}) == 0);
     CHECK(m.Call("nvnProgramSetSubroutineLinkage", {program, 0, maps}) == 0);
     CHECK(m.Call("nvnProgramSetSubroutineLinkage", {program, 1, 0}) == 0);
+    const auto finalize = m.Lookup("nvnProgramFinalize");
+    REQUIRE(m.arena->Protect(kData, 0x10000, P::Read).Ok());
+    m.Run(finalize, {program});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Protect(kData, 0x10000, P::ReadWrite).Ok());
     std::array<u8, 0x78> old;
     std::copy_n(bytes, old.size(), old.begin());
     m.Call("nvnProgramFinalize", {program});
@@ -312,16 +317,10 @@ TEST_CASE_METHOD(ProgramFixture, "A64 shader setup never publishes a rejected pr
     m.Run(call, {kProgram, 2, kStages});
     CHECK(m.error == Error::InvalidMemory);
     REQUIRE(m.arena->Write(kStages + 24, kFragment));
-    for (const auto& [field, value] : std::array<std::pair<u32, u32>, 10>{{{0, 0},
-                                                                           {4, 2},
-                                                                           {8, 17},
-                                                                           {0x700, 255},
-                                                                           {0x700, 768},
-                                                                           {0x704, 513},
-                                                                           {0x708, 40},
-                                                                           {0x708, 176},
-                                                                           {0x714, 0},
-                                                                           {0x714, 6}}}) {
+    constexpr std::pair<u32, u32> invalid[] = {{0, 0},      {4, 2},       {8, 17},      {12, 0},
+                                               {16, 0},     {0x700, 255}, {0x700, 768}, {0x704, 513},
+                                               {0x708, 40}, {0x708, 176}, {0x714, 0},   {0x714, 6}};
+    for (const auto& [field, value] : invalid) {
         CAPTURE(field, value);
         const auto saved = m.arena->Read<u32>(kFragment + field);
         REQUIRE(saved);
@@ -374,16 +373,9 @@ TEST_CASE_METHOD(ProgramFixture, "Subroutine linkage snapshots exactly the decla
     REQUIRE(linked.stages[1]->linkage.size() == sizeof(linkage));
     CHECK_FALSE(linked.stages[0]->Request({}, {}));
     REQUIRE(m.arena->Write(fragment + 100, 12u));
-    for (const auto& [word, value] : std::array<std::pair<u32, u32>, 10>{{{0, 1},
-                                                                          {5, 79},
-                                                                          {9, 64},
-                                                                          {12, ~0u},
-                                                                          {14, ~0u},
-                                                                          {19, 0},
-                                                                          {20, 3},
-                                                                          {20, 208},
-                                                                          {23, ~0u},
-                                                                          {26, 1}}}) {
+    constexpr std::pair<u32, u32> invalid[] = {{0, 1},    {5, 79}, {9, 64}, {12, ~0u}, {14, ~0u}, {15, 0},
+                                               {16, 101}, {19, 0}, {20, 3}, {20, 208}, {23, ~0u}, {26, 1}};
+    for (const auto& [word, value] : invalid) {
         CAPTURE(word, value);
         REQUIRE(m.arena->Write(vertex + 4 * word, value));
         CHECK(link(2) == 0);
