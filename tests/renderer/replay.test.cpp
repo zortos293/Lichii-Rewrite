@@ -592,7 +592,7 @@ TEST_CASE("Translated graphics descriptors feed uniforms and a filtered image th
     constexpr std::array hashes{ShaderHash{1}, ShaderHash{2}};
     const Program program{ProgramKey{7}, hashes};
     const auto fragment = RegisterTextured(*f.gpu, program);
-    constexpr u32 red = 0xff0000ff, blue = 0xffff0000, white = 0xffffffff, green = 0xff00ff00;
+    constexpr u32 red = 0xff0000fe, blue = 0xfffe0000, white = 0xffffffff, green = 0xff00ff00;
     REQUIRE(f.gpu->WillWrite({kBase, 128}));
     REQUIRE(f.arena->Write<u32>(kBase, red));
     REQUIRE(f.arena->Write<u32>(kBase + 4, blue));
@@ -642,7 +642,8 @@ TEST_CASE("Translated graphics descriptors feed uniforms and a filtered image th
             for (u32 x = 0; x < kWidth; ++x) {
                 CAPTURE(x, y, depth, u);
                 const auto pixel = f.arena->Read<u32>(kBase + kTarget + y * kPitch + x * 4);
-                REQUIRE(pixel == (Red(x, y) ? expected : 0u));
+                REQUIRE(pixel);
+                REQUIRE(*pixel == (Red(x, y) ? expected : 0u));
             }
         }
     };
@@ -656,7 +657,7 @@ TEST_CASE("Translated graphics descriptors feed uniforms and a filtered image th
     draw(0, 1.25f, {}, red);
     draw(0, 1.25f, {.address_u = SamplerAddress::ClampToEdge}, blue);
     draw(0, 1.25f, {.address_u = SamplerAddress::ClampToBorder, .border_color = {1, 1, 1, 1}}, white);
-    draw(0, 0.5f, {.min_filter = SamplerFilter::Linear, .mag_filter = SamplerFilter::Linear}, 0xff800080);
+    draw(0, 0.5f, {.min_filter = SamplerFilter::Linear, .mag_filter = SamplerFilter::Linear}, 0xff7f007f);
     if (f.gpu->Caps().max_custom_border_color_samplers) {
         draw(0, 1.25f, {.address_u = SamplerAddress::ClampToBorder, .border_color = {0, 1, 0, 1}}, green);
     }
