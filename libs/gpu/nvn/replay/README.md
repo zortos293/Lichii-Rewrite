@@ -83,6 +83,9 @@ are separate. [Queue creation](https://github.com/scarletnx/ScarletNX/blob/e1ceb
 captures the device's window origin. A lower-left queue [reverses winding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L9341-L9347)
 in each prepared draw, including the initial counterclockwise state. Neither viewport updates
 nor later device mode changes alter this rule. Standalone replay fixtures default to upper left.
+Depth operations require a depth attachment and stencil testing requires its stencil aspect.
+[Inactive operations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L12742-L12759)
+are omitted only from the prepared draw. The queue retains the full bind.
 
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.

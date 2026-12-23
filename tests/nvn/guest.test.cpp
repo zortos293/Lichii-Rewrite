@@ -1174,8 +1174,11 @@ TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmissio
     m.Call("nvnDepthStencilStateSetStencilOp", {s, 2, 3, 5, 8});
     m.Call("nvnCommandBufferBindDepthStencilState", {kCommand, s});
     m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
-    std::memcpy(m.arena->Base() + s, &kFirst, sizeof(kFirst));
-    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, s});
+    const auto first = m.Image(kFirst);
+    REQUIRE(first);
+    m.inputs.color = Pinned<ColorTarget>{{first->value}, first->owner};
+    const ImageView depth{{PoolId{1}, 12288, 256, 0}, Format::D24UnormS8Uint, {8, 8}, Linear{32}};
+    m.inputs.depth = Pinned<ImageView>{depth, first->owner};
     m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
     m.Call("nvnPolygonStateSetDefaults", {s});
     m.Call("nvnCommandBufferBindPolygonState", {kCommand, s});
@@ -1207,6 +1210,12 @@ TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmissio
         CHECK(g.raster.polygon == (i % 2 ? PolygonMode::Fill : PolygonMode::Line));
         CHECK(g.raster.clockwise == (i % 2 != 0));
         CHECK(g.raster.alpha_to_coverage);
+        if (i % 2) {
+            CHECK_FALSE(g.depth.depth_test);
+            CHECK_FALSE(g.depth.depth_write);
+            CHECK_FALSE(g.depth.stencil_test);
+            continue;
+        }
         CHECK(g.depth.depth_test == Compare::GreaterEqual);
         CHECK(g.depth.depth_write);
         CHECK(g.depth.stencil_test);
@@ -1412,6 +1421,8 @@ TEST_CASE("Amberlith's draw-path routines bind the scene and instance layouts", 
     m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
     const ImageView color{{PoolId{1}, 4096, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
     m.inputs.color = Pinned<ColorTarget>{{color}, std::make_shared<int>()};
+    const ImageView depth{{PoolId{1}, 8192, 256, 0}, Format::D32Float, {8, 8}, Linear{32}};
+    m.inputs.depth = Pinned<ImageView>{depth, m.inputs.color->owner};
     m.inputs.viewport = Viewport{0, 0, 8, 8, 0, 1, {}};
     std::memcpy(m.arena->Base() + kBuilder, &handle, sizeof(handle));
     m.Call("nvnQueueSubmitCommands", {queue, 1, kBuilder});

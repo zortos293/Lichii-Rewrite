@@ -236,7 +236,12 @@ struct Builder {
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
-        draw.depth_stencil = queue.depth_stencil;
+        if (const auto& depth = draw.state.depth) {
+            draw.depth_stencil = queue.depth_stencil;
+            if (depth->format != Format::D24UnormS8Uint && depth->format != Format::D32FloatS8Uint) {
+                draw.depth_stencil.stencil_test = false;
+            }
+        }
         if (!budget.Charge(queue.attributes.size(), 0)) {
             return std::unexpected(LimitExceeded);
         }

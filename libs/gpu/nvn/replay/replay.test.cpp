@@ -55,6 +55,7 @@ struct Trace final : Renderer {
     std::vector<Direct> draws;
     std::vector<Topology> topologies;
     std::vector<std::optional<IndexBuffer>> indices;
+    std::vector<DepthStencil> depth_states;
     std::vector<std::vector<Binding>> bindings;
     std::vector<ShaderHash> hashes;
 
@@ -67,6 +68,7 @@ struct Trace final : Renderer {
         draws.push_back(std::get<Direct>(call.arguments));
         topologies.push_back(call.topology);
         indices.push_back(state.indices);
+        depth_states.push_back(state.depth_stencil);
         bindings.emplace_back(state.bindings.resources.begin(), state.bindings.resources.end());
     }
     void Dispatch(const DispatchState& state) override {
@@ -163,6 +165,36 @@ struct Fixture {
         return *submitted;
     }
 };
+
+TEST_CASE("Color-only draws suppress depth and stencil without erasing the queue's bind") {
+    Fixture f;
+    constexpr u64 defaults = 0x88888c40a;
+    f.Cmd("BeginRecording");
+    REQUIRE(f.memory.Write(f.kData, defaults));
+    f.Cmd("BindDepthStencilState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    REQUIRE(f.memory.Write(f.kData, defaults | 0x41));
+    f.Cmd("BindDepthStencilState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto initial = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto inherited = f.End();
+    auto depth = kDepth;
+    depth.format = Format::D32Float;
+    const ImageView color{{PoolId{9}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    f.Send(kA, {initial}, {.graphics = kGraphics, .color = Pinned<ColorTarget>{{color}, f.resources.pool}});
+    f.Send(kA, {inherited}, {.graphics = kGraphics, .depth = Pinned<ImageView>{depth, f.resources.pool}});
+    f.Send(kA, {inherited}, {.graphics = kGraphics, .depth = Pinned<ImageView>{kDepth, f.resources.pool}});
+    REQUIRE(f.replay.Pump() == 3);
+    const auto& states = f.renderer.depth_states;
+    REQUIRE(states.size() == 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(states[i].depth_test.has_value() == (i >= 2));
+        CHECK(states[i].depth_write == (i >= 2));
+        CHECK(states[i].stencil_test == (i == 3));
+    }
+}
 
 TEST_CASE("Depth and stencil writes advance the attachment generation but read-only draws do not") {
     Fixture f;
