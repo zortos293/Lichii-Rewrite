@@ -175,11 +175,14 @@ f32 Renderer::Limiter::Apply(f32 input, const wire::LimiterSpecific& p) {
 
 void Renderer::Effect::Apply(std::span<Channel> mix) {
     if (info.type == 7) {
-        for (u32 i = 0; i < limiter.channel_count; ++i) {
-            auto& source = mix[static_cast<u32>(limiter.inputs[i])];
-            auto& dest = mix[static_cast<u32>(limiter.outputs[i])];
-            for (u32 j = 0; j < kFrames; ++j) {
-                dest[j] = channels[i].Apply(source[j], limiter);
+        for (u32 frame = 0; frame < kFrames; ++frame) {
+            std::array<f32, 6> limited;
+            for (u32 i = 0; i < limiter.channel_count; ++i) {
+                const auto& source = mix[static_cast<u32>(limiter.inputs[i])];
+                limited[i] = channels[i].Apply(source[frame], limiter);
+            }
+            for (u32 i = 0; i < limiter.channel_count; ++i) {
+                mix[static_cast<u32>(limiter.outputs[i])][frame] = limited[i];
             }
         }
         return;
@@ -187,13 +190,15 @@ void Renderer::Effect::Apply(std::span<Channel> mix) {
     u32 write = Load<u32>(send_info, 0x44) % aux.count_max;
     u32 read = Load<u32>(receive_info, 0x40) % aux.count_max;
     for (u32 i = 0; i < aux.count; ++i) {
-        auto& source = mix[static_cast<u32>(aux.inputs[i])];
-        auto& dest = mix[static_cast<u32>(aux.outputs[i])];
-        for (u32 j = 0; j < kFrames; ++j) {
-            const double sample = std::isfinite(source[j]) ? std::round(source[j]) : 0;
+        for (const auto value : mix[static_cast<u32>(aux.inputs[i])]) {
+            const double sample = std::isfinite(value) ? std::round(value) : 0;
             Store(send, write * sizeof(i32), static_cast<i32>(std::clamp(sample, -2147483648., 2147483647.)));
-            dest[j] = static_cast<f32>(Load<i32>(receive, read * sizeof(i32)));
             write = (write + 1) % aux.count_max;
+        }
+    }
+    for (u32 i = 0; i < aux.count; ++i) {
+        for (auto& dest : mix[static_cast<u32>(aux.outputs[i])]) {
+            dest = static_cast<f32>(Load<i32>(receive, read * sizeof(i32)));
             read = (read + 1) % aux.count_max;
         }
     }

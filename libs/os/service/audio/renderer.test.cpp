@@ -249,6 +249,38 @@ TEST_CASE_METHOD(Fixture, "limiter before aux follows the threshold over detecto
     REQUIRE(std::abs(on / 0.157 - 1) < 0.02);
 }
 
+TEST_CASE_METHOD(Fixture, "effect channel swaps preserve both original input samples") {
+    Tone(0, 1, 48000, 1000, 0.25, 1);
+    Tone(1, 1, 48000, 1600, 0.25, 1);
+    in.voices[0].flags = in.voices[1].flags = 2;
+    REQUIRE(arena->Write(kLeft, i16{100}));
+    REQUIRE(arena->Write(kRight, i16{-200}));
+    SECTION("aux sends both inputs before replacing them with returns") {
+        AuxSpecific aux;
+        std::memcpy(&aux, in.effects[1].specific, sizeof(aux));
+        aux.outputs[0] = 1;
+        aux.outputs[1] = 0;
+        std::memcpy(in.effects[1].specific, &aux, sizeof(aux));
+        Start();
+        mixer->Tick();
+        REQUIRE(arena->Read<i32>(kSend + 0x80) == 100);
+        REQUIRE(arena->Read<i32>(kSend + 0x80 + 240 * 4) == -200);
+    }
+    SECTION("limiter routes each processed channel to its own destination") {
+        LimiterSpecific limit{};
+        limit.inputs[1] = limit.outputs[0] = 1;
+        limit.channel_count = limit.channel_count_max = 2;
+        limit.sample_rate = 48000;
+        limit.input_gain = limit.output_gain = limit.threshold = 1;
+        in.effects[0].enabled = 1;
+        std::memcpy(in.effects[0].specific, &limit, sizeof(limit));
+        Start();
+        mixer->Tick();
+        REQUIRE(arena->Read<i32>(kSend + 0x80) == -200);
+        REQUIRE(arena->Read<i32>(kSend + 0x80 + 240 * 4) == 100);
+    }
+}
+
 TEST_CASE_METHOD(Fixture, "stereo circular sink wraps in channel blocks and matches interleaved output") {
     Start();
     in.sinks[2].in_use = 1;
