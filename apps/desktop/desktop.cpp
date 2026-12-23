@@ -4,6 +4,7 @@
 #include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QDir>
+#include <QGuiApplication>
 #include <QLocale>
 #include <QStandardPaths>
 #include <QTemporaryFile>
@@ -132,6 +133,17 @@ bool Publish(const QString& path, const QByteArray& report) {
     return true;
 }
 
+SetSurface InitialSurface(QWindow* display) {
+    if (!display || QGuiApplication::platformName() != "xcb") {
+        return {LX_SURFACE_OWN_WINDOW, 1280, 720, 1, 0};
+    }
+    display->show();
+    const auto scale = display->devicePixelRatio();
+    const auto size = display->size() * scale;
+    return {LX_SURFACE_X11, static_cast<u32>(size.width()), static_cast<u32>(size.height()),
+            static_cast<f32>(scale), display->winId()};
+}
+
 class Worker : public QObject {
     Q_OBJECT
 
@@ -195,7 +207,7 @@ public:
         Q_EMIT Configured(rows, {});
     }
 
-    void Start(QString path, QString fault, QString report) {
+    void Start(QString path, QString fault, QString report, SetSurface surface) {
         if (!report.isEmpty() && (fake_ || QFileInfo::exists(report))) {
             Q_EMIT Finished("Amberlith needs a real worker and a new output file.", {});
             return;
@@ -226,6 +238,9 @@ public:
         pending_.emplace(Boot{path.toStdString(), 0, {}}, std::move(*store));
         deadline_ = QDeadlineTimer(5000);
         poll_->start(50);
+        if (report_path_.isEmpty() && !Send(surface)) {
+            return;
+        }
         if (fake_) {
             BootPending();
         } else {
@@ -261,9 +276,6 @@ private:
     void BootPending() {
         auto launch = std::exchange(pending_, {});
         deadline_ = QDeadlineTimer(QDeadlineTimer::Forever);
-        if (fake_ && !Send(SetSurface{LX_SURFACE_OWN_WINDOW, 1280, 720, 1, 0})) {
-            return;
-        }
         if (!report_path_.isEmpty()) {
             deadline_ = QDeadlineTimer(15 * 60 * 1000);
             const auto mode = QByteArray("quick notime cpu fs kernel service\n").toHex().toStdString();
@@ -404,7 +416,11 @@ Desktop::Desktop() {
     connect(&thread_, &QThread::finished, worker, &QObject::deleteLater);
     connect(this, &Desktop::scan, worker, &Worker::Scan);
     connect(this, &Desktop::configure, worker, &Worker::Configure);
-    connect(this, &Desktop::start, worker, &Worker::Start);
+    connect(this, &Desktop::start, this,
+            [worker](QString path, QString fault, QString report, QWindow* display) {
+                QMetaObject::invokeMethod(worker, &Worker::Start, Qt::QueuedConnection, std::move(path),
+                                          std::move(fault), std::move(report), InitialSurface(display));
+            });
     connect(this, &Desktop::stop, worker, &Worker::Stop);
     connect(worker, &Worker::Scanned, this, &Desktop::scanned);
     connect(worker, &Worker::Configured, this, &Desktop::configured);

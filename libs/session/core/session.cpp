@@ -129,10 +129,11 @@ private:
     }
 
     bool Apply(const SetSurface& surface) {
-        if (pulse_ && (surface.kind == LX_SURFACE_ANDROID || surface.kind == LX_SURFACE_METAL_LAYER)) {
+        if (desktop_ ||
+            (pulse_ && (surface.kind == LX_SURFACE_ANDROID || surface.kind == LX_SURFACE_METAL_LAYER))) {
             return false;
         }
-        surface_ = surface;
+        surface_ = {surface.kind, surface.width, surface.height, surface.scale, surface.handle};
         return true;
     }
 
@@ -153,7 +154,7 @@ private:
         if (request.json == homebrew::kDesktop && state_ == SessionState::Idle && pulse_ && !guest_ &&
             !fake_exit_) {
             desktop_.emplace();
-            guest_.emplace();
+            guest_.emplace(surface_);
             events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
         } else if (state_ == SessionState::Idle &&
                    (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
@@ -319,7 +320,7 @@ private:
     std::condition_variable changed_;
     SessionState state_ = SessionState::Idle;
     std::optional<Boot> boot_;
-    SetSurface surface_{};
+    LxSurface surface_{};
     bool awaiting_user_ = false;
     bool fake_exit_ = false;
     bool closing_ = false;

@@ -1,7 +1,7 @@
 # Lichii desktop
 
 The desktop runs plain AArch64 `.nro` homebrew in a separate `lichii-run` process.
-It does not show guest graphics. The landscape in the library is local artwork.
+Supported NVN guests present in a separate window. The landscape in the library is local artwork.
 
 ## Run homebrew on Linux
 
@@ -22,6 +22,13 @@ The worker reports when the guest starts, even if it presents no frames. The det
 shows the name from the NACP and the start of the build ID when available. **Stop** ends a
 running guest. After a fault, **Try again** starts a new child. Closing the window requests
 a stop and waits for any settings save.
+
+On X11, the desktop opens a fixed 1280 × 720 window before boot and keeps it alive until
+the worker exits. The window says **Waiting for guest video…** until an NVN guest attaches
+its display. The display starts black before the first frame. Homebrew without video can keep
+running without presenting a frame. Press **Esc** in the video window or close it to
+stop the guest. On Wayland and Windows the worker creates its own window on graphics startup.
+The desktop sets the surface once per launch. It does not replace or resize it during play.
 
 | Action | Keyboard |
 | --- | --- |
@@ -58,7 +65,8 @@ build/linux/apps/desktop/lichii-desktop --library /path/to/amberlith \
 python3 tests/amberlith/amberlith.py compare --group os /path/to/new-report.jsonl
 ```
 
-This opt-in check sends `quick notime cpu fs kernel service` to a bounded in-memory card.
+This opt-in check runs without a video window. It sends `quick notime cpu fs kernel service`
+to a bounded in-memory card.
 The worker can resume the pinned guest from its journal after a fault. The app allows
 15 minutes across all launches. It publishes a new report only after the worker verifies
 completion and exits normally. A saved report is not a passing comparison. An ordinary
@@ -73,8 +81,11 @@ frames without executing a guest.
 
 The offscreen suite also runs synthetic NROs in real child processes. It checks exit, stop,
 breakpoint recovery, invalid input, settings isolation, guest `GetInfo` and report rejection.
+The Linux surface test uses Xvfb and lavapipe to check the blank display, red frame and
+relaunch behavior of the synthetic [NVN window fixture](../../tests/session-gpu/window.guest.cpp).
 
 ```sh
-cmake --build --preset linux --target test-apps-desktop-window test-apps-desktop-contracts lichii-desktop-ui_qmllint
+cmake --build --preset linux --target test-apps-desktop-window test-apps-desktop-contracts \
+    test-apps-desktop-surface lichii-desktop-ui_qmllint
 ctest --preset linux -R apps/desktop
 ```
