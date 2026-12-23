@@ -108,7 +108,7 @@ are sampled at submission, not when the guest records the command buffer.
 ## Coverage
 
 The replay tests use the real recorder with synthetic memory, a resource fixture and a tracing
-renderer. They exercise direct arrays, indexed base-vertex draws, compute dispatch, depth/stencil
+renderer. They exercise direct arrays, indexed draws with and without a base vertex, compute dispatch, depth/stencil
 clear, barriers, combined textures, uniform and storage buffers, inline uniform updates and
 nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `All`.
 
@@ -127,7 +127,12 @@ Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
 Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer
 receives the generation at issue. Direct [Vulkan draws](../../vk/renderer/draw.cpp) can use
-vertex buffers and a D32Float attachment alongside RGBA8. Indexed draws remain unsupported.
+vertex buffers and a D32Float attachment alongside RGBA8.
+
+Both direct indexed calls pin exactly `count` unsigned indices at submission, aligned
+to their width (one, two or four bytes). A zero count fetches nothing. The submitted
+range starts at the first index, so `Direct::first` is zero. The renderer adds the
+signed base to each fetched index and checks the resulting [vertex range](../../vk/renderer/README.md#vertex-streams-and-viewport).
 
 Replay applies recorded row strides in queue order, including nested lists.
 Each copy keeps the pitch active at that point. A rejected submission leaves the

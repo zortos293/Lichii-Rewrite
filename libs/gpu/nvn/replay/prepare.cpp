@@ -104,8 +104,7 @@ struct Builder {
                 const auto& [vertex, fragment] = *queue.stages;
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
                     state.color->image.format != Format::Rgba8Unorm ||
-                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport ||
-                    command.indices) {
+                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport) {
                     return std::unexpected(MissingResource);
                 }
                 if (inputs.upper_left) {
@@ -480,6 +479,11 @@ struct Builder {
         return Graphics(Draw{{kTopologies[primitive], direct}, {}, {}, state});
     }
 
+    Status Record(const DrawElements& draw) {
+        return Record(
+            DrawElementsBaseVertex{draw.primitive, draw.index_type, draw.count, 0, draw.index_buffer});
+    }
+
     Status Record(const DrawElementsBaseVertex& draw) {
         const auto primitive = static_cast<u32>(draw.primitive);
         const auto type = static_cast<u32>(draw.index_type);
@@ -489,7 +493,11 @@ struct Builder {
         if (draw.count == 0) {
             return {};
         }
-        auto range = Buffer(draw.index_buffer, static_cast<u64>(draw.count) << type);
+        const auto width = u64{1} << type;
+        if (draw.index_buffer % width) {
+            return std::unexpected(InvalidMemory);
+        }
+        auto range = Buffer(draw.index_buffer, static_cast<u64>(draw.count) * width);
         if (!range) {
             return std::unexpected(range.error());
         }

@@ -167,6 +167,13 @@ void Device::Select(Overrides ignore) {
         families = *queues;
         portability = has(kPortability);
         custom_border_colors = has(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
+        for (const auto* extension :
+             {VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME}) {
+            if (has(extension)) {
+                caps.index_type_uint8 = extension;
+                break;
+            }
+        }
     }
     if (!physical) {
         throw Error{surface ? "no Vulkan 1.3 graphics/compute device with presentation and required features"
@@ -180,6 +187,17 @@ void Device::Select(Overrides ignore) {
     quirks.Report(props.deviceName);
     if (custom_border_colors) {
         ProbeCustomBorderColors(loader, physical, caps);
+    }
+    if (caps.index_type_uint8) {
+        VkPhysicalDeviceIndexTypeUint8FeaturesKHR indices{};
+        indices.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_KHR;
+        VkPhysicalDeviceFeatures2 features{};
+        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features.pNext = &indices;
+        loader.vkGetPhysicalDeviceFeatures2(physical, &features);
+        if (!indices.indexTypeUint8) {
+            caps.index_type_uint8 = nullptr;
+        }
     }
     caps.Apply(quirks);
 }
@@ -215,7 +233,7 @@ void Device::CreateDevice() {
     info.pNext = &v11;
     info.queueCreateInfoCount = families.graphics == families.present ? 1u : 2u;
     info.pQueueCreateInfos = queues.data();
-    std::array<const char*, 3> extensions{};
+    std::array<const char*, 4> extensions{};
     if (surface) {
         extensions[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     }
@@ -225,6 +243,14 @@ void Device::CreateDevice() {
     if (caps.custom_border_colors.customBorderColors) {
         extensions[info.enabledExtensionCount++] = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
         v13.pNext = &caps.custom_border_colors;
+    }
+    VkPhysicalDeviceIndexTypeUint8FeaturesKHR indices{};
+    if (caps.index_type_uint8) {
+        extensions[info.enabledExtensionCount++] = caps.index_type_uint8;
+        indices.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_KHR;
+        indices.indexTypeUint8 = VK_TRUE;
+        indices.pNext = v13.pNext;
+        v13.pNext = &indices;
     }
     info.ppEnabledExtensionNames = extensions.data();
     info.pEnabledFeatures = &caps.features;

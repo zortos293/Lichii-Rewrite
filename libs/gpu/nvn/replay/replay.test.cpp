@@ -337,6 +337,56 @@ TEST_CASE("Depth and stencil writes advance the attachment generation but read-o
     CHECK(f.resources.writes[1].generation == 1);
 }
 
+TEST_CASE("Direct indices pin exact subranges at submit and refresh generations at execution") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawElements", 4, 0, 3, kGpu + 4093);
+    f.Cmd("DrawElements", 4, 2, 3, kGpu + 4084);
+    f.Cmd("DrawElementsBaseVertex", 4, 1, 3, kGpu + 4090, 12);
+    f.Cmd("DrawElements", 4, 2, 0, ~u64{});
+    f.Cmd("DrawArrays", 4, 1, 3);
+    const auto handle = f.End();
+    const auto sent = f.Send(kA, {handle}, {.graphics = kGraphics});
+    f.Release(handle);
+    std::weak_ptr lease = f.resources.pool;
+    f.resources.pool.reset();
+    f.resources.Written({PoolId{7}, 4084, 4, 0});
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.renderer.indices.size() == 4);
+    const auto check = [&](u32 i, IndexType type, u64 bytes, u64 generation, i32 base) {
+        const auto& index = f.renderer.indices[i];
+        REQUIRE(index);
+        CHECK(index->type == type);
+        CHECK(index->buffer == BufferRange{PoolId{7}, 4096 - bytes, bytes, generation});
+        CHECK(f.renderer.draws[i].base_vertex == base);
+    };
+    check(0, IndexType::U8, 3, 0, 0);
+    check(1, IndexType::U32, 12, 1, 0);
+    check(2, IndexType::U16, 6, 0, 12);
+    CHECK_FALSE(f.renderer.indices.back());
+    CHECK_FALSE(lease.expired());
+    REQUIRE(f.replay.Complete(sent));
+    CHECK(lease.expired());
+}
+
+TEST_CASE("Direct indexed replay rejects invalid index ranges before execution") {
+    Fixture f;
+    const auto reject = [&](u64 type, u64 count, u64 address, ReplayError error) {
+        f.Cmd("BeginRecording");
+        f.Cmd("DrawElements", 4, type, count, address);
+        const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == error);
+    };
+    reject(3, 1, kGpu, ReplayError::InvalidCommand);
+    reject(1, ~0u, kGpu, ReplayError::InvalidCommand);
+    reject(1, 1, kGpu + 1, ReplayError::InvalidMemory);
+    reject(2, 2, ~u64{3}, ReplayError::InvalidMemory);
+    reject(2, 3, kGpu + 4088, ReplayError::MissingResource);
+    CHECK(f.replay.Pump() == 0);
+    CHECK(f.renderer.events.empty());
+}
+
 TEST_CASE("A future fence blocks only its queue and never retires on renderer submission") {
     Fixture f;
     f.Cmd("BeginRecording");

@@ -10,6 +10,12 @@ bool Capabilities::MeetsFloor() const {
 }
 
 void Capabilities::Apply(const Quirks& quirks) {
+    if (quirks.Applies(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME) ||
+        quirks.Applies(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME) || quirks.Applies("indexTypeUint8") ||
+        quirks.Applies("VK_KHR_index_type_uint8.indexTypeUint8") ||
+        quirks.Applies("VK_EXT_index_type_uint8.indexTypeUint8")) {
+        index_type_uint8 = nullptr;
+    }
     custom_border_colors.customBorderColorWithoutFormat = VK_FALSE;
     if (!custom_border_colors.customBorderColors || !max_custom_border_color_samplers ||
         quirks.Applies(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) ||

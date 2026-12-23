@@ -43,8 +43,9 @@ and [storage image dimensions](https://github.com/scarletnx/ScarletNX/blob/e1ceb
 
 The graphics path accepts lines, line strips, triangles, triangle strips and fans with
 vertex and fragment stages. It rejects other topologies, multiviewport, conservative
-rasterization, dual-source blending, non-unit instance divisors, 8-bit indices and
-nonstandard restart. It checks enabled features, descriptor limits, vertex and attachment
+rasterization, dual-source blending, non-unit instance divisors and nonstandard restart.
+Byte indices require [device support](../device/README.md#choosing-a-device).
+It checks enabled features, descriptor limits, vertex and attachment
 formats and storage image format features. The image owner must also check actual usage
 combinations, dimensions, sampled views and filtering. Import expects trusted translator
 output, not arbitrary SPIR-V. There is no eviction, filesystem store or guest API here.

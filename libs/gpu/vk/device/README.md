@@ -32,6 +32,11 @@ the supplied surface qualify. Discrete GPUs rank above integrated, virtual and s
 and stage. A narrow subgroup does not count as a 32-lane warp. Check storage reads and writes
 separately and supply known image formats even on devices with formatless access.
 
+`Caps().index_type_uint8` names the enabled extension or is null. Byte indices
+require `indexTypeUint8` and either `VK_EXT_index_type_uint8` or `VK_KHR_index_type_uint8`.
+The device prefers the EXT name when both are present so Vulkan 1.3 validation layers
+that predate the KHR promotion recognize the index type.
+
 `Caps().max_custom_border_color_samplers` is zero when typed custom borders are unavailable.
 Otherwise it limits the number of live custom-border samplers. They also count towards
 `Caps().properties.limits.maxSamplerAllocationCount`. Supply the image view's format in
