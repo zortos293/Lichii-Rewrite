@@ -10,6 +10,17 @@
     "version": "v3.4.0",
     "hash": "c227fc8147c9459b29ad24002aaf6ab2c42fac22ea04c1c52b283a0172581ccd4527b33c1931e0ef0d1db6b6a53f9e9882c6d4231c7f3494cf070d0220741aa5"
   },
+  "picosha2": {
+    "repo": "okdshin/PicoSHA2",
+    "version": "v1.0.1",
+    "hash": "e6315f9f3a00197dcdd1cf459d956048e5c15f40d158537a061181d43e02ee46b979b650a05e748f61b85149f32f77625dacb869402dc243bdca71c5d2a0cc6d"
+  },
+  "zstd": {
+    "url": "https://github.com/facebook/zstd/archive/refs/tags/v1.5.7.tar.gz",
+    "version": "v1.5.7",
+    "hash": "26e441267305f6e58080460f96ab98645219a90d290a533410b1b0b1d2f870721c95f8384e342ee647c5e968385a5b7e30c2d04340c37f59b3e6d86762c3260c",
+    "options": ["DOWNLOAD_ONLY", "YES"]
+  },
   "catch2": {
     "repo": "catchorg/Catch2",
     "version": "v3.13.0",
