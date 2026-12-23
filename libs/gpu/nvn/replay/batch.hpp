@@ -5,9 +5,9 @@
 namespace lichii::gpu::nvn::detail {
 
 using Lease = std::shared_ptr<const void>;
-using BoundResource = Pinned<std::variant<BufferRange, SampledImage>>;
 struct QueueState {
-    std::map<Slot, std::variant<BoundResource, BindBuffer>> slots;
+    std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
+    std::optional<SetDescriptorPool> textures, samplers;
     std::optional<Pinned<ImageView>> color;
     std::optional<Viewport> viewport;
     u32 row_stride{};

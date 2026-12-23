@@ -114,8 +114,31 @@ and image registrations see [texture descriptors](../texture/README.md#texture-d
 
 The descriptor pool has its own lifetime. After the backing pool closes, only
 finalization is valid, even if another pool takes the same address. Finalization
-leaves the descriptors in memory. Registration does not bind a pool to a command
-buffer or sample an image.
+leaves the descriptors in memory.
+
+### Handles and selection
+
+`DeviceGetTextureHandle` packs the texture ID in bits 0–19 and the sampler ID in
+bits 20–31. Creation checks the device and both field widths, not a queue's current
+pools. Separate texture and texel-fetch handles set bit 32. Separate sampler handles
+contain the upper field alone. An image handle is its texture-pool ID.
+These are the [pinned API encodings](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L284-L310).
+
+`SetTexturePool` and `SetSamplerPool` record the object's address and serial.
+`BindTexture` keeps a combined handle in the queue's stage and slot. At submission,
+each draw resolves it against the pools selected at that draw. A pool switch or
+registration change can redirect a later draw without changing an earlier submission.
+The resolver checks the backing ID and compares all 32 guest bytes with the last
+registration at that offset. It does not decode arbitrary writes. The batch pins both
+descriptor ranges and image storage until completion.
+
+The sampled binding carries a sampler ID and a copy of its filters, address modes,
+LOD limits, bias and float border color. Unsupported views, compare sampling,
+anisotropy above one, reduction filters and LOD snap cannot resolve as plain samples.
+The synthetic A64 tests use a tracing renderer and a supplied pipeline layout. They
+do not prove Vulkan sampling. The optional `amberlith.nro` test runs the compiled
+[registration and handle calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/drawpath_nvn.c#L394-L403)
+with a supplied stack, objects and function table, not the complete scene.
 
 The [synthetic A64 tests](../../../../tests/nvn/guest.test.cpp) compare all eight words
 against outputs of the pinned ScarletNX [TSC encoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic.c#L247-L284).

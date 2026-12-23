@@ -27,7 +27,7 @@ struct Backing final : Resources {
         return Pinned<BufferRange>{{PoolId{7}, address - kGpu, size, 0}, pool};
     }
 
-    std::optional<Pinned<SampledImage>> Texture(u64 handle) override {
+    std::optional<Pinned<SampledImage>> Texture(u64 handle, const DescriptorPools&) override {
         ++lookups;
         if (handle != 789 || !pool) {
             return {};

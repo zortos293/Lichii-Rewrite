@@ -16,8 +16,45 @@
 namespace lichii::gpu::nvn {
 namespace {
 
-using DescriptorWords = std::array<u32, 8>;
 static_assert(sizeof(DescriptorWords) == 32);
+
+std::optional<SamplerAddress> AddressMode(u8 mode) {
+    switch (mode) {
+    case 1:
+        return SamplerAddress::Repeat;
+    case 5:
+        return SamplerAddress::ClampToBorder;
+    case 6:
+        return SamplerAddress::MirroredRepeat;
+    case 7:
+        return SamplerAddress::ClampToEdge;
+    default:
+        return {};
+    }
+}
+
+DescriptorValue Describe(const SamplerState& state) {
+    const auto u = AddressMode(state.wrap_s), v = AddressMode(state.wrap_t), w = AddressMode(state.wrap_r);
+    if (!u || !v || !w || state.compare_mode || state.reduction || state.anisotropy != 1 ||
+        state.lod_snap != 0) {
+        return {};
+    }
+    constexpr std::array kMips{SamplerMipFilter::None, SamplerMipFilter::Nearest, SamplerMipFilter::Linear};
+    const auto border = std::bit_cast<std::array<f32, 4>>(state.border);
+    if (!std::ranges::all_of(border, [](f32 channel) { return std::isfinite(channel); })) {
+        return {};
+    }
+    return SamplerDescription{(state.min_filter & 1) ? SamplerFilter::Linear : SamplerFilter::Nearest,
+                              state.mag_filter ? SamplerFilter::Linear : SamplerFilter::Nearest,
+                              kMips[state.min_filter / 2],
+                              *u,
+                              *v,
+                              *w,
+                              state.lod_min,
+                              state.lod_max,
+                              state.lod_bias,
+                              border};
+}
 
 u32 Srgb8(u32 bits) {
     const auto value = std::bit_cast<f32>(bits);
@@ -54,6 +91,22 @@ DescriptorWords EncodeSampler(const SamplerState& s) {
 
 } // namespace
 
+const Guest::DescriptorPool* Guest::FindDescriptors(DescriptorKind kind, u64 address, bool finalize) const {
+    const auto it = descriptor_pools_.find(address);
+    if (it == descriptor_pools_.end() || it->second.kind != kind ||
+        memory_.Read<DescriptorPool::Header>(address) != it->second.header) {
+        return nullptr;
+    }
+    const auto& dp = it->second;
+    if (!finalize) {
+        const auto* pool = recorder_.FindPool(dp.pool);
+        if (!pool || pool->id != dp.id || !Device(pool->description.device)) {
+            return nullptr;
+        }
+    }
+    return &dp;
+}
+
 Result Guest::InitializeDescriptors(DescriptorPool::Kind kind, u64 address, u64 backing, i64 offset,
                                     i32 count) {
     using Kind = DescriptorPool::Kind;
@@ -88,8 +141,10 @@ Result Guest::InitializeDescriptors(DescriptorPool::Kind kind, u64 address, u64 
         SamplerState reserved{.wrap_s = 7, .wrap_t = 7, .wrap_r = 7};
         for (u32 i = 0; i < 2; ++i) {
             reserved.anisotropy = static_cast<f32>(i + 1);
-            const auto words = EncodeSampler(reserved);
-            std::memcpy(storage.data() + i * sizeof(words), words.data(), sizeof(words));
+            if (!resources_.Register(pool->id, header.offset + i * sizeof(DescriptorWords),
+                                     EncodeSampler(reserved), Describe(reserved))) {
+                return std::unexpected(Error::InvalidMemory);
+            }
         }
     }
     descriptor_pools_.emplace(address, DescriptorPool{header, kind, backing, pool->id});
@@ -114,23 +169,19 @@ Result Guest::DescriptorCall(const Binding& args) {
     if constexpr (fn == TexturePoolInitialize || fn == SamplerPoolInitialize) {
         return InitializeDescriptors(kind, address, args.pool.address, args.offset, args.count);
     } else {
-        const auto it = descriptor_pools_.find(address);
-        if (it == descriptor_pools_.end() || it->second.kind != kind ||
-            memory_.Read<DescriptorPool::Header>(address) != it->second.header) {
+        constexpr bool finalize = fn == TexturePoolFinalize || fn == SamplerPoolFinalize;
+        const auto* found = FindDescriptors(kind, address, finalize);
+        if (!found) {
             return std::unexpected(Error::InvalidObject);
         }
-        if constexpr (fn == TexturePoolFinalize || fn == SamplerPoolFinalize) {
+        if constexpr (finalize) {
             if (!memory_.Write(address, DescriptorPool::Header{})) {
                 return std::unexpected(Error::InvalidMemory);
             }
-            descriptor_pools_.erase(it);
+            descriptor_pools_.erase(address);
             return 0;
         }
-        const auto& dp = it->second;
-        const auto* pool = recorder_.FindPool(dp.pool);
-        if (!pool || pool->id != dp.id || !Device(pool->description.device)) {
-            return std::unexpected(Error::InvalidObject);
-        }
+        const auto& dp = *found;
         if constexpr (fn == TexturePoolGetMemoryPool || fn == SamplerPoolGetMemoryPool) {
             return dp.pool;
         } else if constexpr (fn == TexturePoolGetMemoryOffset || fn == SamplerPoolGetMemoryOffset) {
@@ -142,18 +193,21 @@ Result Guest::DescriptorCall(const Binding& args) {
                 return std::unexpected(Error::InvalidMemory);
             }
             DescriptorWords words;
+            DescriptorValue value;
             if constexpr (fn == SamplerPoolRegisterSampler) {
                 const auto* sampler = FindSampler(args.s.address);
                 if (!sampler) {
                     return std::unexpected(Error::InvalidObject);
                 }
                 words = EncodeSampler(sampler->state);
+                value = Describe(sampler->state);
             } else if constexpr (fn == SamplerPoolRegisterSamplerBuilder) {
                 const auto state = ReadSamplerBuilder(args.b.address);
                 if (!state) {
                     return std::unexpected(state.error());
                 }
                 words = EncodeSampler(*state);
+                value = Describe(*state);
             } else {
                 static_assert(fn == TexturePoolRegisterTexture || fn == TexturePoolRegisterImage);
                 const auto tic = textures_.Descriptor(args.t.address, args.v.address,
@@ -161,11 +215,13 @@ Result Guest::DescriptorCall(const Binding& args) {
                 if (!tic) {
                     return std::unexpected(tic.error());
                 }
-                words = *tic;
+                words = tic->words;
+                if (tic->sampled) {
+                    value = *tic->sampled;
+                }
             }
-            const auto slot = pool->description.storage.address + dp.header.offset +
-                              static_cast<u64>(args.id) * sizeof(words);
-            if (!memory_.Write(slot, words)) {
+            const auto offset = dp.header.offset + static_cast<u64>(args.id) * sizeof(words);
+            if (!resources_.Register(dp.id, offset, words, value)) {
                 return std::unexpected(Error::InvalidMemory);
             }
             return 0;
