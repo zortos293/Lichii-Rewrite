@@ -183,7 +183,13 @@ def launch(command, out, group):
     if (not isinstance(session, dict) or session.get("core") != "real"
             or type(session.get("exit_code")) is not int or session["exit_code"] != 0):
         raise ValueError("expected successful real core; a fake session is not a guest run")
-    return read_report(card / "runs" / "21c75b5" / "report.jsonl", group)
+    cases = read_report(card / "runs" / "21c75b5" / "report.jsonl", group)
+    relaunches = session.get("relaunches")
+    if (type(relaunches) is not int or not 0 <= relaunches <= 16
+            or relaunches != sum(case.result == "crashed" for case in cases.values())):
+        raise ValueError("guest crash records do not match bounded journal relaunches")
+    print(f"guest launches: {relaunches + 1}, journal relaunches: {relaunches}")
+    return cases
 
 
 def main():

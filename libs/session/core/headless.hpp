@@ -10,6 +10,7 @@ namespace lichii::session::headless {
 
 inline constexpr u32 kRequest = 1;
 inline constexpr auto kIdentify = R"({"method":"session.core"})";
+inline constexpr auto kSelectGuest = R"({"method":"session.guest"})";
 inline constexpr auto kFake = R"({"core":"fake"})";
 inline constexpr auto kReal = R"({"core":"real"})";
 inline constexpr auto kFakeExit = R"({"method":"fake.exit"})";
@@ -17,6 +18,7 @@ inline constexpr u32 kCard = 2;
 inline constexpr u32 kSimulation = 3;
 inline constexpr std::string_view kModePrefix = R"({"method":"session.sd","mode_hex":")";
 inline constexpr auto kReport = R"({"file":"report.jsonl"})";
+inline constexpr auto kRelaunch = R"({"event":"amberlith.relaunch"})";
 inline constexpr size_t kMaxMode = 1024;
 inline constexpr size_t kMaxReport = 32 * 1024 * 1024;
 

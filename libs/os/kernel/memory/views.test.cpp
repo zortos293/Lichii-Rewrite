@@ -76,6 +76,73 @@ TEST_CASE("MapMemory lends pages to a stack or an alias without charging them tw
     CHECK(events.balanced);
 }
 
+TEST_CASE("Stack views lock writable image data and restore its original state on unmap") {
+    auto arena = Arena::Create(39);
+    REQUIRE(arena);
+    constexpr u64 src = 0x8000000;
+    const u64 dst = arena->Regions().stack.address;
+    REQUIRE(arena->Map(src, 2 * kPage, T::CodeData, P::ReadWrite).Ok());
+    REQUIRE(arena->Write<u32>(src, 123));
+    REQUIRE(arena->MapMemory(dst, src, 2 * kPage).Ok());
+    CHECK(arena->Query(src).type == T::CodeData);
+    CHECK(arena->Query(src).attribute == kLocked);
+    CHECK_FALSE(arena->Read<u32>(src));
+    CHECK(arena->Read<u32>(dst) == 123);
+    CHECK(arena->Unmap(src, kPage) == kInvalidCurrentMemory);
+    CHECK(arena->MapMemory(dst + 2 * kPage, src, kPage) == kInvalidCurrentMemory);
+    CHECK(arena->UnmapMemory(dst, src + kPage, kPage) == kInvalidMemoryRegion);
+    REQUIRE(arena->Write<u32>(dst, 456));
+    REQUIRE(arena->UnmapMemory(dst, src, kPage).Ok());
+    CHECK(arena->Query(dst).type == T::Free);
+    CHECK(arena->Query(src).type == T::CodeData);
+    CHECK(arena->Query(src).permission == P::ReadWrite);
+    CHECK(arena->Query(src).attribute == 0);
+    CHECK(arena->Read<u32>(src) == 456);
+    CHECK(arena->Query(src + kPage).attribute == kLocked);
+    REQUIRE(arena->UnmapMemory(dst + kPage, src + kPage, kPage).Ok());
+    REQUIRE(arena->Unmap(src, 2 * kPage).Ok());
+}
+
+TEST_CASE("Stack views require one aliasable data state, read-write permission and no attributes") {
+    auto arena = Arena::Create(39);
+    REQUIRE(arena);
+    constexpr u64 src = 0x8000000;
+    const u64 dst = arena->Regions().stack.address;
+    REQUIRE(arena->Map(src, kPage, T::Code, P::ReadExecute).Ok());
+    CHECK(arena->MapMemory(dst, src, kPage) == kInvalidCurrentMemory);
+    REQUIRE(arena->ProtectCode(src, kPage, P::ReadWrite).Ok());
+    CHECK(arena->MapProcessCode(dst, src, kPage) == kInvalidCurrentMemory);
+    REQUIRE(arena->Protect(src, kPage, P::Read).Ok());
+    CHECK(arena->MapMemory(dst, src, kPage) == kInvalidCurrentMemory);
+    REQUIRE(arena->Protect(src, kPage, P::ReadWrite).Ok());
+    REQUIRE(arena->SetAttribute(src, kPage, kUncached, kUncached).Ok());
+    CHECK(arena->MapMemory(dst, src, kPage) == kInvalidCurrentMemory);
+    REQUIRE(arena->SetAttribute(src, kPage, kUncached, 0).Ok());
+    REQUIRE(arena->Map(src + kPage, kPage, T::Normal, P::ReadWrite).Ok());
+    CHECK(arena->MapMemory(dst, src, 2 * kPage) == kInvalidCurrentMemory);
+    CHECK(arena->Query(dst).type == T::Free);
+    CHECK(arena->Query(src).attribute == 0);
+}
+
+TEST_CASE("Borrowed alias code data must return before its process view can close") {
+    auto arena = Arena::Create(39);
+    REQUIRE(arena);
+    const auto heap = arena->Regions().heap.address;
+    const auto view = arena->Regions().stack.address;
+    const auto stack = view + kPage;
+    REQUIRE(arena->SetHeapSize(2 * kMiB).Ok());
+    REQUIRE(arena->MapProcessCode(view, heap, kPage).Ok());
+    CHECK(arena->MapMemory(stack, view, kPage) == kInvalidCurrentMemory);
+    REQUIRE(arena->ProtectCode(view, kPage, P::ReadWrite).Ok());
+    REQUIRE(arena->MapMemory(stack, view, kPage).Ok());
+    CHECK(arena->UnmapProcessCode(view, heap, kPage) == kInvalidCurrentMemory);
+    REQUIRE(arena->Write<u32>(stack, 789));
+    REQUIRE(arena->UnmapMemory(stack, view, kPage).Ok());
+    CHECK(arena->Query(view).type == T::AliasCodeData);
+    REQUIRE(arena->UnmapProcessCode(view, heap, kPage).Ok());
+    CHECK(arena->Read<u32>(heap) == 789);
+}
+
 TEST_CASE("Process code views preserve the source lock, permission transitions and invalidations") {
     Changes events;
     auto arena = Arena::Create(39, {.observer = &events});
