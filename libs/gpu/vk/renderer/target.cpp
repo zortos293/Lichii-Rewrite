@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
 #include "gpu/vk/renderer/target.hpp"
 
 #include "gpu/vk/device/check.hpp"
@@ -85,16 +87,32 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
         throw Error{"stale render target", VK_ERROR_UNKNOWN};
     }
     storage_ = *buffers.Resolve(image.storage.pool, image.storage.offset, plan->GuestBytes());
+    CreateImage(image.format, image.extent,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | usage);
+    staging_.Create(plan->StagingBytes(),
+                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+}
+
+void Target::CreateNullSample(VkCommandBuffer commands) {
+    CreateImage(Format::Rgba8Unorm, {1, 1}, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkClearColorValue zero{};
+    const auto range = Range();
+    device_.Api().vkCmdClearColorImage(commands, image_, layout_, &zero, 1, &range);
+    Transition(commands, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+void Target::CreateImage(Format format, Extent extent, VkImageUsageFlags usage) {
     const auto& api = device_.Api();
     const auto handle = device_.Handle();
     VkImageCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    info.imageType = image.extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    info.format = HostFormat(image.format);
-    info.extent = {image.extent.width, image.extent.height, image.extent.depth};
+    info.imageType = extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+    info.format = HostFormat(format);
+    info.extent = {extent.width, extent.height, extent.depth};
     info.mipLevels = info.arrayLayers = 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
-    info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | usage;
+    info.usage = usage;
     VkImageFormatProperties properties{};
     Check(device_.Loader().vkGetPhysicalDeviceImageFormatProperties(
               device_.Physical(), info.format, info.imageType, info.tiling, info.usage, 0, &properties),
@@ -108,7 +126,8 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
     api.vkGetImageMemoryRequirements(handle, image_, &requirements);
     memory_ = Allocate(device_, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     Check(api.vkBindImageMemory(handle, image_, memory_, 0), "bind target");
-    copy_.imageSubresource = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    const auto aspect = format == Format::D32Float ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+    copy_.imageSubresource = {aspect, 0, 0, 1};
     copy_.imageExtent = info.extent;
     if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                  VK_IMAGE_USAGE_SAMPLED_BIT)) {
@@ -121,8 +140,6 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
         view_ =
             CreateHandle<VkImageView>("create target view", api.vkCreateImageView, handle, &view, nullptr);
     }
-    staging_.Create(plan->StagingBytes(),
-                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 }
 
 void Target::Transition(VkCommandBuffer commands, VkImageLayout layout) {

@@ -55,6 +55,15 @@ the sets for the same program and pipeline. It compares sampler settings by valu
 checks the image view and storage generation before reusing uploaded texels. Switching
 descriptor layouts replaces this cache. No descriptor setup is needed for empty layouts.
 
+Only an explicit `NullSampledImage` selects the renderer's shared 1×1 RGBA8 UNORM
+image. On first use the renderer clears it to transparent black outside rendering,
+then transitions it to shader-read layout. The image outlives descriptor sets and
+needs no guest storage. The binding uses the same sampler checks and limits as a
+real image. Missing descriptors and invalid views still fail.
+See [ScarletNX's zero image](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/texture.c#L4523-L4585)
+and [separate sampler selection](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L8863-L8877).
+Copyright 2026 the ScarletNX contributors.
+
 ## Scope and verification
 
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
@@ -137,6 +146,9 @@ byte 40. A simulated table gives byte 32 a different texture. The test uses G3's
 reader, not guest pool resolution. It checks every output pixel after changing uniforms,
 filters, address modes and image generations. It tests an opaque green custom border on
 devices with `VK_EXT_custom_border_color` enabled and refusal otherwise.
+The null texture test switches a binding from a real red image to transparent
+black and back, with linear filtering and clamp-to-edge. Changing only the
+sampler to clamp-to-border returns opaque white outside the image.
 
 The synthetic instruction encodings and push layout use the pinned ScarletNX
 [Maxwell decoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm53.decode),

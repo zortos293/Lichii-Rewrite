@@ -40,6 +40,7 @@ public:
     ~Target();
 
     void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage);
+    void CreateNullSample(VkCommandBuffer commands);
     void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
                 std::optional<BufferRows> source = {});
     void Transition(VkCommandBuffer commands, VkImageLayout layout);
@@ -55,6 +56,7 @@ public:
     VkImageSubresourceRange Range() const { return {copy_.imageSubresource.aspectMask, 0, 1, 0, 1}; }
 
 private:
+    void CreateImage(Format format, Extent extent, VkImageUsageFlags usage);
     VkRenderingAttachmentInfo Attachment(VkCommandBuffer commands, VkImageLayout layout);
 
     Device& device_;

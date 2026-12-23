@@ -140,7 +140,7 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
                 descriptors_ = std::make_unique<Descriptors>(*device_, stages.descriptors);
                 descriptors_->Create(*pipeline);
             }
-            descriptors_->Bind(*buffers_, commands_, state.bindings.resources);
+            descriptors_->Bind(*buffers_, commands_, state.bindings.resources, null_sample_);
         }
         if (state.depth) {
             depth_target_ = std::make_unique<Target>(*device_);

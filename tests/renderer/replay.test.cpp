@@ -730,6 +730,66 @@ TEST_CASE("Translated graphics descriptors feed uniforms and a filtered image th
          1.25f);
 }
 
+TEST_CASE("An explicit null texture samples transparent black with its own sampler between real images") {
+    Fixture f;
+    constexpr std::array hashes{ShaderHash{1}, ShaderHash{2}};
+    const Program program{ProgramKey{7}, hashes};
+    RegisterTextured(*f.gpu, program);
+    constexpr u32 red = 0xff0000ff;
+    REQUIRE(f.gpu->WillWrite({kBase, 4}));
+    REQUIRE(f.arena->Write<u32>(kBase, red));
+    const auto texture = f.Buffer(kGpu, 4);
+    REQUIRE(texture);
+    const ImageView image{texture->value, Format::Rgba8Unorm, {1, 1}, Linear{4}};
+    const SamplerDescription linear{.min_filter = SamplerFilter::Linear,
+                                    .mag_filter = SamplerFilter::Linear,
+                                    .address_u = SamplerAddress::ClampToEdge,
+                                    .address_v = SamplerAddress::ClampToEdge,
+                                    .address_w = SamplerAddress::ClampToEdge};
+    const SampledImage real{image, SamplerId{7}, linear};
+    const NullSampledImage empty{linear};
+    const std::array viewports{Viewport{0, 0, kWidth, kHeight, 0, 1, Rect{2, 0, kWidth - 2, kHeight}}};
+    std::array<f32, 32> push{0, 1};
+    push[12] = 1;
+    const auto draw = [&](auto sampled, f32 u, u32 expected) {
+        const std::array<f32, 4> vertex{};
+        const std::array<f32, 8> coords{0, 0, 0, 0, u};
+        const std::array<f32, 12> table{0.5f};
+        const auto pinned = f.Image(Format::Rgba8Unorm);
+        const std::array colors{std::optional{ColorTarget{pinned.value}}};
+        std::array bindings{Binding{0, 3, 0, std::as_bytes(std::span{vertex})},
+                            Binding{1, 3, 0, std::as_bytes(std::span{coords})},
+                            Binding{1, 2, 0, std::as_bytes(std::span{table})}, Binding{1, 34, 0, sampled}};
+        const DrawState state{.submission = {},
+                              .bindings = {program, bindings, std::as_bytes(std::span{push})},
+                              .colors = colors,
+                              .viewports = viewports};
+        f.gpu->Draw(state, {Topology::Triangles, Direct{3}});
+        bindings.back().resource = SamplerId{};
+        f.gpu->LandWrites({});
+        if (auto failure = f.gpu->Failure()) {
+            FAIL(failure->operation << ": " << failure->result);
+        }
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kWidth; ++x) {
+                CAPTURE(x, y, u, expected);
+                const auto pixel = f.arena->Read<u32>(kBase + kTarget + y * kPitch + x * 4);
+                REQUIRE(pixel);
+                REQUIRE(*pixel == (Red(x, y) ? expected : 0u));
+            }
+        }
+    };
+    draw(real, 0.5f, red);
+    draw(empty, 0.5f, 0);
+    draw(empty, 2, 0);
+    auto border = empty;
+    border.description.address_u = SamplerAddress::ClampToBorder;
+    border.description.border_color = {1, 1, 1, 1};
+    draw(border, 2, 0xffffffff);
+    draw(empty, 2, 0);
+    draw(real, 2, red);
+}
+
 TEST_CASE("Invalid descriptors stop the draw without submitting or changing the target") {
     Fixture f;
     constexpr std::array hashes{ShaderHash{3}, ShaderHash{4}};
@@ -749,6 +809,25 @@ TEST_CASE("Invalid descriptors stop the draw without submitting or changing the 
                         Binding{1, 2, 0, std::span<const std::byte>{bytes}},
                         Binding{1, 34, 0, SampledImage{image, SamplerId{4}, SamplerDescription{}}}};
     auto& sampled = std::get<SampledImage>(bindings[3].resource);
+    SECTION("missing texture binding") {
+        bindings[3].binding = 35;
+    }
+    SECTION("bare image instead of a combined sampler") {
+        bindings[3].resource = image;
+    }
+    SECTION("null image in a uniform slot") {
+        bindings[0].resource = NullSampledImage{};
+    }
+    SECTION("null image with invalid LOD limits") {
+        bindings[3].resource = NullSampledImage{{.lod_min = 2, .lod_max = 1}};
+    }
+    SECTION("null image with unsupported border") {
+        SamplerDescription sampler{.address_u = SamplerAddress::ClampToBorder, .border_color = {0, 1, 0, 1}};
+        if (f.gpu->Caps().max_custom_border_color_samplers) {
+            sampler.border_color[1] = std::numeric_limits<f32>::infinity();
+        }
+        bindings[3].resource = NullSampledImage{sampler};
+    }
     SECTION("missing sampler state") {
         sampled.description.reset();
     }
