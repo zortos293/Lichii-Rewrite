@@ -30,11 +30,32 @@ are a [trace](../../../../tests/nvn/guest.test.cpp) and
    not through a parked wait.
    Quiesce CPU users and disarm CPU tracking before any host access. Notify the
    renderer of reads and writes before accessing tracked memory.
-5. On error stop the call; never write a synthetic result. If `Invoke` returns an
+5. After a successful `Invoke` or `ResumeRecording`, check `TakeCallback` before
+   returning anything to the application. See [memory callbacks](#memory-callbacks).
+   On error stop the call; never write a synthetic result. If `Invoke` returns an
    empty optional, copy `frame.core[0]` to X0 and `frame.fp[0]` to S0, preserving
    the other 96 bits of V0. Resume at the thunk's `ret`. The generated signature
-   selects the result register. Void calls preserve both. A32 execution and
-   guest refill callbacks are unsupported.
+   selects the result register. Void calls preserve both. A32 execution is unsupported.
+
+## Memory callbacks
+
+The last `svc; ret` pair is a private `CallbackReturn`, not a procedure address.
+On a refill request the session saves the caller's registers, releases call pins
+and resumes the same A64 thread at the callback. X0–X3 hold the command buffer,
+[event](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/include/nvn/nvn.h#L778-L779),
+minimum bytes and guest data. LR points to the private pair. The guest can call
+`AddCommandMemory` or `AddControlMemory` through the usual thunks.
+
+At the return SVC, restore the saved caller for that thread and stack pointer.
+Pass its original function and frame to `ResumeRecording` with fresh pins.
+Check again for another request. A completed `EndRecording` supplies its handle
+in X0. A missing or undersized refill stops the call. Recursive callbacks on the
+same thread are unsupported.
+
+With the pinned public NRO, the optional Vulkan test runs the unmodified
+[Grow routine](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L632-L651)
+at offset `0xf0da0` on a synthetic kit, procedure table and 8×6 triangle scene.
+It checks the arguments, replacement window and readback, not the full case.
 
 ## Device lifetime
 

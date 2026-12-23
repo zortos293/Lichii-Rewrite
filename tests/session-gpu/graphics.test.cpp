@@ -67,6 +67,18 @@ TEST_CASE("A synthetic NRO receives a sampler bias in S0 without changing X0 or 
     REQUIRE_FALSE(fatal);
 }
 
+TEST_CASE("A64 memory callbacks refill a uniform upload and return its list to the caller") {
+    const auto fatal = Run(8);
+    INFO((fatal ? fatal->message + ": " + fatal->details : ""));
+    REQUIRE_FALSE(fatal);
+}
+
+TEST_CASE("An A64 callback returning without memory stops the interrupted upload") {
+    const auto fatal = Run(9);
+    REQUIRE(fatal);
+    CHECK(fatal->details.contains("nvnCommandBufferUpdateUniformBuffer"));
+}
+
 TEST_CASE("An invalid bootstrap name stops at the registered thunk") {
     const auto fatal = Run(3);
     REQUIRE(fatal);

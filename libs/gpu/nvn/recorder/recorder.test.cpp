@@ -613,6 +613,69 @@ TEST_CASE("NVN refill events carry the request minimum, not a reserved capacity"
     f.Counts(32, 64, 32, 256);
 }
 
+TEST_CASE("An interrupted copy keeps its decoded suffix across multiple guest refills") {
+    Fixture<> f;
+    f.recorder = Recorder{f.memory, GuestRefill{}};
+    f.Init();
+    f.Cmd("BeginRecording");
+    for (u64 first : {3u, 6u, 9u}) {
+        f.Cmd("DrawArrays", 4, first, 3);
+    }
+    const auto source = f.Cmd("EndRecording");
+    REQUIRE(f.memory.Write(f.kHandles, source));
+    f.Cmd("SetMemoryCallback", f.kData);
+    f.Cmd("SetMemoryCallbackData", f.kData + 8);
+    f.Cmd("AddCommandMemory", f.kPool, 256, 32);
+    f.Cmd("BeginRecording");
+    f.Cmd("CopyCommands", 1, f.kHandles);
+    f.Run("nvnDeviceFinalizeCommandHandle", {{f.kBase, source}});
+    REQUIRE(f.memory.Write(f.kHandles, u64{}));
+    for (u64 offset : {512u, 768u}) {
+        const auto request = f.recorder.TakeCallback();
+        REQUIRE(request);
+        CHECK(request->buffer == f.kBuffer);
+        CHECK(request->event == Event::Command);
+        CHECK(request->minimum == 512);
+        CHECK(request->callback == f.kData);
+        CHECK(request->data == f.kData + 8);
+        CHECK_FALSE(f.recorder.TakeCallback());
+        CHECK_FALSE(f.recorder.Invoke("nvnCommandBufferFinalize", Frame<u64>{{f.kBuffer}}));
+        CHECK_FALSE(f.recorder.Invoke("nvnCommandBufferInitialize", Frame<u64>{{f.kBuffer, f.kBase}}));
+        f.Cmd("AddCommandMemory", f.kPool, offset, 32);
+        REQUIRE(f.recorder.ResumeRecording(f.kBuffer));
+    }
+    CHECK_FALSE(f.recorder.TakeCallback());
+    CHECK_FALSE(f.recorder.ResumeRecording(f.kBuffer));
+    const auto copy = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(copy);
+    REQUIRE(copy->size() == 3);
+    CHECK(std::get<DrawArrays>(copy->at(0)).first == 3);
+    CHECK(std::get<DrawArrays>(copy->at(1)).first == 6);
+    CHECK(std::get<DrawArrays>(copy->at(2)).first == 9);
+}
+
+TEST_CASE("A guest callback must provide room for the interrupted command") {
+    Fixture<> f;
+    f.recorder = Recorder{f.memory, GuestRefill{}};
+    f.Init(32, 16);
+    f.Cmd("SetMemoryCallback", f.kData);
+    f.Cmd("BeginRecording");
+    const auto begin = f.recorder.TakeCallback();
+    REQUIRE(begin);
+    REQUIRE(begin->event == Event::Control);
+    f.Cmd("AddControlMemory", f.kControl, 256);
+    REQUIRE(f.recorder.ResumeRecording(f.kBuffer));
+    f.Counts(0, 16, 32, 256);
+    f.Cmd("DrawArrays");
+    f.Cmd("DrawArrays");
+    REQUIRE(f.recorder.TakeCallback());
+    f.Cmd("AddCommandMemory", f.kPool, 64, 31);
+    const auto result = f.recorder.ResumeRecording(f.kBuffer);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == Error::InvalidMemory);
+    CHECK_FALSE(f.recorder.TakeCallback());
+}
+
 TEST_CASE("NVN callback switches are independent; unchecked control is accounting only") {
     Fixture f;
     f.Init(3, 16);
