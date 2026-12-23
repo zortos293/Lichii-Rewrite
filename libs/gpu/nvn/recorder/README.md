@@ -36,12 +36,12 @@ written. Handles are opaque IDs, not guest or host pointers. A handle survives b
 but not explicit handle release, pool retirement over its ranges or a write into a charged range.
 Adding a window alone does not overwrite a recording.
 
-The guest supplies `ImageResolver` to look up a texture object **during** the call,
-while checked guest pages are pinned. Target and copy records retain the image and
-mapping lease, not a pointer to the object. Color values, target arrays and copy
-rectangles may live on a guest stack reused before submission. The supported case
-is one RGBA8 UNORM target at slot zero, no view or depth override, one viewport and
-scissor and a full channel mask.
+The guest supplies `ImageResolver` to look up a texture and its optional
+[view](../texture/README.md#texture-views) **during** the call, while guest pages are pinned.
+`SetRenderTargets` reads an array of view pointers. Copies take direct view pointers.
+Target and copy records retain the selected surface and mapping lease, not pointers to the
+objects, arrays or rectangles. The supported case is one RGBA8 UNORM target at slot zero,
+no depth override, one viewport and scissor and a full channel mask.
 
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
 resolve at submission. A successful row-stride setter updates that command buffer's

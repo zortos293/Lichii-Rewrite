@@ -9,6 +9,7 @@
 #include <bit>
 
 #include "gpu/image/layout.hpp"
+#include "gpu/nvn/texture/view.hpp"
 
 namespace lichii::gpu::nvn {
 namespace {
@@ -115,6 +116,62 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
     const auto tiles = u64{(width + 31) / 32} * ((height + 31) / 32) * depth;
     const auto zcull = format == Format::D32Float ? 0xe0 + 0x20 * tiles : 0;
     return TextureStorage{view, alignment, kind, zcull};
+}
+
+std::expected<TextureView::Selection, Error> TextureView::Select(const ImageView& parent) const {
+    const u32 mip = Has(kLevels) ? level : 0;
+    const u32 first = Has(kLayers) ? layer : 0;
+    if (mip >= parent.levels || (Has(kLevels) && levels > parent.levels - mip) || first >= parent.layers ||
+        (Has(kLayers) && layers > parent.layers - first)) {
+        return std::unexpected(Error::InvalidState);
+    }
+    const auto layout = image::DescribeMip(parent, mip);
+    u64 offset{};
+    if (!layout || __builtin_mul_overflow(first, parent.layer_stride, &offset) ||
+        __builtin_add_overflow(offset, layout->offset, &offset) || offset > parent.storage.size ||
+        layout->guest_bytes > parent.storage.size - offset) {
+        return std::unexpected(Error::InvalidState);
+    }
+    return Selection{offset, layout->guest_bytes, mip,
+                     Has(kLayers) && layers ? layers : parent.layers - first};
+}
+
+std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view) const {
+    const auto* texture = Find(address);
+    if (!texture) {
+        return std::unexpected(Error::InvalidObject);
+    }
+    const auto v = view ? memory_.Read<TextureView>(view) : std::optional{TextureView{}};
+    if (!v) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+    auto surface = texture->image;
+    auto& image = surface.value;
+    const auto selection = v->Select(image);
+    if (!selection) {
+        return std::unexpected(selection.error());
+    }
+    const auto target = texture->builder.target;
+    if (selection->layer_count != 1 || image.extent.depth != 1 ||
+        (v->Has(TextureView::kTarget) && v->target != target && !(target == k2DArray && v->target == k2D)) ||
+        (v->Has(TextureView::kMode) && (v->set >> 6) != 0)) {
+        return std::unexpected(Error::Unsupported);
+    }
+    if (v->Has(TextureView::kFormat)) {
+        const auto format = PixelFormat(v->format);
+        if (format == Format::Undefined ||
+            (format == Format::D32Float) != (image.format == Format::D32Float)) {
+            return std::unexpected(Error::Unsupported);
+        }
+        image.format = format;
+    }
+    image.storage.offset += selection->offset;
+    image.storage.size = selection->size;
+    image.extent.width = std::max(1u, image.extent.width >> selection->mip);
+    image.extent.height = std::max(1u, image.extent.height >> selection->mip);
+    image.levels = image.layers = 1;
+    image.layer_stride = 0;
+    return surface;
 }
 
 } // namespace lichii::gpu::nvn

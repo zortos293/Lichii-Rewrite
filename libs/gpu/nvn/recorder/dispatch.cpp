@@ -36,14 +36,29 @@ std::unexpected<Error> Unsupported(Function fn) {
     return std::unexpected(Error::Unsupported);
 }
 
-std::expected<Pinned<ImageRegion>, Error> Region(Function fn, const Memory& memory,
-                                                 const ImageResolver& resolve, u64 texture, u64 address) {
+std::expected<Pinned<ImageView>, Error> Color(Function fn, const ImageResolver& resolve, u64 texture,
+                                              u64 view) {
     if (!resolve) {
         return Unsupported(fn);
     }
-    auto image = resolve(texture);
-    if (!image || !image->owner) {
+    auto image = resolve(texture, view);
+    if (!image) {
+        return image.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(image.error());
+    }
+    if (!image->owner) {
         return std::unexpected(Error::InvalidObject);
+    }
+    if (!SingleColor(image->value)) {
+        return Unsupported(fn);
+    }
+    return image;
+}
+
+std::expected<Pinned<ImageRegion>, Error>
+Region(Function fn, const Memory& memory, const ImageResolver& resolve, u64 texture, u64 view, u64 address) {
+    auto image = Color(fn, resolve, texture, view);
+    if (!image) {
+        return std::unexpected(image.error());
     }
     const auto region = memory.Read<CopyRegion>(address);
     if (!region) {
@@ -51,8 +66,8 @@ std::expected<Pinned<ImageRegion>, Error> Region(Function fn, const Memory& memo
     }
     const auto [x, y, z, width, height, depth] = *region;
     const auto extent = image->value.extent;
-    if (!SingleColor(image->value) || z || depth != 1 || x < 0 || y < 0 || width <= 0 || height <= 0 ||
-        i64{x} + width > extent.width || i64{y} + height > extent.height) {
+    if (z || depth != 1 || x < 0 || y < 0 || width <= 0 || height <= 0 || i64{x} + width > extent.width ||
+        i64{y} + height > extent.height) {
         return Unsupported(fn);
     }
     const Rect rect{x, y, static_cast<u32>(width), static_cast<u32>(height)};
@@ -185,20 +200,19 @@ Result Recorder::Execute(const Binding& args) {
         } else if constexpr (fn == CommandBufferBarrier) {
             return Append(buffer, Barrier{args.bits});
         } else if constexpr (fn == CommandBufferSetRenderTargets) {
-            if (!image_ || args.n != 1 || args.views.address || args.depth.address ||
-                args.depth_view.address) {
+            if (args.n != 1 || args.depth.address || args.depth_view.address) {
                 return Unsupported(fn);
             }
-            const auto address = memory_.Read<decltype(args.colors.address)>(args.colors.address);
-            if (!address) {
+            using Address = decltype(args.colors.address);
+            const auto address = memory_.Read<Address>(args.colors.address);
+            const auto view =
+                args.views.address ? memory_.Read<Address>(args.views.address) : std::optional{Address{}};
+            if (!address || !view) {
                 return std::unexpected(Error::InvalidMemory);
             }
-            auto color = image_(*address);
-            if (!color || !color->owner) {
-                return std::unexpected(Error::InvalidObject);
-            }
-            if (!SingleColor(color->value)) {
-                return Unsupported(fn);
+            auto color = Color(fn, image_, *address, *view);
+            if (!color) {
+                return std::unexpected(color.error());
             }
             return Append(buffer, SetRenderTargets{std::move(*color)});
         } else if constexpr (fn == CommandBufferSetViewport || fn == CommandBufferSetScissor) {
@@ -238,10 +252,10 @@ Result Recorder::Execute(const Binding& args) {
         } else if constexpr (fn == CommandBufferCopyBufferToTexture ||
                              fn == CommandBufferCopyTextureToBuffer) {
             constexpr bool upload = fn == CommandBufferCopyBufferToTexture;
-            if (args.v.address || (args.flags & ~(upload ? 0 : kMirrorY))) {
+            if (args.flags & ~(upload ? 0 : kMirrorY)) {
                 return Unsupported(fn);
             }
-            auto image = Region(fn, memory_, image_, args.t.address, args.region.address);
+            auto image = Region(fn, memory_, image_, args.t.address, args.v.address, args.region.address);
             if (!image) {
                 return std::unexpected(image.error());
             }
@@ -253,14 +267,14 @@ Result Recorder::Execute(const Binding& args) {
                               CopyBufferImage{Readback, args.dst, std::move(*image), args.flags != 0});
             }
         } else if constexpr (fn == CommandBufferCopyTextureToTexture) {
-            if (args.sv.address || args.dv.address || (args.flags & ~(kMirrorX | kMirrorY))) {
+            if (args.flags & ~(kMirrorX | kMirrorY)) {
                 return Unsupported(fn);
             }
-            auto source = Region(fn, memory_, image_, args.s.address, args.sr.address);
+            auto source = Region(fn, memory_, image_, args.s.address, args.sv.address, args.sr.address);
             if (!source) {
                 return std::unexpected(source.error());
             }
-            auto destination = Region(fn, memory_, image_, args.d.address, args.dr.address);
+            auto destination = Region(fn, memory_, image_, args.d.address, args.dv.address, args.dr.address);
             if (!destination) {
                 return std::unexpected(destination.error());
             }
