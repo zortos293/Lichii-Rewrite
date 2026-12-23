@@ -27,10 +27,11 @@ public:
     [[nodiscard]] const std::optional<Error>& Failure() const { return failure_; }
     [[nodiscard]] std::optional<Presentation> LastPresent() const { return presented_; }
     [[nodiscard]] const Capabilities& Caps() const { return device_->Caps(); }
-    [[nodiscard]] std::expected<void, Error> RegisterGraphics(Program program,
-                                                              const shader::Translated& vertex,
-                                                              const shader::Translated& fragment,
-                                                              u32 push_bytes);
+    [[nodiscard]] std::optional<shader::HostCaps> ShaderCaps(shader::Stage stage) const override;
+    [[nodiscard]] std::expected<void, std::string> RegisterGraphics(Program program,
+                                                                    const shader::Translated& vertex,
+                                                                    const shader::Translated& fragment,
+                                                                    u32 push_bytes) override;
     [[nodiscard]] std::expected<void, Error>
     RegisterCompute(Program program, const shader::Translated& compute, u32 push_bytes);
     void Resize(VkExtent2D pixels);

@@ -30,6 +30,7 @@ public:
     Pipelines(const Pipelines&) = delete;
     Pipelines& operator=(const Pipelines&) = delete;
 
+    [[nodiscard]] std::optional<shader::HostCaps> ShaderCaps(shader::Stage stage) const;
     [[nodiscard]] std::expected<const PipelineShader*, Error>
     Import(shader::Stage stage, const shader::HostCaps& caps, const shader::Translated& translated);
 

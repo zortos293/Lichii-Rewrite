@@ -4,6 +4,7 @@
 #include "gpu/vk/renderer/renderer.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <xcb/xcb.h>
 
 #include <algorithm>
@@ -268,11 +269,12 @@ constexpr u64 Position(u32 component, u32 reg) {
     return 0xeff07f800007ff00 | u64{0x70 + 4 * component} << 20 | reg;
 }
 
-const shader::Translated& Specialize(Fixture& f, shader::ShaderCache& cache, shader::Stage stage,
-                                     VkShaderStageFlagBits flag, std::span<const u64> code,
-                                     std::span<const u32> header = {}) {
+const shader::Translated& Specialize(Renderer& renderer, shader::ShaderCache& cache, shader::Stage stage,
+                                     std::span<const u64> code, std::span<const u32> header = {}) {
+    const auto caps = renderer.ShaderCaps(stage);
+    REQUIRE(caps);
     const auto key = cache.Intern(shader::GuestIsa::Maxwell, stage, std::as_bytes(code), header);
-    const auto module = cache.Specialize(key, {}, f.gpu->Caps().ShaderCaps(flag));
+    const auto module = cache.Specialize(key, {}, *caps);
     if (!module) {
         FAIL(module.error().instruction << " at " << module.error().offset << ": " << module.error().reason);
     }
@@ -302,11 +304,55 @@ bool OnScreen(Fixture& f) {
     return true;
 }
 
+TEST_CASE("The renderer exposes the enabled capabilities of each importable stage") {
+    Fixture f;
+    const Renderer& renderer = *f.gpu;
+    const auto& device = f.gpu->Caps();
+    using enum shader::Stage;
+    CHECK(renderer.ShaderCaps(Vertex) == device.ShaderCaps(VK_SHADER_STAGE_VERTEX_BIT));
+    CHECK(renderer.ShaderCaps(Fragment) == device.ShaderCaps(VK_SHADER_STAGE_FRAGMENT_BIT));
+    CHECK(renderer.ShaderCaps(Compute) == device.ShaderCaps(VK_SHADER_STAGE_COMPUTE_BIT));
+    for (const auto stage : {TessControl, TessEvaluation, Geometry, Task, Mesh}) {
+        CHECK_FALSE(renderer.ShaderCaps(stage));
+    }
+}
+
+TEST_CASE("Refused graphics registrations leave the program key available for retry") {
+    Fixture f;
+    Renderer& renderer = *f.gpu;
+    shader::ShaderCache cache;
+    constexpr std::array<u32, 20> vertex_header{0x481};
+    std::array<u32, 20> fragment_header{0x1481};
+    fragment_header[18] = 15;
+    constexpr std::array code{kSchedule, Mov(1, 1), kExit};
+    constexpr std::array uniform{kSchedule, u64{0x4c98078800170001}, kExit};
+    using enum shader::Stage;
+    const auto& vs = Specialize(renderer, cache, Vertex, code, vertex_header);
+    const auto& fs = Specialize(renderer, cache, Fragment, code, fragment_header);
+    const auto& vs_uniform = Specialize(renderer, cache, Vertex, uniform, vertex_header);
+    const auto& fs_uniform = Specialize(renderer, cache, Fragment, uniform, fragment_header);
+    REQUIRE_FALSE(vs_uniform.resources.empty());
+    REQUIRE_FALSE(fs_uniform.resources.empty());
+    constexpr std::array hashes{ShaderHash{7}, ShaderHash{8}};
+    const Program program{ProgramKey{5}, hashes};
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs_uniform, fs, 128));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs_uniform, 128));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 3));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 132));
+    CHECK_FALSE(renderer.RegisterGraphics(program, {}, fs, 128));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, vs, 128));
+    REQUIRE(renderer.RegisterGraphics(program, vs, fs, 128));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 128));
+    const auto& cs = Specialize(renderer, cache, Compute, code);
+    CHECK_FALSE(f.gpu->RegisterCompute(program, cs, 0));
+    CHECK_FALSE(f.gpu->Failure());
+}
+
 TEST_CASE("A Maxwell compute dispatch retires on the same queue as graphics") {
     Fixture f;
     shader::ShaderCache cache;
     constexpr std::array code{kSchedule, Mov(0, 1), kExit};
-    const auto& cs = Specialize(f, cache, shader::Stage::Compute, VK_SHADER_STAGE_COMPUTE_BIT, code);
+    const auto& cs = Specialize(*f.gpu, cache, shader::Stage::Compute, code);
     constexpr std::array hashes{ShaderHash{8}};
     const Program compute{ProgramKey{4}, hashes};
     REQUIRE(f.gpu->RegisterCompute(compute, cs, 0));
@@ -317,8 +363,7 @@ TEST_CASE("A Maxwell compute dispatch retires on the same queue as graphics") {
     f.Retire(sent);
 }
 
-TEST_CASE("A recorded Maxwell draw preserves its push values through replay, readback and present") {
-    Fixture f;
+void RegisterTriangle(Renderer& renderer, Program program, u32 push_bytes) {
     shader::ShaderCache cache;
     constexpr std::array<u32, 20> vertex_header{0x481};
     std::array<u32, 20> fragment_header{0x1481};
@@ -330,15 +375,23 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
                                          kSchedule,          Position(1, 2),     Position(2, 3),
                                          Position(3, 4),     kSchedule,          kExit};
     constexpr std::array fragment{kSchedule, Mov(0, 1), Mov(1, 0), Mov(2, 0), kSchedule, Mov(3, 1), kExit};
-    const auto& vs =
-        Specialize(f, cache, shader::Stage::Vertex, VK_SHADER_STAGE_VERTEX_BIT, vertex, vertex_header);
-    const auto& fs = Specialize(f, cache, shader::Stage::Fragment, VK_SHADER_STAGE_FRAGMENT_BIT, fragment,
-                                fragment_header);
+    const auto& vs = Specialize(renderer, cache, shader::Stage::Vertex, vertex, vertex_header);
+    const auto& fs = Specialize(renderer, cache, shader::Stage::Fragment, fragment, fragment_header);
+    REQUIRE(renderer.RegisterGraphics(program, vs, fs, push_bytes));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 128));
+}
+
+TEST_CASE("A recorded Maxwell draw preserves its push values through replay, readback and present") {
+    const auto push_bytes = GENERATE(64u, 128u);
+    CAPTURE(push_bytes);
+    Fixture f;
     constexpr std::array hashes{ShaderHash{1}, ShaderHash{2}};
     const Program graphics{ProgramKey{3}, hashes};
-    std::array<f32, 16> push{0, 1};
+    std::array<f32, 32> push{0, 1};
     push[12] = 1;
-    REQUIRE(f.gpu->RegisterGraphics(graphics, vs, fs, sizeof(push)));
+    auto registered_hashes = hashes;
+    RegisterTriangle(*f.gpu, {graphics.key, registered_hashes}, push_bytes);
+    registered_hashes.fill(ShaderHash{});
     const auto pinned = f.Image(Format::Rgba8Unorm);
     const nvn::Pinned<ColorTarget> color{{pinned.value}, pinned.owner};
     const Viewport viewport{0, 0, kWidth, kHeight, 0, 1, Rect{2, 0, kWidth - 2, kHeight}};
@@ -360,9 +413,11 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
         f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
         f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
         push[1] = adjust_depth ? 1 : 0;
-        sent = f.Send({.graphics = nvn::Pipeline{graphics, {}, std::as_bytes(std::span{push}), sizeof(push)},
-                       .color = color,
-                       .viewport = viewport});
+        sent = f.Send(
+            {.graphics =
+                 nvn::Pipeline{graphics, {}, std::as_bytes(std::span{push}).first(push_bytes), push_bytes},
+             .color = color,
+             .viewport = viewport});
         push[1] = adjust_depth ? 0 : 1;
         CHECK(f.replay->Pump() == 1);
         f.Retire(sent);

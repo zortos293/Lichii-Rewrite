@@ -32,6 +32,11 @@ struct Trace final : Renderer, Mappings {
     u32 barriers{}, waits{}, signals{};
 
     Renderer& Get() { return *this; }
+    std::optional<shader::HostCaps> ShaderCaps(shader::Stage) const override { FAIL(); }
+    std::expected<void, std::string> RegisterGraphics(Program, const shader::Translated&,
+                                                      const shader::Translated&, u32) override {
+        FAIL();
+    }
     std::optional<Submission> NextCompletion() {
         if (issued.empty()) {
             return {};

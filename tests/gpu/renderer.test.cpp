@@ -11,6 +11,11 @@ struct FakeRenderer final : Renderer {
     ProgramKey program{};
     u32 vertices{};
 
+    std::optional<shader::HostCaps> ShaderCaps(shader::Stage) const override { FAIL(); }
+    std::expected<void, std::string> RegisterGraphics(Program, const shader::Translated&,
+                                                      const shader::Translated&, u32) override {
+        FAIL();
+    }
     void Clear(const DrawState& state, const ClearCall& call) override {
         const auto& clear = std::get<ClearColor>(call.value);
         target = state.colors[clear.target].value().image.storage;
