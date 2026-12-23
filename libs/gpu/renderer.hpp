@@ -42,6 +42,9 @@ public:
     virtual void Submit(Submission submission) = 0;
     virtual void Present(const PresentCall& call) = 0;
 
+    [[nodiscard]] virtual std::optional<u64> SamplesPassed(QueueId) { return {}; }
+    [[nodiscard]] virtual std::optional<u64> TimestampNanoseconds() { return {}; }
+
     virtual std::expected<Capture, std::string> CaptureFrame(CaptureKind kind) = 0;
     virtual void RejectShader(ShaderHash shader, bool reject) = 0;
 };

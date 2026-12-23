@@ -72,6 +72,24 @@ not additional NVN enum values. The [Khronos registry](https://github.com/Khrono
 specifies the compressed block sizes. A format here describes storage, not host support or
 permission to use it as a vertex attribute or writable image.
 
+## Ordered queries
+
+Call `Renderer::SamplesPassed(queue)` and `Renderer::TimestampNanoseconds()` on the
+renderer thread. Both observe earlier work issued to the renderer, even within a
+submission before `Submit`. A backend may wait for that work. A query does not retire
+the submission. Unsupported queries and failed measurements return no value, never a
+substitute count or a host clock reading.
+
+`SamplesPassed` counts samples that passed fragment tests on that queue since its first
+draw, starting at zero. The count is cumulative, precise and unsigned, modulo 2⁶⁴.
+Reading it does not reset it. Replay implements a reset by saving the current count
+and subtracting it from later readings on the same queue. A recreated queue gets a
+fresh `QueueId` and starts with a zero baseline, even at a reused guest address.
+
+`TimestampNanoseconds` reads one nondecreasing GPU clock for the renderer's lifetime.
+Its origin is unspecified. The device getter and recorded reports use the same clock;
+the guest API owns tick conversion and report layout.
+
 ## Translation and binding
 
 Pass instruction bytes separately from the shader program header. Graphics headers are 20 words
