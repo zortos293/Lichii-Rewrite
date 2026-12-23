@@ -1,6 +1,8 @@
 #pragma once
 
+#include <expected>
 #include <functional>
+#include <string>
 
 #include "cpu/cpu.hpp"
 #include "os/service/family.hpp"
@@ -13,7 +15,7 @@ struct Thunks {
     u64 address{};
     u64 size{};
     u32 number{};
-    std::function<bool(cpu::Registers&)> invoke{};
+    std::function<std::expected<void, std::string>(cpu::Registers&)> invoke{};
 
     bool Matches(u64 next_pc, u32 svc) const {
         if (!invoke || svc != number || next_pc < 4 || next_pc - 4 < address || size < 8) {
@@ -35,6 +37,7 @@ public:
     void Stop();
     void Join();
     std::optional<cpu::Exception> Fault() const;
+    std::string HostError() const;
 
 private:
     std::unique_ptr<Kernel> kernel_;

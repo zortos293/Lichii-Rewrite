@@ -142,8 +142,11 @@ Result Kernel::Start(Handle handle) {
     return result;
 }
 
-void Kernel::Stop(std::optional<cpu::Exception> exception) {
+void Kernel::Stop(std::optional<cpu::Exception> exception, std::string error) {
     const std::scoped_lock lock{mutex};
+    if (!stopped && !error.empty()) {
+        host_error = std::move(error);
+    }
     if (exception && !fault) {
         fault = exception;
     }
@@ -176,30 +179,32 @@ std::optional<cpu::Exception> Guest::Fault() const {
     return kernel_->fault;
 }
 
+std::string Guest::HostError() const {
+    const std::scoped_lock lock{kernel_->mutex};
+    return kernel_->host_error;
+}
+
 cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
     try {
         if (kernel_.thunks.Matches(registers.pc, number)) {
-            auto result = Edit([&](memory::Arena&) {
+            const auto result = Edit([&](memory::Arena&) {
                 const std::unique_lock lock{kernel_.active_ipc};
-                return kernel_.thunks.invoke(registers) ? kSuccess : kInvalidState;
+                if (auto call = kernel_.thunks.invoke(registers); !call) {
+                    kernel_.Stop({}, std::move(call.error()));
+                }
+                return kSuccess;
             });
             if (!result.Ok()) {
-                if (result == kBusy) {
-                    const std::scoped_lock lock{kernel_.mutex};
-                    if (kernel_.stopped) {
-                        return cpu::Next::Exit;
-                    }
-                }
-                return Raise(registers, {cpu::Exception::Kind::Breakpoint, cpu::Access::Execute, number,
-                                         registers.pc - 4});
+                kernel_.Stop({}, "Cannot pause guest for host call");
+                return cpu::Next::Exit;
             }
         } else {
             Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
         }
     } catch (const std::exception& error) {
         Log(LogLevel::Error, "svc", "SVC {:#x}: {}", number, error.what());
-        return Raise(registers, {cpu::Exception::Kind::Breakpoint, cpu::Access::Execute, number,
-                                 registers.pc - 4});
+        kernel_.Stop({}, error.what());
+        return cpu::Next::Exit;
     }
     return !exiting_ && kernel_.scheduler.Poll(self_, SafePoint::SvcExit) ? cpu::Next::Resume
                                                                           : cpu::Next::Exit;

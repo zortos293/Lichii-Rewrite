@@ -31,7 +31,8 @@ TEST_CASE("The public NRO has a redirectable NVN export and its own RX thunk ima
         const auto branch = 0x14000000 | ((target - address) / 4);
         const auto offset = address - entry;
         return program->arena->Read<u32>(address) == branch &&
-               std::memcmp(bytes.data() + offset, program->modules.front().executable.data() + offset, 4) != 0;
+               std::memcmp(bytes.data() + offset, program->modules.front().executable.data() + offset, 4) !=
+                   0;
     });
     CHECK(branches == 1);
 }
@@ -76,9 +77,8 @@ TEST_CASE("Stop joins a live GPU caller and a second core doing IPC and heap edi
     Guest guest;
     Start(guest, 2);
     const auto reached = [] {
-        return std::ranges::any_of(UnimplementedCalls(), [](const auto& call) {
-            return call.name == "svc::[0x4e57]";
-        });
+        return std::ranges::any_of(UnimplementedCalls(),
+                                   [](const auto& call) { return call.name == "svc::[0x4e57]"; });
     };
     const auto deadline = std::chrono::steady_clock::now() + 10s;
     while (!reached() && std::chrono::steady_clock::now() < deadline) {

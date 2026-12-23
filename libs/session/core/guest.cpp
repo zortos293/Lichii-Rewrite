@@ -63,8 +63,7 @@ struct Guest::Run {
         std::shared_ptr<os::service::ServiceRegistry> services)
         : source(std::move(bytes)), loaded(std::move(image)), graphics(loaded, process, *services),
           guest(std::move(process), std::move(services), {.missing = os::ipc::MissingCommands::Refuse},
-                graphics.Calls()) {
-    }
+                graphics.Calls()) {}
 
     std::vector<u8> source;
     os::loader::Loaded loaded;
@@ -152,8 +151,8 @@ std::optional<Fatal> Guest::Join() {
         const auto elapsed = Clock::now() - run_->started;
         snapshot_.played_ms =
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
-        if (!run_->graphics.Failure().empty()) {
-            failure_ = Fatal{FatalKind::EmulatorError, "NVN call failed", run_->graphics.Failure()};
+        if (auto error = run_->guest.HostError(); !error.empty()) {
+            failure_ = Fatal{FatalKind::EmulatorError, "Guest host call failed", std::move(error)};
         } else if (auto fault = run_->guest.Fault()) {
             failure_ = Fatal{FatalKind::GuestCrash, std::string{FaultName(fault->kind)},
                              std::format("address={:#x}, detail={:#x}", fault->address, fault->detail)};

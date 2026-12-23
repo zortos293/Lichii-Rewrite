@@ -259,9 +259,8 @@ std::optional<u64> NroExport(const Input& input, std::string_view name) {
         const auto address = Field<u64>(file, symbol + 8);
         const auto size = Field<u64>(file, symbol + 16);
         const auto section = Field<u16>(file, symbol + 6);
-        if (result || file[symbol + 4] != 0x12 || file[symbol + 5] != 0 || !section ||
-            section >= 0xff00 || address < 0x80 || address % 4 || address >= text.size ||
-            size < 4 || size > text.size - address) {
+        if (result || file[symbol + 4] != 0x12 || file[symbol + 5] != 0 || !section || section >= 0xff00 ||
+            address < 0x80 || address % 4 || address >= text.size || size < 4 || size > text.size - address) {
             return {};
         }
         result = address;
@@ -313,8 +312,10 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
                     std::memcpy(initial->data() + *pc, &branch, sizeof(branch));
                     loaded.thunk_base = base + address;
                     const Bytes thunks{reinterpret_cast<const u8*>(code.data()), code.size_bytes()};
-                    if (!arena->Map(loaded.thunk_base, size, MemoryType::Code,
-                                    MemoryPermission::ReadExecute, thunks).Ok()) {
+                    if (!arena
+                             ->Map(loaded.thunk_base, size, MemoryType::Code, MemoryPermission::ReadExecute,
+                                   thunks)
+                             .Ok()) {
                         return std::unexpected(Error::Mapping);
                     }
                 }

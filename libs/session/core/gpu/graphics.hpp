@@ -18,7 +18,6 @@ public:
     ~Graphics();
 
     os::svc::Thunks Calls();
-    const std::string& Failure() const { return failure_; }
 
 private:
     void Serve();

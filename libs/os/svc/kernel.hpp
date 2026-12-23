@@ -18,7 +18,7 @@ public:
 
     Result Create(Handle& handle, cpu::Registers initial, i32 priority, i32 core, bool main);
     Result Start(Handle handle);
-    void Stop(std::optional<cpu::Exception> fault = {});
+    void Stop(std::optional<cpu::Exception> fault = {}, std::string error = {});
 
     static constexpr u64 kTlsSize = 0x200;
     static constexpr u64 kLocalSize = 0x10000;
@@ -39,6 +39,7 @@ public:
     std::mutex mutex;
     std::condition_variable done;
     std::optional<cpu::Exception> fault;
+    std::string host_error;
     bool stopped = false;
     bool started = false;
 

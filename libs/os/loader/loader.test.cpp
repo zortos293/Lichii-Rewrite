@@ -159,16 +159,28 @@ TEST_CASE("NRO redirects only a unique public A64 function in the MOD0 export ta
         Run(*program, 42, target + 4 - base);
         return;
     }
-    SECTION("Unexported local") { Put(file, function + 4, 0x10002); }
-    SECTION("Undefined import") { Put(file, function + 4, 0x12); }
-    SECTION("String extends outside its table") { Put(file, dynamic + 56, 6); }
-    SECTION("Out-of-range address") { Put(file, function + 8, kUnit); }
-    SECTION("Unaligned address") { Put(file, function + 8, 0x83); }
+    SECTION("Unexported local") {
+        Put(file, function + 4, 0x10002);
+    }
+    SECTION("Undefined import") {
+        Put(file, function + 4, 0x12);
+    }
+    SECTION("String extends outside its table") {
+        Put(file, dynamic + 56, 6);
+    }
+    SECTION("Out-of-range address") {
+        Put(file, function + 8, kUnit);
+    }
+    SECTION("Unaligned address") {
+        Put(file, function + 8, 0x83);
+    }
     SECTION("Ambiguous definitions") {
         Put(file, hash + 4, 3);
         std::memcpy(file.data() + function + 24, file.data() + function, 24);
     }
-    SECTION("Invalid table") { Put(file, dynamic + 40, ~u64{}, 8); }
+    SECTION("Invalid table") {
+        Put(file, dynamic + 40, ~u64{}, 8);
+    }
     auto program = LoadNro(file, options);
     REQUIRE(program);
     CHECK(program->thunk_base == 0);

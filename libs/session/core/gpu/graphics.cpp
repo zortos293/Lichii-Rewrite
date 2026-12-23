@@ -61,9 +61,9 @@ public:
         if (!device) {
             throw Failure(device.error());
         }
-        auto renderer = vk::VulkanRenderer::Create(
-            std::move(*device), std::move(tracker),
-            [this](GuestRange range) { return Writable(*mapping_, range); });
+        auto renderer =
+            vk::VulkanRenderer::Create(std::move(*device), std::move(tracker),
+                                       [this](GuestRange range) { return Writable(*mapping_, range); });
         if (!renderer) {
             throw Failure(renderer.error());
         }
@@ -175,7 +175,8 @@ private:
         const auto range = pool.description.storage;
         const auto info = arena_.Query(range.address);
         if ((info.type != MemoryType::CodeData &&
-             !(info.type == MemoryType::Normal && arena_.Regions().heap.Contains({range.address, range.size}))) ||
+             !(info.type == MemoryType::Normal &&
+               arena_.Regions().heap.Contains({range.address, range.size}))) ||
             info.attribute || range.size > info.size - (range.address - info.address) ||
             range.size > std::numeric_limits<u64>::max() - next_va_) {
             return {};
@@ -210,7 +211,7 @@ private:
             return {};
         }
         return nvn::Pinned<nvn::UploadSpace>{{id, 0, Writable(*lease->pins, {range.address, size})},
-                                              std::move(lease)};
+                                             std::move(lease)};
     }
 
     std::optional<BufferRange> Resolve(PoolId pool, u64 offset, u64 size) override {
@@ -261,14 +262,18 @@ os::svc::Thunks Graphics::Calls() {
     if (!base_) {
         return {};
     }
-    return {base_, nvn::Guest::Code().size_bytes(), nvn::Guest::kSvc, [this](cpu::Registers& regs) {
+    return {base_, nvn::Guest::Code().size_bytes(), nvn::Guest::kSvc,
+            [this](cpu::Registers& regs) -> std::expected<void, std::string> {
                 if (!owner_.joinable()) {
                     owner_ = std::thread{[this] { Serve(); }};
                 }
                 request_ = &regs;
                 ready_.release();
                 done_.acquire();
-                return failure_.empty();
+                if (!failure_.empty()) {
+                    return std::unexpected(failure_);
+                }
+                return {};
             }};
 }
 
@@ -282,7 +287,8 @@ void Graphics::Serve() {
         if (failure_.empty()) {
             try {
                 if (!owner) {
-                    owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_));
+                    owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_,
+                                  std::move(tracker_));
                 }
                 owner->Call(*request_);
             } catch (const std::exception& error) {
