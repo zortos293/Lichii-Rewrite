@@ -151,7 +151,10 @@ struct Connection {
         }
         if (source == Source::Applet && layer->source == Source::Manager && layer->binder) {
             layer->available->Signal();
-            *layer = Layer{this, Source::Manager, layer->aruid};
+            layer->binder = 0;
+            layer->refs = {};
+            layer->api = 0;
+            layer->available = MakeRef<Event>();
             return kSuccess;
         }
         if (layer->source != source) {
