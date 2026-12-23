@@ -318,6 +318,46 @@ TEST_CASE("Array binds snapshot immediate values and reread deferred guest array
     CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{inherited}, inputs));
 }
 
+TEST_CASE("Unsupported attachment and viewport slots do not overwrite slot zero") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    const auto reject = [&](std::string_view name, Frame<u64> args) {
+        CAPTURE(name);
+        const auto result = f.recorder.Invoke(name, args);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::Unsupported);
+    };
+    for (auto name : {"nvnCommandBufferSetScissors", "nvnCommandBufferSetViewports"}) {
+        reject(name, {{f.kCb, 1, 1, f.kData}});
+        reject(name, {{f.kCb, 0, 2, f.kData}});
+    }
+    reject("nvnCommandBufferDiscardColor", {{f.kCb, 1}});
+    REQUIRE(f.memory.Write(f.kData, std::array<i32, 4>{0, 0, -1, 5}));
+    reject("nvnCommandBufferSetScissors", {{f.kCb, 0, 1, f.kData}});
+    REQUIRE(f.memory.Write(f.kData, std::array<f32, 4>{0, 0, 2, -1}));
+    reject("nvnCommandBufferSetViewports", {{f.kCb, 0, 1, f.kData}});
+    CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
+}
+
+TEST_CASE("Discard checks the current attachment and does not write the image") {
+    Fixture f;
+    const ImageView color{{PoolId{9}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    const Inputs color_only{.color = Pinned<ColorTarget>{{color}, f.resources.pool}};
+    const Inputs depth_only{.depth = Pinned<ImageView>{kDepth, f.resources.pool}};
+    f.Cmd("BeginRecording");
+    f.Cmd("DiscardColor", 0);
+    const auto discard_color = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("DiscardDepthStencil");
+    const auto discard_depth = f.End();
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{discard_color}, depth_only));
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{discard_depth}, color_only));
+    f.Send(kA, {discard_color}, color_only);
+    f.Send(kA, {discard_depth}, depth_only);
+    REQUIRE(f.replay.Pump() == 2);
+    CHECK(f.resources.writes.empty());
+}
+
 TEST_CASE("Color-only draws suppress depth and stencil without erasing the queue's bind") {
     Fixture f;
     constexpr u64 defaults = 0x88888c40a;
