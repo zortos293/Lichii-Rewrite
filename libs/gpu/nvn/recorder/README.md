@@ -83,7 +83,7 @@ are 24 and 48 command bytes respectively, even with a base of zero. The plain re
 and its header do not fit in 24 bytes, so the recorder keeps that record in owned storage.
 
 `DrawArraysInstanced` and `DrawElementsInstanced` record a base instance followed by
-an instance count. They charge [32 and 44 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2295-L2315)
+an instance count. They charge [32 and 44 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2295-L2377)
 respectively. Both fit inline. The indexed form keeps the signed base vertex separate.
 
 `CommandBufferBind*State` reads the whole [guest object](../guest/README.md#fixed-function-and-vertex-state)

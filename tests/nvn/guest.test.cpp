@@ -528,6 +528,22 @@ TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.a
     m.Call("nvnProgramFinalize", {program});
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Without shader draw parameters each direct draw pushes its base") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 0, 3, 7, 2});
+    m.Call("nvnCommandBufferDrawElementsInstanced", {kCommand, 4, 1, 3, kGpu + 0x7000, 2, 9, 2});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.pushes.size() == 3);
+    CHECK(m.trace.pushes[0][0] == 7);
+    CHECK(m.trace.pushes[1][0] == 9);
+    CHECK(m.trace.pushes[2][0] == 0);
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Trace>,
                  "Graphics selection persists only on its queue and snapshots device modes") {
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
