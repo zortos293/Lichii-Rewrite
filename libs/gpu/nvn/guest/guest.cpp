@@ -434,7 +434,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
             !textures_.Empty() || !buffers_.empty() || !events_.empty() || recorder_.HasBuffers() ||
-            !samplers_.empty() || !descriptor_pools_.empty() || window_) {
+            !samplers_.empty() || !descriptor_pools_.empty() || !programs_.empty() || window_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_.address, u64{})) {
@@ -443,6 +443,44 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         recorder_.RetireLists();
         device_ = {};
         ++device_generation_;
+    } else if constexpr (fn == ProgramInitialize) {
+        if (!Device(args.d.address) || programs_.contains(args.p.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        const ProgramRecord record{.serial = next_program_};
+        if (!memory_.Write(args.p.address, record)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        programs_.emplace(args.p.address, GuestProgram{record});
+        ++next_program_;
+        return give(1);
+    } else if constexpr (fn == ProgramFinalize || fn == ProgramSetSubroutineLinkage ||
+                         fn == ProgramSetShaders) {
+        const auto address = args.p.address;
+        if (!FindProgram(address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn == ProgramFinalize) {
+            if (!memory_.Write(address, u32{})) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            programs_.erase(address);
+        } else if constexpr (fn == ProgramSetShaders) {
+            const auto set = programs_.at(address).SetShaders(memory_, resources_, address, next_program_,
+                                                              args.n, args.sd.address);
+            if (!set) {
+                if (set.error() == Error::Unsupported) {
+                    return Unsupported(fn);
+                }
+                return std::unexpected(set.error());
+            }
+            if (*set) {
+                ++next_program_;
+            }
+            return give(*set);
+        } else {
+            return give(programs_.at(address).Link(memory_, args.n, args.maps.address));
+        }
     } else if constexpr (fn == QueueBuilderSetDevice) {
         if (!Device(args.d.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -995,6 +1033,14 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::DeviceRegisterFastClearStencil{});
     case DeviceFinalize:
         return route(a64::DeviceFinalize{});
+    case ProgramInitialize:
+        return route(a64::ProgramInitialize{});
+    case ProgramFinalize:
+        return route(a64::ProgramFinalize{});
+    case ProgramSetShaders:
+        return route(a64::ProgramSetShaders{});
+    case ProgramSetSubroutineLinkage:
+        return route(a64::ProgramSetSubroutineLinkage{});
     case MemoryPoolInitialize:
         return route(a64::MemoryPoolInitialize{});
     case MemoryPoolFinalize:
