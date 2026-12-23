@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -205,6 +206,8 @@ public:
     virtual u16 PointerBufferSize() const { return 0x8000; }
 };
 
+class Domain;
+
 class Session final : public KObject {
 public:
     static constexpr ObjectType kType = ObjectType::Session;
@@ -213,7 +216,12 @@ public:
     ServiceObject& Root() const { return *root_; }
 
 private:
+    friend class Runtime;
+
     ObjectRef root_;
+    std::mutex mutex_;
+    std::shared_ptr<Domain> domain_;
+    bool closed_ = false;
 };
 
 enum class BufferList : u8 { Send, Receive, Exchange, Pointer, ReceiveList };
