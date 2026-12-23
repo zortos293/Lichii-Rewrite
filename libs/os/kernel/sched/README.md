@@ -88,3 +88,7 @@ with host callbacks and controlled wakeups. It does not execute the NRO, its wat
 or libnx. `binding` separately runs four synthetic A64 instructions through the recompiler
 in a guarded arena. Its scripted host checks the advanced PC and a real request to poll.
 Neither test implements an SVC handler.
+
+`tests/svc/guest` also runs the placement check with synthetic A64 code and the real
+SVC handlers. It maps a stack from writable image data before `CreateThread`, then
+checks the child's core and priority in the original pages after `UnmapMemory`.

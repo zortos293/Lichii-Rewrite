@@ -1,3 +1,5 @@
+#include <vector>
+
 #include "cpu/testing/a64.hpp"
 #include "os/svc/program.test.hpp"
 
@@ -143,6 +145,64 @@ TEST_CASE("A64 creates, starts and waits for a higher priority guest thread on t
     CHECK(program.Read(24) == 0);
     CHECK(program.Read(32) != 0);
     CHECK(program.Read(40) == program.Read(8));
+}
+
+TEST_CASE("A64 threads report their placement through a stack borrowed from writable image data") {
+    constexpr u64 offset = 0x4000;
+    constexpr u64 stack = kCode + kSize;
+    constexpr u64 size = 0x4000;
+    constexpr std::array child{
+        AddImmediate(1, 0, 0), Svc(0x10), SubImmediate(31, 31, 16), Store(0, 31), Svc(0x0c),
+        Store(1, 31, 8),       Svc(10)};
+    constexpr std::array parent{AddImmediate(1, 22, 0),
+                                Svc(4),
+                                Store(0, 20),
+                                BranchNonzero(0, -4),
+                                AddImmediate(1, 19, 0),
+                                AddImmediate(2, 23, 0),
+                                AddImmediate(3, 24, 0),
+                                Svc(8),
+                                Store(0, 20, 8),
+                                Store(1, 20, 16),
+                                AddImmediate(0, 1, 0),
+                                Svc(9),
+                                Store(0, 20, 24),
+                                AddImmediate(1, 20, 16),
+                                Movz(2, 1),
+                                SubImmediate(3, 2, 2),
+                                Svc(0x18),
+                                Store(0, 20, 32),
+                                AddImmediate(0, 21, 0),
+                                AddImmediate(1, 22, 0),
+                                Movz(2, size),
+                                Svc(5),
+                                Store(0, 20, 40),
+                                Svc(7)};
+    std::vector<u32> code{child.begin(), child.end()};
+    code.insert(code.end(), parent.begin(), parent.end());
+    for (auto [core, priority] : {std::pair{0u, 50u}, {1u, 43u}, {2u, 40u}}) {
+        CAPTURE(core, priority);
+        Program program{code};
+        program.initial.pc += sizeof(child);
+        program.initial.x[0] = stack;
+        program.initial.x[2] = size;
+        program.initial.x[4] = priority;
+        program.initial.x[5] = core;
+        program.initial.x[19] = kCode;
+        program.initial.x[21] = stack;
+        program.initial.x[22] = kData + offset;
+        program.initial.x[23] = kCurrentThread.value;
+        program.initial.x[24] = stack + size;
+        program.Run();
+        REQUIRE(program.Read(0) == 0);
+        REQUIRE_FALSE(program.guest->Fault());
+        CHECK(program.Read(8) == 0);
+        CHECK(program.Read(24) == 0);
+        CHECK(program.Read(32) == 0);
+        CHECK(program.Read(40) == 0);
+        CHECK(program.Read(offset + size - 16) == core);
+        CHECK(program.Read(offset + size - 8) == priority);
+    }
 }
 
 TEST_CASE("Direct launch refuses checked-only or A32 and never widens a partial host page") {
