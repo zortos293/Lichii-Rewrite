@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "base/unimplemented.hpp"
+#include "gpu/image/layout.hpp"
 
 namespace lichii::gpu::nvn::detail {
 namespace {
@@ -1028,6 +1029,27 @@ struct Builder {
         }
         batch.commands.emplace_back(
             Clear{{command, state.viewport ? state.viewport->scissor : std::nullopt}, state});
+        return {};
+    }
+
+    Status Record(ResolveDepthBuffer) {
+        if (!state.depth || !state.depth_owner) {
+            return std::unexpected(MissingResource);
+        }
+        const auto& depth = *state.depth;
+        if (depth.format != Format::D32Float || depth.samples != 1 || depth.extent.depth != 1 ||
+            depth.layers != 1 || depth.levels != 1 || depth.base_layer || depth.base_mip) {
+            Unimplemented("nvnCommandBufferResolveDepthBuffer");
+            return std::unexpected(InvalidCommand);
+        }
+        const auto layout = image::DescribeMip(depth);
+        const auto& storage = depth.storage;
+        if (!layout || storage.size < layout->guest_bytes ||
+            storage.offset > std::numeric_limits<u64>::max() - storage.size) {
+            return std::unexpected(InvalidMemory);
+        }
+        batch.leases.push_back(state.depth_owner);
+        batch.commands.emplace_back(BarrierKind::Images);
         return {};
     }
 

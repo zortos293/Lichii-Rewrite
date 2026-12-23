@@ -122,6 +122,7 @@ struct DispatchCompute {
 struct Barrier {
     i32 bits;
 };
+struct ResolveDepthBuffer {};
 struct ResetSamples {};
 enum class Counter : u32 { Timestamp, SamplesPassed };
 struct Report {
@@ -280,16 +281,18 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command = std::variant<
-    DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindCoverage, SetScratch,
-    BindTextures, DeferredBindings, BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets,
-    DiscardTarget, SetViewport, SetScissor, gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage,
-    CopyImages, DrawTexture, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
-    BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
-    SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-    SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
-    SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
-    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle>;
+using Command =
+    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
+                 UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor,
+                 gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture,
+                 SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
+                 BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
+                 SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
+                 DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl,
+                 DrawFeedback, SetRenderEnable, SetRenderCondition, ClearTexture, ClearBuffer,
+                 SetViewportDepthRange, SetDepthBounds, SetPointSize, SetLineWidth, SetRasterizerDiscard,
+                 SetDepthClamp, SetProvokingVertex, SetViewportSwizzle, ResolveDepthBuffer>;
 
 enum class Error {
     UnknownFunction,
