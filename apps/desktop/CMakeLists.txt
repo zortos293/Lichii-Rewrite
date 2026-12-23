@@ -39,6 +39,19 @@ if(BUILD_TESTING)
   # An argument, because Wine hides every QT_ variable from Windows programs.
   add_test(NAME apps/desktop/window COMMAND test-apps-desktop-window -platform offscreen)
 
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    qt_add_executable(test-apps-desktop-surface surface.test.cpp)
+    add_dependencies(test-apps-desktop-surface lichii-run test-session-window)
+    lichii_link(test-apps-desktop-surface QT base)
+    target_link_libraries(test-apps-desktop-surface PRIVATE Qt6::Quick Qt6::Test lichii-desktop-uiplugin)
+    add_test(NAME apps/desktop/surface
+      COMMAND xvfb-run -a -s "-noreset -screen 0 1440x900x24" $<TARGET_FILE:test-apps-desktop-surface> -platform xcb)
+    set_tests_properties(apps/desktop/surface PROPERTIES
+      WORKING_DIRECTORY "${PROJECT_BINARY_DIR}/tests/session-gpu"
+      ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD};SDL_AUDIO_DRIVER=dummy"
+      FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 60)
+  endif()
+
   # The contracts, compiled with the C++ library that Qt uses.
   qt_add_executable(test-apps-desktop-contracts contracts.test.cpp)
   lichii_link(test-apps-desktop-contracts QT base session settings)

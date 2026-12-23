@@ -53,7 +53,7 @@ Window {
         guestName = ""
         buildId = ""
         recorded = ({})
-        desktop.start(game.path, fault, report)
+        desktop.start(game.path, fault, report, fake || report ? null : display)
         fault = ""
     }
 
@@ -85,6 +85,36 @@ Window {
     }
     Component.onCompleted: browse()
 
+    Window {
+        id: display
+        objectName: "display"
+        transientParent: null
+        title: window.guestName || (window.game?.name ?? Application.name)
+        width: 1280
+        height: 720
+        minimumWidth: 1280
+        maximumWidth: 1280
+        minimumHeight: 720
+        maximumHeight: 720
+        color: "#17171c"
+        Text {
+            anchors.centerIn: parent
+            text: "Waiting for guest video…"
+            color: "#c5c2ce"
+            font.pixelSize: 17
+        }
+        Shortcut {
+            sequence: "Escape"
+            onActivated: window.stop()
+        }
+        onClosing: close => {
+            if (window.busy) {
+                close.accepted = false
+                window.stop()
+            }
+        }
+    }
+
     Desktop {
         id: desktop
         onScanned: (games, error) => {
@@ -114,6 +144,7 @@ Window {
             }
         }
         onFinished: (error, recorded) => {
+            display.hide()
             const stopped = window.phase === "stopping"
             window.phase = "idle"
             window.problem = error

@@ -4,6 +4,7 @@
 #include <QThread>
 #include <QUrl>
 #include <QVariant>
+#include <QWindow>
 #include <QtQml/qqmlregistration.h>
 
 namespace lichii::desktop {
@@ -19,7 +20,7 @@ public:
 Q_SIGNALS:
     void scan(QUrl folder, bool fake);
     void configure(QString path, QString key, QString input, bool reset);
-    void start(QString path, QString fault, QString report);
+    void start(QString path, QString fault, QString report, QWindow* display);
     void stop();
 
     void scanned(QVariantList games, QString error);
