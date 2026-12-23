@@ -1,0 +1,73 @@
+# NVN recording
+
+`Recorder` owns one guest address space's command buffers, pool identities and closed recordings.
+Serialize access, including snapshots. `Memory` is a checked, contiguous fixture span, not the OS
+mapping API. It must stay valid for the recorder's lifetime. The pool path accepts CPU-backed storage
+only. It does not allocate GPU addresses or map pages.
+
+## Dispatch
+
+`Invoke` takes a name and `Frame<u32>` or `Frame<u64>`. The CPU/OS caller must supply the core
+registers, single-precision argument lanes and a checked byte span starting at the guest stack
+pointer. The generated binding checks the length before a stack read. Pointers remain guest
+addresses. A successful result holds the return bits, including the full 64-bit handle on A32.
+The caller must implement ABI return placement.
+
+Stop dispatch on **any error**. `Resolve` names and counts an unknown call. A known binding outside
+the routes in `dispatch.cpp` calls `Unimplemented` and returns `Unsupported`. Neither path reads a
+guest argument, mutates a command buffer or supplies a successful return. A non-null callback
+requires an injected `Refill`. The fixture can synchronously add command or control memory to the
+requesting buffer. It does not run guest code.
+
+## Memory and ownership
+
+The guest's counters track driver bytes, not the size of C++ objects. Each add replaces one window
+and resets its counters. A pending command range costs 32 bytes of control memory to open a block
+or 24 to extend it. Both check for 32 bytes plus 16 reserved for a link. A call charges one entry
+per handle. A copy charges the copied commands without charging their compute entries again.
+`EndRecording` charges four command bytes if a nonempty list counted none and four bytes fit.
+Those four bytes do not own the recording. Reusing the control entries retires it.
+
+Aligned draws, dispatches and inline updates use guest command bytes. Records that do not fit
+their charge, and the rest of that recording, use owned storage. Control memory is counted, not
+written. Handles are opaque IDs, not guest or host pointers. A handle survives buffer finalization
+but not explicit handle release, pool retirement over its ranges or a write into a charged range.
+Adding a window alone does not overwrite a recording.
+
+`Snapshot(handle)` copies one closed list. Before returning from submission, replay must snapshot
+each `Call::target` as well, stop on invalid handles, and retain the copies until completion.
+`CopyCommands` copies records, including inline data, but preserves nested calls as calls. No
+queue, renderer, CPU callback bridge or direct guest driver command decoder runs here.
+
+## References
+
+Accounting and object footprints follow ScarletNX
+[nvn_cmd.c](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c),
+[nvn_obj.h](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h)
+and [the control memory notes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/docs/layers/gpu/nvn.md#control-memory-counted-as-the-driver-writes-it).
+The C++ record layout and lifetime index are local to this implementation. The reference credits
+[nxnative](https://github.com/seedds/nxnative) under the following license.
+
+```
+MIT License
+
+Copyright (c) 2026 seedds
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
