@@ -193,6 +193,9 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
             state.restart = true;
         }
     }
+    if (draw.raster.subpixel_bias != SubpixelBias{} || draw.raster.dilation > Dilation::ThreeQuarterPixel) {
+        Unsupported("subpixel precision or dilation");
+    }
     VertexInput(state, draw, caps.properties.limits);
     Attachments(state, draw, caps);
     const auto& raster = draw.raster;
