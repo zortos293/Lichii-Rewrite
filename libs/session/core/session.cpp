@@ -222,7 +222,13 @@ private:
         auto services = card_ ? card_->Services() : std::make_shared<os::service::ServiceRegistry>();
         if (!card_) {
             os::service::InstallFamilies(*services);
-            if (configured_ && configured_->romfs) {
+        }
+        if (configured_ && boot) {
+            configured_->Prepare(card_ != nullptr);
+        }
+        auto options = configured_ ? configured_->options : GuestOptions{};
+        if (configured_ && configured_->romfs) {
+            options.mount_romfs = [this, services]() -> std::optional<Fatal> {
                 auto image = headless::MountRomFs(*configured_->romfs, [this, next = Clock::now()]() mutable {
                     if (Clock::now() < next) {
                         return true;
@@ -238,10 +244,8 @@ private:
                     return image.error();
                 }
                 os::service::fs::Register(*services, {.romfs = std::move(*image)});
-            }
-        }
-        if (configured_ && boot) {
-            configured_->Prepare(card_ != nullptr);
+                return {};
+            };
         }
         if (configured_ && configured_->desktop_audio) {
             configured_->desktop_audio->Start(*services);
@@ -252,7 +256,7 @@ private:
         if (!boot) {
             return guest_->Restart(std::move(services));
         }
-        return guest_->Start(*boot, std::move(services), configured_ ? configured_->options : GuestOptions{});
+        return guest_->Start(*boot, std::move(services), std::move(options));
     }
 
 public:
