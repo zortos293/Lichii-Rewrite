@@ -27,12 +27,21 @@ if(BUILD_TESTING)
   set_target_properties(test-apps-desktop-window PROPERTIES WIN32_EXECUTABLE OFF)
   # An argument, because Wine hides every QT_ variable from Windows programs.
   add_test(NAME apps/desktop/window COMMAND test-apps-desktop-window -platform offscreen)
+
+  # The contracts, compiled with the C++ library that Qt uses.
+  qt_add_executable(test-apps-desktop-contracts contracts.test.cpp)
+  lichii_link(test-apps-desktop-contracts QT base session settings)
+  target_link_libraries(test-apps-desktop-contracts PRIVATE Qt6::Test)
+  set_target_properties(test-apps-desktop-contracts PROPERTIES WIN32_EXECUTABLE OFF)
+  add_test(NAME apps/desktop/contracts COMMAND test-apps-desktop-contracts)
+
+  set(tests apps/desktop/window apps/desktop/contracts)
   if(WIN32)
     if(CMAKE_HOST_WIN32)
-      set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT_MODIFICATION
+      set_property(TEST ${tests} PROPERTY ENVIRONMENT_MODIFICATION
         "PATH=path_list_prepend:${LICHII_QT_WINDOWS}/bin")
     else()
-      set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT "WINEPATH=${LICHII_QT_WINDOWS}/bin")
+      set_property(TEST ${tests} PROPERTY ENVIRONMENT "WINEPATH=${LICHII_QT_WINDOWS}/bin")
     endif()
   endif()
 endif()
