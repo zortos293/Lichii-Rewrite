@@ -83,10 +83,11 @@ std::span<const u32> Guest::Code() {
     return code;
 }
 
-Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings)
+Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings,
+             WindowSystem* display)
     : code_base_{code_base}, api55_minor_{api55_minor}, memory_{memory},
       recorder_{memory, {}, [this](u64 address) { return Image(address); }}, resources_{mappings},
-      replay_{renderer, resources_} {}
+      replay_{renderer, resources_}, display_(display) {}
 
 u64 Guest::Address(Function fn) const {
     if (!code_base_ || code_base_ % 4 || code_base_ > std::numeric_limits<u64>::max() - Code().size_bytes()) {
@@ -173,6 +174,9 @@ Result Guest::Submit(Queue& queue, std::span<const Handle> handles, Inputs input
 }
 
 std::expected<std::size_t, Error> Guest::Pump() {
+    if (present_failed_) {
+        return std::unexpected(Error::InvalidState);
+    }
     if (resources_.Failed()) {
         return std::unexpected(Error::InvalidMemory);
     }
@@ -184,11 +188,18 @@ std::expected<std::size_t, Error> Guest::Pump() {
 }
 
 bool Guest::Complete(Submission submission) {
-    return !resources_.Failed() && replay_.Complete(submission);
+    if (present_failed_ || resources_.Failed() || !replay_.Complete(submission)) {
+        return false;
+    }
+    if (window_ && window_->pending && window_->pending->queue == submission.queue &&
+        window_->pending->id == submission.id) {
+        present_failed_ = !Present();
+    }
+    return !present_failed_;
 }
 
 bool Guest::Resume(Wait wait, Frame<u64>& frame, bool expired) const {
-    if (resources_.Failed()) {
+    if (present_failed_ || resources_.Failed()) {
         return false;
     }
     const bool done = replay_.Finished(wait.target);
@@ -301,7 +312,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         return give(1);
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
-            !textures_.Empty() || recorder_.HasBuffers()) {
+            !textures_.Empty() || recorder_.HasBuffers() || window_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_.address, u64{})) {
@@ -436,7 +447,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         if (!memory_.Write(args.s.address, next_sync_)) {
             return std::unexpected(Error::InvalidMemory);
         }
-        syncs_.emplace(args.s.address, Sync{next_sync_++});
+        syncs_.emplace(args.s.address, Sync{next_sync_++, {}});
         return give(1);
     } else if constexpr (fn == SyncFinalize) {
         if (!FindSync(args.s.address)) {
@@ -451,16 +462,20 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         if (!sync) {
             return std::unexpected(Error::InvalidObject);
         }
-        if (!sync->fence) {
+        if (std::holds_alternative<Sync::Available>(sync->fence)) {
+            return give(0);
+        }
+        const auto* fence = std::get_if<Submission>(&sync->fence);
+        if (!fence) {
             return give(3);
         }
-        if (replay_.Finished(*sync->fence)) {
+        if (replay_.Finished(*fence)) {
             return give(0);
         }
         if (!args.timeout) {
             return give(2);
         }
-        return Wait{*sync->fence, args.timeout};
+        return Wait{*fence, args.timeout};
     } else {
         auto* queue = FindQueue(args.q.address);
         if (!queue) {
@@ -514,12 +529,16 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                         return std::unexpected(result.error());
                     }
                 }
-                sync->fence = queue->tail;
+                sync->fence = *queue->tail;
             } else {
-                if (!sync->fence) {
+                if (std::holds_alternative<Sync::Available>(sync->fence)) {
+                    return give(1);
+                }
+                const auto* fence = std::get_if<Submission>(&sync->fence);
+                if (!fence) {
                     return std::unexpected(Error::InvalidState);
                 }
-                if (auto result = Submit(*queue, {}, {.waits = {&*sync->fence, 1}}); !result) {
+                if (auto result = Submit(*queue, {}, {.waits = {fence, 1}}); !result) {
                     return std::unexpected(result.error());
                 }
                 return give(1);
@@ -532,6 +551,9 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
 }
 
 Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
+    if (present_failed_) {
+        return std::unexpected(Error::InvalidState);
+    }
     if (resources_.Failed()) {
         return std::unexpected(Error::InvalidMemory);
     }
@@ -628,6 +650,13 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
     }
     if (static_cast<u16>(fn) >= kNames.size()) {
         return std::unexpected(Error::UnknownFunction);
+    }
+    if (Name(fn).starts_with("nvnWindow") || fn == QueueAcquireTexture || fn == QueuePresentTexture) {
+        auto result = InvokeWindow(fn, frame);
+        if (!result && result.error() == Error::Unsupported) {
+            return Unsupported(fn);
+        }
+        return result;
     }
     if ((fn == CommandBufferInitialize || fn == MemoryPoolBuilderSetDevice ||
          fn == TextureBuilderSetDevice) &&

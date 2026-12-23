@@ -25,10 +25,13 @@ constexpr u64 kGpu = 0x100000000, kUpload = kData + 0x20000;
 
 template <class Backend>
 struct GuestMachine final : cpu::Host, Memory::Mapping {
+    explicit GuestMachine(WindowSystem* display = nullptr)
+        : guest{kCode, 8, {0, {}, this}, trace.Get(), trace, display} {}
+
     std::unique_ptr<os::memory::Arena> arena = os::memory::Arena::Create(32, {.direct_cpu = true});
     std::optional<os::memory::Pins> pins;
     Backend trace{arena.get()};
-    Guest guest{kCode, 8, {0, {}, this}, trace.Get(), trace};
+    Guest guest;
     Inputs inputs{};
     std::unique_ptr<cpu::RecompiledProcess> process;
     std::unique_ptr<cpu::Thread> thread;
@@ -258,13 +261,14 @@ void BringUp(GuestMachine<Backend>& m) {
         std::memcpy(code.data() + site, &branch, sizeof(branch));
     };
     redirect(bootstrap, m.guest.Bootstrap());
+    redirect(0x44860, kCaller + 4);
     redirect(after_control, kCaller + 4);
     constexpr std::array<u32, 3> bump_allocator{0xaa1a03e0, 0x8b01035a, 0xd65f03c0};
     std::memcpy(code.data() + allocate, bump_allocator.data(), sizeof(bump_allocator));
     REQUIRE(m.arena->Map(image, 0x400000, T::Code, P::ReadExecute, code).Ok());
     REQUIRE(m.arena->Map(image + 0x1860000, 0x20000, T::Normal, P::ReadWrite).Ok());
     REQUIRE(m.arena->Map(image + 0x2870000, 0x10000, T::Normal, P::ReadWrite).Ok());
-    REQUIRE(m.arena->Map(heap, 0x20000, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(m.arena->Map(heap, 0x30000, T::Normal, P::ReadWrite).Ok());
     m.Start(cpu::CodeImage{image, 0x1fd000, {}});
     REQUIRE(m.Run(image + load, {table, kName, 64}) == 1);
     REQUIRE_FALSE(m.error);
