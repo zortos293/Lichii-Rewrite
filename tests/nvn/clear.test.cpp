@@ -58,7 +58,19 @@ struct Vulkan final : Mappings {
         }
         return Pinned<u64>{kGpu + (static_cast<u64>(pool.id) - 1) * 0x10000, std::move(mapping)};
     }
-    std::optional<Pinned<UploadSpace>> ReserveUpload(u64) override { return {}; }
+    std::optional<Pinned<UploadSpace>> ReserveUpload(u64 size) override {
+        const GuestRange range{kUpload, arena->HostPage()};
+        if (size > range.size) {
+            return {};
+        }
+        mapping = std::make_shared<Lease>(*arena, *renderer, range);
+        renderer->Map(PoolId{99}, range);
+        if (!renderer->WillWrite(range)) {
+            return {};
+        }
+        auto bytes = gpu::test::Writable(mapping->pins, {range.address, size});
+        return Pinned<UploadSpace>{{PoolId{99}, 0, bytes}, std::move(mapping)};
+    }
     std::optional<BufferRange> Resolve(PoolId id, u64 offset, u64 size) override {
         return renderer->Resolve(id, offset, size);
     }
@@ -207,6 +219,28 @@ TEST_CASE("Amberlith judges a cached pool and copies between two buffer slices",
     CHECK(std::ranges::count(m.calls, Function::BufferInvalidateMappedRange) == 1);
     CHECK(std::ranges::count(m.calls, Function::BufferFinalize) == 2);
     CHECK(m.trace.completions == 2);
+}
+
+TEST_CASE("A64 word clear reaches only its range and precedes the next copy") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 page = 0x8000;
+    std::memset(m.arena->Base() + kStorage + page, 0xa5, 4096);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferClearBuffer", {kCommand, kGpu + page + 16, 96, 0xc0ffee11});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 32);
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + page, kGpu + page + 4096, 4096});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    CHECK(m.arena->Read<u32>(kStorage + page + 16) == 0xa5a5a5a5);
+    REQUIRE(m.arena->Write(kBuilder, handle));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 1);
+    for (u64 i = 0; i < 4096; i += 4) {
+        const u32 expected = i >= 16 && i < 112 ? 0xc0ffee11 : 0xa5a5a5a5;
+        REQUIRE(m.arena->Read<u32>(kStorage + page + i) == expected);
+        REQUIRE(m.arena->Read<u32>(kStorage + page + 4096 + i) == expected);
+    }
 }
 
 TEST_CASE("Submitted A64 buffer slices keep pool storage until Vulkan writeback") {
