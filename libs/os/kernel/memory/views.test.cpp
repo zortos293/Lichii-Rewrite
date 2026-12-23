@@ -227,5 +227,62 @@ TEST_CASE("Shared sections keep the service view and different processes coheren
     CHECK(first->UnmapShared(*section, kGuard, size).Ok());
 }
 
+TEST_CASE("A checked read-only shared page on a 16 KiB host exposes only the 4 KiB guest view") {
+    constexpr u64 host = 4 * kPage;
+    constexpr u64 start = kGuard;
+    constexpr u64 tail = start + kPage;
+    auto arena = Arena::Create(32, {.minimum_host_page = host});
+    auto direct = Arena::Create(32, {.minimum_host_page = host, .direct_cpu = true});
+    auto section = CreateShared(kPage, P::Read);
+    REQUIRE(arena);
+    REQUIRE(direct);
+    REQUIRE(section);
+    REQUIRE_FALSE(arena->CpuBase());
+    CHECK(direct->MapShared(section, start, kPage, P::Read) == kInvalidMemoryRegion);
+    CHECK(arena->MapShared(section, tail, kPage, P::Read) == kInvalidMemoryRegion);
+    CHECK(arena->MapShared(section, start, host, P::Read) == kInvalidSize);
+    CHECK(arena->MapShared(section, start, kPage, P::ReadWrite) == kInvalidNewMemoryPermission);
+    auto writable = CreateShared(kPage, P::ReadWrite);
+    REQUIRE(writable);
+    CHECK(arena->MapShared(writable, start, kPage, P::ReadWrite) == kInvalidMemoryRegion);
+
+    REQUIRE(arena->MapShared(section, start, kPage, P::Read).Ok());
+    CHECK(arena->Query(start).type == T::Shared);
+    CHECK(arena->Query(start).size == kPage);
+    CHECK(arena->Query(start).permission == P::Read);
+    CHECK(arena->Query(tail).type == T::Inaccessible);
+    CHECK(arena->Query(tail).size == host - kPage);
+    CHECK(arena->Query(tail).permission == P::None);
+    CHECK_FALSE(arena->Read<u8>(tail));
+    CHECK_FALSE(arena->Read<u16>(tail - 1));
+    CHECK_FALSE(arena->Write<u8>(start, 1));
+    CHECK_FALSE(arena->Access(tail, 1, P::None));
+    CHECK(arena->Map(tail, kPage, T::Normal, P::ReadWrite) == kInvalidCurrentMemory);
+    CHECK(arena->Protect(tail, kPage, P::ReadWrite) == kInvalidCurrentMemory);
+    {
+        Pins pins{*arena};
+        auto* bytes = pins.Access(start, kPage, P::Read);
+        REQUIRE(bytes);
+        CHECK_FALSE(pins.Access(start, kPage + 1, P::Read));
+        CHECK_FALSE(pins.Access(start, kPage, P::ReadWrite));
+        CHECK(arena->UnmapShared(*section, start, kPage) == kBusy);
+        section->Bytes().back() = 42;
+        CHECK(bytes[kPage - 1] == 42);
+        CHECK(arena->Read<u8>(tail - 1) == 42);
+    }
+    REQUIRE(arena->UnmapShared(*section, start, kPage).Ok());
+    CHECK(arena->Query(tail).type == T::Free);
+    REQUIRE(arena->Map(tail, kPage, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(arena->Write<u32>(tail, 1234));
+    REQUIRE(arena->Protect(tail, kPage, P::Read).Ok());
+    CHECK(arena->MapShared(section, start, kPage, P::Read) == kInvalidCurrentMemory);
+    CHECK(arena->Read<u32>(tail) == 1234);
+    CHECK_FALSE(arena->Write<u32>(tail, 42));
+    CHECK_FALSE(arena->Read<u8>(start));
+    REQUIRE(arena->Unmap(tail, kPage).Ok());
+    REQUIRE(arena->MapShared(section, start, kPage, P::Read).Ok());
+    CHECK(arena->Read<u8>(tail - 1) == 42);
+}
+
 } // namespace
 } // namespace lichii::os::memory
