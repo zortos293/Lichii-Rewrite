@@ -12,6 +12,16 @@ struct FeedbackSession {
     bool paused{};
 };
 
+struct StencilValues {
+    u8 compare_mask{0xff}, write_mask{0xff}, reference{};
+
+    void Apply(StencilFace& face) const {
+        face.compare_mask = compare_mask;
+        face.write_mask = write_mask;
+        face.reference = reference;
+    }
+};
+
 struct QueueState {
     bool initial_upper_left{};
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
@@ -31,6 +41,9 @@ struct QueueState {
     BindMultisample multisample{};
     std::optional<Pinned<BufferRange>> scratch;
     Raster raster{.provoking_vertex = ProvokingVertex::PreferLast};
+    bool offset_enabled{};
+    SetPolygonOffsetClamp offset{};
+    StencilValues front, back;
     DepthStencil depth_stencil{};
     std::optional<std::array<f32, 2>> depth_bounds;
     std::vector<Attribute> attributes;

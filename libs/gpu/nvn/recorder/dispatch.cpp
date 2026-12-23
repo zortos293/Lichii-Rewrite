@@ -59,10 +59,12 @@ std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver
         format == Format::Rgba8Unorm &&
         (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferCopyTextureToBuffer) &&
         (value.format == Format::Rgba8Uint || value.format == Format::Rgba8Sint);
+    const bool packed_depth = format == Format::D32Float && value.format == Format::D24UnormS8Uint;
     const bool multisample_color =
         value.samples == 4 && value.format == Format::Rgba8Unorm &&
         (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferClearTexture);
-    if ((!integer_color && value.format != format) || (value.samples != samples && !multisample_color) ||
+    if ((!integer_color && !packed_depth && value.format != format) ||
+        (value.samples != samples && !multisample_color) ||
         (value.samples == 4 && !std::holds_alternative<BlockLinear>(value.layout)) || value.levels != 1 ||
         value.base_layer || value.base_mip ||
         (!buffer_copy && (value.extent.depth != 1 || value.layers != 1))) {
@@ -403,6 +405,27 @@ Result Recorder::Execute(const Binding& args) {
                 return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
             }
             return Append(buffer, std::move(*state));
+        } else if constexpr (fn == CommandBufferSetStencilValueMask || fn == CommandBufferSetStencilMask ||
+                             fn == CommandBufferSetStencilRef) {
+            const auto faces = static_cast<u32>(args.face);
+            if (faces > 3) {
+                return Unsupported(fn);
+            }
+            using enum SetStencil::Field;
+            if constexpr (fn == CommandBufferSetStencilRef) {
+                return Append(buffer,
+                              SetStencil{Reference, static_cast<u8>(faces), static_cast<u8>(args.ref)});
+            } else {
+                constexpr auto field = fn == CommandBufferSetStencilMask ? WriteMask : CompareMask;
+                return Append(buffer, SetStencil{field, static_cast<u8>(faces), static_cast<u8>(args.mask)});
+            }
+        } else if constexpr (fn == CommandBufferSetSampleMask) {
+            return Append(buffer, SetSampleMask{static_cast<u32>(args.mask)});
+        } else if constexpr (fn == CommandBufferSetPolygonOffsetClamp) {
+            if (!std::isfinite(args.factor) || !std::isfinite(args.units * 2) || !std::isfinite(args.clamp)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetPolygonOffsetClamp{args.factor, args.units, args.clamp});
         } else if constexpr (fn == CommandBufferSetRasterizerDiscard) {
             return Append(buffer, SetRasterizerDiscard{args.on});
         } else if constexpr (fn == CommandBufferSetDepthClamp) {
@@ -916,6 +939,11 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferSetDepthClamp{}, a64::CommandBufferSetDepthClamp{});
     route(a32::CommandBufferSetProvokingVertexMode{}, a64::CommandBufferSetProvokingVertexMode{});
     route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
+    route(a32::CommandBufferSetStencilValueMask{}, a64::CommandBufferSetStencilValueMask{});
+    route(a32::CommandBufferSetStencilMask{}, a64::CommandBufferSetStencilMask{});
+    route(a32::CommandBufferSetStencilRef{}, a64::CommandBufferSetStencilRef{});
+    route(a32::CommandBufferSetSampleMask{}, a64::CommandBufferSetSampleMask{});
+    route(a32::CommandBufferSetPolygonOffsetClamp{}, a64::CommandBufferSetPolygonOffsetClamp{});
     route(a32::CommandBufferSetPointSize{}, a64::CommandBufferSetPointSize{});
     route(a32::CommandBufferSetLineWidth{}, a64::CommandBufferSetLineWidth{});
     route(a32::CommandBufferSetDepthRange{}, a64::CommandBufferSetDepthRange{});

@@ -546,6 +546,51 @@ TEST_CASE("A64 paired clears retain both block-linear targets after the depth po
     CHECK(m.arena->Unmap(kReadStorage, 0x10000).Ok());
 }
 
+TEST_CASE("A64 D24S8 uses a packed depth page and refuses incompatible render views") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kSecond});
+    constexpr u64 pool = kPool + 0x200, builder = kBuilder + 0x200, view = builder + 0x100;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {builder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {builder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {builder, kReadStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {builder, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, builder}) == 1);
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x35});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, pool, 0});
+    CHECK(m.Call("nvnTextureBuilderGetStorageClass", {kBuilder}) == 0x146);
+    CHECK(m.Call("nvnTextureBuilderGetRawStorageClass", {kBuilder}) == 2);
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    constexpr u64 many = kSecond + 0x200;
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 4096});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(kBuilder, many));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder, 0, kSecond});
+    REQUIRE(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnTextureViewSetDefaults", {view});
+    for (u32 format : {0x25u, 0x34u}) {
+        m.Call("nvnTextureViewSetFormat", {view, format});
+        m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder, 0, kSecond, view});
+        REQUIRE(m.error == Error::Unsupported);
+    }
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1, 0x5b, 0xff}, 1.f);
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    for (u32 i = 0; i < 0x10000; i += 4) {
+        REQUIRE(m.arena->Read<u32>(kReadStorage + i) == (i < 8 * 6 * 4 ? 0xffffff5bu : 0u));
+    }
+}
+
 TEST_CASE("A64 resolve makes the previous submission's D32F clear visible before completion") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);
@@ -2060,6 +2105,9 @@ TEST_CASE_METHOD(TextureDrawFixture, "Unsupported DrawTexture submissions do not
     }
     SECTION("The blit cannot bypass a scissor") {
         m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 0, 63, 64});
+    }
+    SECTION("The blit cannot write a masked-out sample") {
+        m.Call("nvnCommandBufferSetSampleMask", {kCommand, 0xfffffffe});
     }
     SECTION("The blit cannot bypass rasterizer discard") {
         m.Call("nvnCommandBufferSetRasterizerDiscard", {kCommand, 1});

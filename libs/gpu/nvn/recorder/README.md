@@ -72,7 +72,7 @@ Target and copy records retain the selected surface and mapping lease, not point
 objects, arrays or rectangles. Finalizing an image pool retires recordings that reference its
 ID, even if their command bytes live in another pool. It also invalidates open recordings
 that captured that pool. Submissions already made keep their own leases through completion.
-Slot zero takes one RGBA8 UNORM, UINT or SINT target, optionally paired with a matching D32Float
+Slot zero takes one RGBA8 UNORM, UINT or SINT target, optionally paired with a matching D32Float or D24S8
 target. Both must be single-sample 2D surfaces with disjoint storage. Rebinding color
 alone detaches depth. Float target clears require a full channel mask. Integer target
 clears and explicit texture clears take a nonempty four-bit mask. The recorder
@@ -174,11 +174,17 @@ cost 68 and `64 + 4n` bytes. Vertex buffer binds cost 24 for the single call or 
 for the range call. These are [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2062-L2167), not hardware measurements.
 
 Only target zero is active. The recorder rejects other blend targets, advanced blending,
-logic operations other than copy, alpha comparisons other than always, polygon offset enables,
+logic operations other than copy, alpha comparisons other than always,
 sample counts other than zero, one or four, separate raster sample counts, coverage modulation, coverage-to-color,
 coverage truncation, active alpha-to-coverage dithering and programmable sample locations or grids.
 Unused sample positions and disabled advanced-blend parameters have no effect. Unsupported
 enumerants fail the bind instead of selecting a default.
+
+The [stencil setters](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1743-L1783)
+record the low byte of each value. The face bits select front (1), back (2) or both (3),
+at four bytes per face. `SetSampleMask` charges 16 bytes and `SetPolygonOffsetClamp`
+charges 24. A polygon bind selects the offset enable bit for its mode: point (1),
+line (2) or fill (4).
 
 Arrays replace up to 32 attributes and 16 streams. Format zero leaves a location disabled.
 [Supported formats](state.cpp) are R8 and RG8 UNORM, R32 and RGBA32 float/uint/sint, RG32 and

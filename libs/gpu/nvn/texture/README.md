@@ -48,9 +48,14 @@ through the view's swizzle, select stencil, or render multiple layers or volume 
 transfers use `gpu/image` for mip extents, format blocks, padding, offsets within a layer and
 inferred array stride. For a 64×64 RGBA8 target the three-level chain occupies
 16,384 + 4,096 + 1,024 = 21,504 bytes at 512-byte alignment. A 16×16 D32F allocation uses a
-64 KiB page even though the level occupies only 1,024 bytes.
+64 KiB page even though the level occupies only 1,024 bytes. Block-linear D24S8 uses
+[kind `0x46`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tex.c#L314-L375)
+and the same page alignment. A 64×64 surface occupies 16,384 bytes of its page.
+Packed depth supports neither compression nor a sampling descriptor. A view cannot
+reinterpret it as D32F or color.
 
-Supported storage is single-sample RGBA8, RGBA8UI, RGBA8I, BGRA8 and D32F, block-linear 1D, 2D, 2D array or
+In addition to block-linear D24S8, storage supports single-sample RGBA8, RGBA8UI, RGBA8I, BGRA8
+and D32F, block-linear 1D, 2D, 2D array or
 3D, or pitched 2D. Display is a storage flag, not presentation. Builder queries can round-trip
 other state, including a GL name and packaged data pointer. Initialization refuses GL imports,
 packaged data uploads, compression metadata, stencil mode and sparse images.

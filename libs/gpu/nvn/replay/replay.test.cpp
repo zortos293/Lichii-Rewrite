@@ -468,6 +468,47 @@ TEST_CASE("Color-only draws suppress depth and stencil without erasing the queue
     }
 }
 
+TEST_CASE("Per-face stencil values survive copied commands, rebinds and submission boundaries") {
+    Fixture f;
+    constexpr u64 kAlways = 0x88888c448;
+    f.Cmd("BeginRecording");
+    f.Cmd("SetStencilValueMask", 3, 0x1f0);
+    f.Cmd("SetStencilMask", 1, 0x130);
+    f.Cmd("SetStencilRef", 2, 0x13f);
+    const auto setup = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(setup, true);
+    REQUIRE(f.memory.Write(f.kData, kAlways));
+    f.Cmd("BindDepthStencilState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto first = f.End();
+    f.Release(setup);
+    f.Cmd("BeginRecording");
+    f.Cmd("SetStencilRef", 1, 0x44);
+    f.Cmd("SetStencilValueMask", 2, 0x0f);
+    REQUIRE(f.memory.Write(f.kData, kAlways | (2ull << 23)));
+    f.Cmd("BindDepthStencilState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const Inputs inputs{.graphics = kGraphics, .depth = Pinned<ImageView>{kDepth, f.resources.pool}};
+    f.Send(kA, {first}, inputs);
+    f.Send(kA, {f.End()}, inputs);
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& draws = f.renderer.depth_states;
+    REQUIRE(draws.size() == 2);
+    CHECK(draws[0].front.reference == 0);
+    CHECK(draws[0].back.compare_mask == 0xf0);
+    CHECK(draws[0].front.pass == StencilOp::Keep);
+    CHECK(draws[1].front.reference == 0x44);
+    CHECK(draws[1].back.compare_mask == 0x0f);
+    CHECK(draws[1].front.pass == StencilOp::Replace);
+    for (const auto& draw : draws) {
+        CHECK(draw.front.compare_mask == 0xf0);
+        CHECK(draw.front.write_mask == 0x30);
+        CHECK(draw.back.reference == 0x3f);
+        CHECK(draw.back.write_mask == 0xff);
+    }
+}
+
 TEST_CASE("Depth ranges and bounds survive copied lists, state binds and a failed submission") {
     Fixture f;
     auto depth = kDepth;

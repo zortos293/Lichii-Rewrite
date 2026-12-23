@@ -79,9 +79,10 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
                     std::optional<std::array<f32, 2>> stencil_bounds) {
     const bool integer = image.format == Format::Rgba8Uint || image.format == Format::Rgba8Sint;
     const auto plan = ImageTransfer::Plan(image);
-    if (!plan || (!integer && image.format != Format::D32Float && image.format != Format::Rgba8Unorm) ||
-        image.samples != 1 || (!(usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && image.extent.depth != 1) ||
-        image.base_layer || image.layers != 1 || image.base_mip || image.levels != 1) {
+    const bool depth = image.format == Format::D32Float || image.format == Format::D24UnormS8Uint;
+    if (!plan || (!integer && !depth && image.format != Format::Rgba8Unorm) || image.samples != 1 ||
+        (!(usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && image.extent.depth != 1) || image.base_layer ||
+        image.layers != 1 || image.base_mip || image.levels != 1) {
         throw Error{"single-level target", VK_ERROR_FORMAT_NOT_SUPPORTED};
     }
     transfer_ = *plan;
@@ -130,9 +131,15 @@ void Target::CreateImage(Format format, Extent extent, VkImageUsageFlags usage) 
     api.vkGetImageMemoryRequirements(handle, image_, &requirements);
     memory_ = Allocate(device_, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     Check(api.vkBindImageMemory(handle, image_, memory_, 0), "bind target");
-    const auto aspect = format == Format::D32Float ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-    copy_.imageSubresource = {aspect, 0, 0, 1};
-    copy_.imageExtent = info.extent;
+    const bool depth = format == Format::D32Float || format == Format::D24UnormS8Uint;
+    copies_[0].imageSubresource = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copies_[0].imageExtent = info.extent;
+    if (stencil_bounds_ || (transfer_ && transfer_->StencilOffset())) {
+        copies_[1].bufferOffset = stencil_bounds_ ? transfer_->StagingBytes() : transfer_->StencilOffset();
+        copies_[1].imageSubresource = {VK_IMAGE_ASPECT_STENCIL_BIT, 0, 0, 1};
+        copies_[1].imageExtent = info.extent;
+        copy_count_ = 2;
+    }
     if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
                  VK_IMAGE_USAGE_SAMPLED_BIT)) {
         VkImageViewCreateInfo view{};
@@ -182,13 +189,13 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
     if (source) {
         const auto input = buffers.View(source->buffer);
         const auto row = u64{region.width} * 4;
-        const auto first_row = u64{source->z} * copy_.imageExtent.height + u64(region.y);
+        const auto extent = copies_[0].imageExtent;
+        const auto first_row = u64{source->z} * extent.height + u64(region.y);
         for (u32 y = 0; y < region.height; ++y) {
-            const auto offset = ((first_row + y) * copy_.imageExtent.width + u64(region.x)) * 4;
+            const auto offset = ((first_row + y) * extent.width + u64(region.x)) * 4;
             std::ranges::copy(input.subspan(y * source->pitch, row), staging_.Bytes().data() + offset);
         }
     }
-    std::array copies{copy_, copy_};
     if (stencil_bounds_) {
         const auto [low, high] = *stencil_bounds_;
         const auto bytes = staging_.Bytes();
@@ -198,13 +205,11 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
             std::memcpy(&stored, bytes.data() + i * sizeof(stored), sizeof(stored));
             mask[i] = std::byte{low <= stored && stored <= high};
         }
-        copies[1].bufferOffset = transfer_->StagingBytes();
-        copies[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
     }
     staging_.Flush();
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    device_.Api().vkCmdCopyBufferToImage(commands, staging_.Handle(), image_, layout_,
-                                         stencil_bounds_ ? 2u : 1u, copies.data());
+    device_.Api().vkCmdCopyBufferToImage(commands, staging_.Handle(), image_, layout_, copy_count_,
+                                         copies_.data());
 }
 
 VkRenderingAttachmentInfo Target::Attachment(VkCommandBuffer commands, VkImageLayout layout) {
@@ -235,7 +240,7 @@ void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const VkClearCo
     if (depth) {
         depth_info = depth->Attachment(commands, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         rendering.pDepthAttachment = &depth_info;
-        if (depth->stencil_bounds_) {
+        if (depth->Range().aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) {
             rendering.pStencilAttachment = &depth_info;
         }
     }
@@ -254,7 +259,7 @@ void Target::Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, 
     source.Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     VkImageBlit blit{};
-    blit.srcSubresource = blit.dstSubresource = copy_.imageSubresource;
+    blit.srcSubresource = blit.dstSubresource = copies_[0].imageSubresource;
     blit.srcOffsets[0] = {from.x, from.y, 0};
     blit.srcOffsets[1] = {from.x + static_cast<i32>(from.width), from.y + static_cast<i32>(from.height), 1};
     if (mirror_x) {
@@ -270,15 +275,16 @@ void Target::Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, 
 }
 
 void Target::Readback(VkCommandBuffer commands, Rect region, BufferRows destination) {
-    copy_.imageOffset = {region.x, region.y, static_cast<i32>(destination.z)};
-    copy_.imageExtent = {region.width, region.height, 1};
+    copies_[0].imageOffset = {region.x, region.y, static_cast<i32>(destination.z)};
+    copies_[0].imageExtent = {region.width, region.height, 1};
     destination_ = destination;
     Readback(commands);
 }
 
 void Target::Readback(VkCommandBuffer commands, u8 color_mask) {
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_.Handle(), 1, &copy_);
+    device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_.Handle(), copy_count_,
+                                         copies_.data());
     VkMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
@@ -301,8 +307,8 @@ void Target::Commit(Buffers& buffers) {
     const auto bytes = staging_.Bytes();
     if (destination_) {
         const auto& [buffer, pitch, mirror_y, z] = *destination_;
-        const auto row = u64{copy_.imageExtent.width} * 4;
-        const auto height = copy_.imageExtent.height;
+        const auto row = u64{copies_[0].imageExtent.width} * 4;
+        const auto height = copies_[0].imageExtent.height;
         if (!mirror_y && pitch == row) {
             if (!buffers.Write(buffer, bytes.first(buffer.size))) {
                 throw Error{"land texture copy", VK_ERROR_UNKNOWN};

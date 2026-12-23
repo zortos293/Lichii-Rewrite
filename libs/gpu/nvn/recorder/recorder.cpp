@@ -4,6 +4,7 @@
 #include "gpu/nvn/recorder/recorder.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <iterator>
 #include <limits>
 #include <utility>
@@ -172,6 +173,15 @@ Cost Count(const SetProvokingVertex&) {
 }
 Cost Count(const BindPolygon&) {
     return {20};
+}
+Cost Count(const SetPolygonOffsetClamp&) {
+    return {24};
+}
+Cost Count(const SetSampleMask&) {
+    return {16};
+}
+Cost Count(const SetStencil& set) {
+    return {4u * static_cast<u32>(std::popcount(set.faces))};
 }
 Cost Count(const SetViewportDepthRange&) {
     return {28};
