@@ -207,9 +207,16 @@ void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
             return;
         }
         const auto* depth = std::get_if<ClearDepthStencil>(&call.value);
-        if (call.region || !depth || !depth->depth || depth->stencil || !state.depth ||
+        if (!depth || !depth->depth || depth->stencil || !state.depth ||
             state.depth->format != Format::D32Float || !(*depth->depth >= 0 && *depth->depth <= 1)) {
             throw Error{"full D32Float depth clear", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+        if (call.region) {
+            const auto [x, y, width, height] = *call.region;
+            const auto extent = state.depth->extent;
+            if (x > 0 || y > 0 || i64{x} + width < extent.width || i64{y} + height < extent.height) {
+                throw Error{"partial depth clear", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
         }
         BeginTarget(*state.depth, 0);
         target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
