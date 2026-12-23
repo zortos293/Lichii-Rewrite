@@ -146,6 +146,13 @@ TEST_CASE("Only a matching native image can complete on the caller") {
         run(false);
         run(false);
     }
+    SECTION("A32 and unseeded images stay off this path") {
+        config.isa = Isa::A32;
+        CHECK_FALSE(Start(config, 17, {}).joinable());
+        config.isa = Isa::A64;
+        modules[0].entries = {};
+        CHECK_FALSE(Start(config, 17, {}).joinable());
+    }
 }
 
 TEST_CASE("JIT execution continues through publication and the next launch has no misses") {
@@ -215,6 +222,17 @@ TEST_CASE("JIT execution continues through publication and the next launch has n
         CHECK(registers.x[0] == kCount * (kCount + 1) / 2 + 7);
         CHECK(process.GetStats().misses == (warm ? 0 : 1));
         REQUIRE(fs::exists(directory.file));
+        if (warm) {
+            CHECK(process.GetStats().cached >= modules.size());
+            memory.Write(kFar, {Movz(0, 42)});
+            process.Invalidate(kFar, 4);
+            registers = {.pc = kFar};
+            host.svc = {};
+            process.NewThread(host)->Run(registers);
+            REQUIRE_FALSE(host.exception);
+            CHECK(registers.x[0] == 42);
+            CHECK(process.GetStats().misses == 1);
+        }
     }
 }
 
