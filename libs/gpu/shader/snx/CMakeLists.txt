@@ -22,5 +22,9 @@ block()
   endforeach()
 endblock()
 
-lichii_library(SOURCES translate.cpp module.cpp DEPS base gpu/shader)
+file(READ "${LICHII_CPMFILE}" pins)
+string(JSON shader_revision GET "${pins}" scarletnx version)
+configure_file(revision.hpp.in "${PROJECT_BINARY_DIR}/generated/gpu/shader/snx/revision.hpp" @ONLY)
+
+lichii_library(SOURCES translate.cpp module.cpp cache.cpp DEPS base gpu/shader)
 target_link_libraries(lichii-gpu-shader-snx PRIVATE snx-gpu)

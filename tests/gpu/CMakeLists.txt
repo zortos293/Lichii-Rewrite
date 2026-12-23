@@ -5,3 +5,5 @@ target_precompile_headers(SPIRV-Tools-static PRIVATE <vector> <string> <unordere
 
 lichii_test(renderer SOURCES renderer.test.cpp DEPS gpu)
 lichii_test(shader SOURCES shader.test.cpp DEPS gpu/shader/snx LINK SPIRV-Tools-static)
+lichii_test(shader_cases SOURCES shader_cases.test.cpp DEPS gpu/shader/snx LINK SPIRV-Tools-static)
+lichii_test(shader_cache SOURCES shader_cache.test.cpp DEPS gpu/shader/snx LINK SPIRV-Tools-static)
