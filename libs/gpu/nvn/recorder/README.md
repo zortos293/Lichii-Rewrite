@@ -46,6 +46,18 @@ written. Handles are opaque IDs, not guest or host pointers. A handle survives b
 but not explicit handle release, pool retirement over its ranges or a write into a charged range.
 Adding a window alone does not overwrite a recording.
 
+The immediate backend has no tiled cache or ZCull metadata. Its
+[cache actions and optimization hints](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1830-L1904)
+require an open command buffer but charge no command or control bytes. A tile
+flush is not a guest barrier. [Stencil cull criteria](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1961-L1969)
+do not set stencil tests. Even with color reduction enabled, the renderer
+blends normally instead of skipping work at an alpha threshold.
+
+Supported tile axes are independent [powers of two from 16 through 16384](https://github.com/devkitPro/deko3d/blob/373bfd43d8b2d805fa2eb7d406dbb823032df958/source/maxwell/gpu_3d_state.cpp#L292-L303).
+The recorder accepts byte-sized subtile overrides, with zero allowed only when disabled.
+The [Maxwell register fields](https://github.com/NVIDIA/open-gpu-doc/blob/9fdf5c4062007929d9f4e6cbad9c9771fe61b880/classes/3d/clb197.h)
+hold byte-sized stencil references, masks and thresholds for six color classes.
+
 The guest supplies `ImageResolver` to look up a texture and its optional
 [view](../texture/README.md#texture-views) **during** the call, while guest pages are pinned.
 `SetRenderTargets` reads an array of color view pointers and a direct depth view pointer.

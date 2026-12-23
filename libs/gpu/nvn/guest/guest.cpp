@@ -199,7 +199,18 @@ Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, 
                     const auto* pool = FindDescriptors(kind, address);
                     return pool ? std::optional{pool->Range()} : std::nullopt;
                 },
-                [this](u64 address, i32 stages) { return BindGraphics(address, stages); }},
+                [this](u64 address, i32 stages) { return BindGraphics(address, stages); },
+                [this](u64 address, u32 index) -> std::expected<void, Error> {
+                    const auto* program = FindProgram(address);
+                    if (!program) {
+                        return std::unexpected(Error::InvalidObject);
+                    }
+                    if (index >= program->stages.size() || !program->stages[index] ||
+                        program->stages[index]->subroutines) {
+                        return std::unexpected(Error::Unsupported);
+                    }
+                    return {};
+                }},
       resources_{mappings, memory}, replay_{renderer, resources_}, renderer_{renderer}, display_(display) {}
 
 u64 Guest::Address(Function fn) const {
@@ -554,6 +565,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         ++next_program_;
         return give(1);
     } else if constexpr (fn == ProgramFinalize || fn == ProgramSetSubroutineLinkage ||
+                         fn == ProgramSetSampleShading || fn == ProgramGetSubtileSize ||
                          fn == ProgramSetShaders || fn == ProgramSetShadersExt) {
         const auto address = args.p.address;
         if (!FindProgram(address)) {
@@ -564,6 +576,12 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                 return std::unexpected(Error::InvalidMemory);
             }
             programs_.erase(address);
+        } else if constexpr (fn == ProgramSetSampleShading) {
+            if (args.mode != 0) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == ProgramGetSubtileSize) {
+            return give(0);
         } else if constexpr (fn == ProgramSetShaders || fn == ProgramSetShadersExt) {
             const auto set =
                 programs_.at(address).SetShaders(memory_, resources_, address, next_program_, args.n,
@@ -1184,6 +1202,10 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::ProgramInitialize{});
     case ProgramFinalize:
         return route(a64::ProgramFinalize{});
+    case ProgramSetSampleShading:
+        return route(a64::ProgramSetSampleShading{});
+    case ProgramGetSubtileSize:
+        return route(a64::ProgramGetSubtileSize{});
     case ProgramSetShaders:
         return route(a64::ProgramSetShaders{});
     case ProgramSetShadersExt:

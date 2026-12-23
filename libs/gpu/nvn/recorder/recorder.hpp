@@ -280,6 +280,7 @@ using SyncResolver = std::function<Sync*(u64 address)>;
 using EventResolver = std::function<const PoolEvent*(u64 address)>;
 using DescriptorResolver = std::function<std::optional<DescriptorRange>(DescriptorKind, u64 address)>;
 using ProgramResolver = std::function<std::expected<BindProgram, Error>(u64 address, i32 stages)>;
+using SubroutineCheck = std::function<std::expected<void, Error>(u64 program, u32 stage)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;
@@ -310,10 +311,10 @@ class Recorder {
 public:
     explicit Recorder(Memory memory, RefillHandler refill = {}, ImageResolver image = {},
                       SyncResolver sync = {}, EventResolver event = {}, DescriptorResolver descriptors = {},
-                      ProgramResolver program = {})
+                      ProgramResolver program = {}, SubroutineCheck subroutines = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
           sync_{std::move(sync)}, event_{std::move(event)}, descriptors_{std::move(descriptors)},
-          program_{std::move(program)} {}
+          program_{std::move(program)}, subroutines_{std::move(subroutines)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -411,6 +412,7 @@ private:
     EventResolver event_;
     DescriptorResolver descriptors_;
     ProgramResolver program_;
+    SubroutineCheck subroutines_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;

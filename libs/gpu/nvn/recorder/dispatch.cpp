@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the ScarletNX contributors
 // Ported from nxnative (MIT), Copyright (c) 2026 seedds: dm/gfx/nvn/hle_nvn.c
+// NVN enum values: Copyright (c) 2020 h1k421 (MIT)
 #include "gpu/nvn/recorder/recorder.hpp"
 
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "base/unimplemented.hpp"
 #include "gpu/nvn/api/bindings.hpp"
@@ -256,6 +259,35 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidState);
         } else if constexpr (fn == CommandBufferEndRecording) {
             return End(buffer);
+        } else if constexpr (fn == CommandBufferSetTiledCacheAction) {
+            const auto action = static_cast<u32>(args.action);
+            if (action < 1 || action > 6) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetTiledCacheTileSize) {
+            const auto valid = [](i32 axis) {
+                return axis >= 16 && axis <= 16384 && std::has_single_bit(static_cast<u32>(axis));
+            };
+            if (!valid(args.w) || !valid(args.h)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferOverrideSubtileSize) {
+            if (!std::in_range<u8>(args.size) || (args.on && !args.size)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetColorReductionThresholds) {
+            if (args.format_class < 0 || args.format_class >= 6 || !std::in_range<u8>(args.conservative) ||
+                !std::in_range<u8>(args.aggressive)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetStencilCullCriteria) {
+            const auto func = static_cast<u32>(args.func);
+            if (func < 1 || func > 8 || !std::in_range<u8>(args.ref) || !std::in_range<u8>(args.mask)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetColorReductionEnable ||
+                             fn == CommandBufferSetZCullZF32CompressionEnable) {
+            return 0;
         } else if constexpr (fn == CommandBufferInsertDebugMarker ||
                              fn == CommandBufferInsertDebugMarkerDynamic ||
                              fn == CommandBufferInsertDebugMarkerStatic ||
@@ -610,6 +642,22 @@ Result Recorder::Execute(const Binding& args) {
                 return bind.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(bind.error());
             }
             return Append(buffer, *bind);
+        } else if constexpr (fn == CommandBufferSetProgramSubroutines) {
+            if (args.first < 0 || args.n <= 0 || args.n > 16384 ||
+                i64{args.first} + args.n - 1 > std::numeric_limits<i32>::max()) {
+                return Unsupported(fn);
+            }
+            const auto values = args.values.address;
+            constexpr auto last = std::numeric_limits<decltype(values)>::max();
+            if (!values || values % alignof(i32) ||
+                static_cast<u64>(args.n) * sizeof(i32) - 1 > last - values) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            const auto checked = subroutines_(args.program.address, static_cast<u32>(args.stage));
+            if (!checked) {
+                return checked.error() == Error::Unsupported ? Unsupported(fn)
+                                                             : std::unexpected(checked.error());
+            }
         } else if constexpr (fn == CommandBufferBindTexture) {
             return Append(buffer, BindTexture{static_cast<i32>(args.stage), args.slot, args.handle});
         } else if constexpr (fn == CommandBufferBindTextures || fn == CommandBufferBindTexturesDeferred ||
@@ -724,6 +772,14 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBeginRecording{}, a64::CommandBufferBeginRecording{});
     route(a32::CommandBufferIsRecording{}, a64::CommandBufferIsRecording{});
     route(a32::CommandBufferEndRecording{}, a64::CommandBufferEndRecording{});
+    route(a32::CommandBufferSetTiledCacheAction{}, a64::CommandBufferSetTiledCacheAction{});
+    route(a32::CommandBufferSetTiledCacheTileSize{}, a64::CommandBufferSetTiledCacheTileSize{});
+    route(a32::CommandBufferOverrideSubtileSize{}, a64::CommandBufferOverrideSubtileSize{});
+    route(a32::CommandBufferSetColorReductionEnable{}, a64::CommandBufferSetColorReductionEnable{});
+    route(a32::CommandBufferSetColorReductionThresholds{}, a64::CommandBufferSetColorReductionThresholds{});
+    route(a32::CommandBufferSetStencilCullCriteria{}, a64::CommandBufferSetStencilCullCriteria{});
+    route(a32::CommandBufferSetZCullZF32CompressionEnable{},
+          a64::CommandBufferSetZCullZF32CompressionEnable{});
     route(a32::CommandBufferInsertDebugMarker{}, a64::CommandBufferInsertDebugMarker{});
     route(a32::CommandBufferInsertDebugMarkerDynamic{}, a64::CommandBufferInsertDebugMarkerDynamic{});
     route(a32::CommandBufferInsertDebugMarkerStatic{}, a64::CommandBufferInsertDebugMarkerStatic{});
@@ -799,6 +855,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
     if (program_) {
         route(a32::CommandBufferBindProgram{}, a64::CommandBufferBindProgram{});
+    }
+    if (subroutines_) {
+        route(a32::CommandBufferSetProgramSubroutines{}, a64::CommandBufferSetProgramSubroutines{});
     }
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
     route(a32::CommandBufferBindTextures{}, a64::CommandBufferBindTextures{});
