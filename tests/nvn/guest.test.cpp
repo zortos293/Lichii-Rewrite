@@ -1690,7 +1690,7 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
                               {"BindBlendState", 0x480481040400ULL},
                               {"BindColorState", 0x8200ULL},
                               {"BindColorState", 0x7300ULL},
-                              {"BindPolygonState", 0x34ULL},
+                              {"BindPolygonState", 0x3cULL},
                               {"BindPolygonState", 0x1cULL},
                               {"BindDepthStencilState", 0ULL},
                               {"BindMultisampleState", 0x4000000000001ULL},
@@ -1702,6 +1702,34 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
     REQUIRE(m.arena->Write(state, std::array<u32, 2>{0x22, 0xff}));
     reject("BindVertexAttribState", 2, state);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("A64 polygon offsets apply only to the bound polygon mode", "[bind-state]") {
+    Machine m;
+    CreateTargets(m);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    m.Call("nvnCommandBufferSetPolygonOffsetClamp", {kCommand}, 1.5f);
+    for (u32 bits : {0x34u, 0x94u, 0x24u, 0x4cu, 0x14u}) {
+        REQUIRE(m.arena->Write(kBuilder, bits));
+        m.Call("nvnCommandBufferBindPolygonState", {kCommand, kBuilder});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Drain();
+    const auto& draws = m.trace.graphics;
+    REQUIRE(draws.size() == 5);
+    CHECK(draws[0].raster.polygon == PolygonMode::Fill);
+    CHECK(draws[0].raster.slope_factor == 0);
+    CHECK(draws[1].raster.slope_factor == 1.5f);
+    CHECK(draws[2].raster.slope_factor == 1.5f);
+    CHECK(draws[3].raster.slope_factor == 1.5f);
+    CHECK(draws[4].raster.slope_factor == 0);
 }
 
 TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmission", "[bind-state]") {

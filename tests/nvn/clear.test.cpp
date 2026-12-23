@@ -1826,6 +1826,9 @@ TEST_CASE_METHOD(TextureDrawFixture, "Unsupported DrawTexture submissions do not
     SECTION("The blit cannot bypass a scissor") {
         m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 0, 63, 64});
     }
+    SECTION("The blit cannot write a masked-out sample") {
+        m.Call("nvnCommandBufferSetSampleMask", {kCommand, 0xfffffffe});
+    }
     SECTION("An out-of-range coordinate cannot wrap") {
         REQUIRE(m.arena->Write(kDst, std::array{0.f, 0.f, 0x1p32f, 32.f}));
     }

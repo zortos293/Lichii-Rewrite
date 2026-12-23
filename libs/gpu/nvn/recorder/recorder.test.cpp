@@ -64,6 +64,34 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Stencil charges each selected face and raster setters retain their operands") {
+    Fixture<> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetStencilValueMask", 3, 0x1ff);
+    f.Cmd("SetStencilMask", 1, 0x130);
+    f.Cmd("SetStencilRef", 2, 0x13f);
+    f.Cmd("SetStencilRef", 0, 0x80);
+    f.Counts(16, 16);
+    f.Cmd("SetSampleMask", 0xfffffffe);
+    f.Run("nvnCommandBufferSetPolygonOffsetClamp", {{f.kBuffer}, {-2.f, 3.f, .125f}});
+    const auto invalid = f.recorder.Invoke("nvnCommandBufferSetStencilRef", Frame<u64>{{f.kBuffer, 4, 7}});
+    REQUIRE_FALSE(invalid);
+    CHECK(invalid.error() == Error::Unsupported);
+    f.Counts(16 + 16 + 24, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 6);
+    CHECK(std::get<SetStencil>((*list)[0]).value == 0xff);
+    CHECK(std::get<SetStencil>((*list)[1]).value == 0x30);
+    CHECK(std::get<SetStencil>((*list)[2]).value == 0x3f);
+    CHECK(std::get<SetSampleMask>((*list)[4]).mask == 0xfffffffe);
+    const auto& offset = std::get<SetPolygonOffsetClamp>(list->back());
+    CHECK(offset.factor == -2);
+    CHECK(offset.units == 3);
+    CHECK(offset.clamp == .125f);
+}
+
 TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
     Fixture<> f;
     f.Init();

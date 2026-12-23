@@ -213,6 +213,18 @@ struct BindPolygon {
     PolygonMode polygon;
     Cull cull;
     bool clockwise;
+    bool offset;
+};
+struct SetPolygonOffsetClamp {
+    f32 factor, units, clamp;
+};
+struct SetSampleMask {
+    u32 mask;
+};
+struct SetStencil {
+    enum class Field { CompareMask, WriteMask, Reference };
+    Field field;
+    u8 faces, value;
 };
 struct BindDepthStencil {
     DepthStencil state;
@@ -259,10 +271,11 @@ using Command =
                  UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor,
                  gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture,
                  SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
-                 BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
-                 SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
-                 DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl,
-                 DrawFeedback, SetRenderEnable, SetRenderCondition, ClearTexture, ClearBuffer>;
+                 BindPolygon, SetPolygonOffsetClamp, SetSampleMask, SetStencil, BindDepthStencil,
+                 BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
+                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart, ResetSamples,
+                 Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable, SetRenderCondition,
+                 ClearTexture, ClearBuffer>;
 
 enum class Error {
     UnknownFunction,

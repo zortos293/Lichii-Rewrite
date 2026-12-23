@@ -185,6 +185,12 @@ Depth operations require a depth attachment and stencil testing requires its ste
 [Inactive operations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L12742-L12759)
 are omitted only from the prepared draw. The queue retains the full bind.
 
+Stencil reference, compare mask and write mask persist independently for each face.
+Rebinding depth/stencil changes the tests and operations, not those values. A polygon
+bind controls whether the next draw uses the stored slope, units and clamp.
+[NVN units](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L695-L714)
+become twice that value in the raster state. Slope and clamp pass through unchanged.
+
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
 Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer
@@ -216,7 +222,7 @@ earlier writes. The renderer then selects just the indices each command fetches.
 using or replacing the guest program. Replay can lower a nearest, clamp-to-edge
 sample to a blit between disjoint single-level RGBA8 UNORM surfaces. This requires
 upper-left coordinates, whole in-bounds corners, a nonempty source, a scissor
-covering the destination and no fragment operations that would change the copy.
+covering the destination, sample zero enabled and no fragment operations that would change the copy.
 Source axes can run backwards. A nonpositive destination size draws nothing.
 Unsupported cases fail submission instead of dropping masks, clipping or filtering.
 The [reference raster path](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17167-L17181)

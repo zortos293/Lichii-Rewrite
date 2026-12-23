@@ -334,6 +334,27 @@ Result Recorder::Execute(const Binding& args) {
                 return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
             }
             return Append(buffer, std::move(*state));
+        } else if constexpr (fn == CommandBufferSetStencilValueMask || fn == CommandBufferSetStencilMask ||
+                             fn == CommandBufferSetStencilRef) {
+            const auto faces = static_cast<u32>(args.face);
+            if (faces > 3) {
+                return Unsupported(fn);
+            }
+            using enum SetStencil::Field;
+            if constexpr (fn == CommandBufferSetStencilRef) {
+                return Append(buffer,
+                              SetStencil{Reference, static_cast<u8>(faces), static_cast<u8>(args.ref)});
+            } else {
+                constexpr auto field = fn == CommandBufferSetStencilMask ? WriteMask : CompareMask;
+                return Append(buffer, SetStencil{field, static_cast<u8>(faces), static_cast<u8>(args.mask)});
+            }
+        } else if constexpr (fn == CommandBufferSetSampleMask) {
+            return Append(buffer, SetSampleMask{static_cast<u32>(args.mask)});
+        } else if constexpr (fn == CommandBufferSetPolygonOffsetClamp) {
+            if (!std::isfinite(args.factor) || !std::isfinite(args.units * 2) || !std::isfinite(args.clamp)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetPolygonOffsetClamp{args.factor, args.units, args.clamp});
         } else if constexpr (fn == CommandBufferDrawTexture) {
             const auto destination = memory_.Read<std::array<f32, 4>>(args.dst.address);
             const auto source = memory_.Read<std::array<f32, 4>>(args.src.address);
@@ -741,6 +762,11 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});
     route(a32::CommandBufferBindPolygonState{}, a64::CommandBufferBindPolygonState{});
     route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
+    route(a32::CommandBufferSetStencilValueMask{}, a64::CommandBufferSetStencilValueMask{});
+    route(a32::CommandBufferSetStencilMask{}, a64::CommandBufferSetStencilMask{});
+    route(a32::CommandBufferSetStencilRef{}, a64::CommandBufferSetStencilRef{});
+    route(a32::CommandBufferSetSampleMask{}, a64::CommandBufferSetSampleMask{});
+    route(a32::CommandBufferSetPolygonOffsetClamp{}, a64::CommandBufferSetPolygonOffsetClamp{});
     route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
