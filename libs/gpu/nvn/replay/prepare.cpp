@@ -457,6 +457,7 @@ struct Builder {
     }
 
     Status Record(const BindMultisample& bind) {
+        queue.multisample = bind;
         queue.raster.alpha_to_coverage = bind.alpha_to_coverage;
         return {};
     }
@@ -624,6 +625,10 @@ struct Builder {
             }
         }
         draw.raster = queue.raster;
+        if (queue.multisample.samples > 1 || (draw.state.color && draw.state.color->image.samples != 1)) {
+            Unimplemented("nvnCommandBufferDraw multisample");
+            return std::unexpected(InvalidCommand);
+        }
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
@@ -819,6 +824,10 @@ struct Builder {
         if (!state.color) {
             return std::unexpected(MissingResource);
         }
+        const auto& ms = queue.multisample;
+        if (std::max(1u, ms.samples) != state.color->image.samples || (ms.samples > 1 && !ms.enabled)) {
+            return std::unexpected(InvalidCommand);
+        }
         const auto format = state.color->image.format;
         if ((format == Format::Rgba8Unorm && !std::holds_alternative<std::array<f32, 4>>(clear.value)) ||
             (format == Format::Rgba8Uint && !std::holds_alternative<std::array<u32, 4>>(clear.value)) ||
@@ -897,7 +906,7 @@ struct Builder {
         }
         const auto& color = *state.color;
         const auto to = BlitBounds(draw.destination, color.image);
-        if (!to) {
+        if (!to || queue.multisample.samples > 1) {
             return UnsupportedTextureDraw();
         }
         const auto [x0, y0, x1, y1] = draw.destination;

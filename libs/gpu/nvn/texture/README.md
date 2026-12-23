@@ -53,7 +53,14 @@ inferred array stride. For a 64×64 RGBA8 target the three-level chain occupies
 Supported storage is single-sample RGBA8, RGBA8UI, RGBA8I, BGRA8 and D32F, block-linear 1D, 2D, 2D array or
 3D, or pitched 2D. Display is a storage flag, not presentation. Builder queries can round-trip
 other state, including a GL name and packaged data pointer. Initialization refuses GL imports,
-packaged data uploads, compression metadata, stencil mode and sparse or multisampled images.
+packaged data uploads, compression metadata, stencil mode and sparse images.
+
+For four samples use the 2D multisample target, RGBA8 UNORM, one level and default
+storage flags. The view keeps the logical extent. Each pixel occupies a
+[2×2 grid of samples](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tex.c#L121-L131).
+The expanded row count selects the block height. A 16×16 texture uses 4,096 bytes
+at 512-byte alignment. Only clears and color resolves use these surfaces.
+View overrides, descriptors, CPU texel access and NvRm export remain unsupported.
 
 `TextureGetNvRmSurfaceNVX` writes the 0x58-byte level-zero description for RGBA8 and
 BGRA8 UNORM only, including pitch, GOB height, pool offset and the API 55 color code. The size is

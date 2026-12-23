@@ -104,6 +104,15 @@ An empty area or zero mask leaves the generation unchanged. Resolve the image
 again before a subsequent clear or image-to-buffer copy. Integer readback copies
 the raw bytes without normalization.
 
+For block-linear four-sample RGBA8 UNORM, `Clear` doubles both dimensions and
+the clipped rectangle. The resulting single-sample Vulkan image holds every
+sample separately. The expanded extent must fit the host framebuffer limits.
+`Copy` reserves the 4× to 1× pair for full, unfiltered resolves between
+disjoint equal-size surfaces. It waits for earlier writes, unpacks the source,
+averages each 2×2 group per channel and rounds ties to even. It repacks into
+the previous destination bytes to preserve padding, then writes through the
+memory tracker. This path does not support multisample draws or depth resolves.
+
 Draws load both attachments from disjoint guest ranges. A full depth clear changes
 only D32Float, and a color clear changes only RGBA8. Both images stay alive until
 the draw fence signals. A draw with depth writes disabled can test against the

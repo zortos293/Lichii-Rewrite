@@ -38,7 +38,7 @@ auto ReadColor(const Memory& memory, GuestPointer<Word, const Channel> rgba) {
 }
 
 std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver& resolve, u64 texture,
-                                                u64 view, Format format) {
+                                                u64 view, Format format, u32 samples = 1) {
     if (!resolve) {
         return Unsupported(fn);
     }
@@ -56,12 +56,50 @@ std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver
         format == Format::Rgba8Unorm &&
         (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferCopyTextureToBuffer) &&
         (value.format == Format::Rgba8Uint || value.format == Format::Rgba8Sint);
-    if ((!integer_color && value.format != format) || value.samples != 1 || value.levels != 1 ||
+    const bool multisample_color =
+        value.samples == 4 && value.format == Format::Rgba8Unorm &&
+        (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferClearTexture);
+    if ((!integer_color && value.format != format) || (value.samples != samples && !multisample_color) ||
+        (value.samples == 4 && !std::holds_alternative<BlockLinear>(value.layout)) || value.levels != 1 ||
         value.base_layer || value.base_mip ||
         (!buffer_copy && (value.extent.depth != 1 || value.layers != 1))) {
         return Unsupported(fn);
     }
     return image;
+}
+
+std::expected<CopyImages, Error> Downsample(Function fn, const Memory& memory, const ImageResolver& resolve,
+                                            u64 source, u64 source_view, u64 destination,
+                                            u64 destination_view) {
+    const auto endpoint = [&](u64 texture, u64 view,
+                              u32 samples) -> std::expected<Pinned<ImageRegion>, Error> {
+        auto image = Surface(fn, resolve, texture, view, Format::Rgba8Unorm, samples);
+        if (!image) {
+            return std::unexpected(image.error());
+        }
+        if (view && memory.Read<u8>(view) != 0) {
+            return Unsupported(fn);
+        }
+        const auto extent = image->value.extent;
+        return Pinned<ImageRegion>{{image->value, {0, 0, extent.width, extent.height}},
+                                   std::move(image->owner)};
+    };
+    auto from = endpoint(source, source_view, 4);
+    if (!from) {
+        return std::unexpected(from.error());
+    }
+    auto to = endpoint(destination, destination_view, 1);
+    if (!to) {
+        return std::unexpected(to.error());
+    }
+    const auto& a = from->value.image;
+    const auto& b = to->value.image;
+    if (a.extent != b.extent ||
+        (a.storage.pool == b.storage.pool && a.storage.offset < b.storage.offset + b.storage.size &&
+         b.storage.offset < a.storage.offset + a.storage.size)) {
+        return Unsupported(fn);
+    }
+    return CopyImages{std::move(*from), std::move(*to), false, false};
 }
 
 std::expected<Pinned<ImageRegion>, Error>
@@ -480,7 +518,8 @@ Result Recorder::Execute(const Binding& args) {
                 }
                 const auto& a = targets.color.value.storage;
                 const auto& b = depth->value.storage;
-                if (targets.color.value.extent != depth->value.extent ||
+                if (targets.color.value.samples != depth->value.samples ||
+                    targets.color.value.extent != depth->value.extent ||
                     (a.pool == b.pool && a.offset < b.offset + b.size && b.offset < a.offset + a.size)) {
                     return Unsupported(fn);
                 }
@@ -594,6 +633,20 @@ Result Recorder::Execute(const Binding& args) {
                 return Append(buffer,
                               CopyBufferImage{Readback, args.dst, std::move(*image), args.flags != 0});
             }
+        } else if constexpr (fn == CommandBufferDownsample || fn == CommandBufferTiledDownsample ||
+                             fn == CommandBufferDownsampleTextureView ||
+                             fn == CommandBufferTiledDownsampleTextureView) {
+            u64 sv{}, dv{};
+            if constexpr (fn == CommandBufferDownsampleTextureView ||
+                          fn == CommandBufferTiledDownsampleTextureView) {
+                sv = args.sv.address;
+                dv = args.dv.address;
+            }
+            auto copy = Downsample(fn, memory_, image_, args.s.address, sv, args.d.address, dv);
+            if (!copy) {
+                return std::unexpected(copy.error());
+            }
+            return Append(buffer, std::move(*copy));
         } else if constexpr (fn == CommandBufferCopyTextureToTexture) {
             if (args.flags & ~(kMirrorX | kMirrorY)) {
                 return Unsupported(fn);
@@ -825,6 +878,10 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferCopyBufferToBuffer{}, a64::CommandBufferCopyBufferToBuffer{});
     route(a32::CommandBufferCopyBufferToTexture{}, a64::CommandBufferCopyBufferToTexture{});
     route(a32::CommandBufferCopyTextureToTexture{}, a64::CommandBufferCopyTextureToTexture{});
+    route(a32::CommandBufferDownsample{}, a64::CommandBufferDownsample{});
+    route(a32::CommandBufferDownsampleTextureView{}, a64::CommandBufferDownsampleTextureView{});
+    route(a32::CommandBufferTiledDownsample{}, a64::CommandBufferTiledDownsample{});
+    route(a32::CommandBufferTiledDownsampleTextureView{}, a64::CommandBufferTiledDownsampleTextureView{});
     route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
     if (program_) {
         route(a32::CommandBufferBindProgram{}, a64::CommandBufferBindProgram{});
