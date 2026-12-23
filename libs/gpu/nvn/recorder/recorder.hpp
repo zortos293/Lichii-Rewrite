@@ -71,6 +71,24 @@ struct DrawElementsInstanced {
     DrawElementsBaseVertex draw;
     i32 base_instance, instances;
 };
+struct DrawIndirect {
+    struct Indices {
+        i32 type;
+        u64 address;
+    };
+    struct Count {
+        u64 address;
+        i32 max;
+        i64 stride;
+    };
+    i32 primitive;
+    u64 arguments;
+    std::optional<Indices> indices{};
+    std::optional<Count> count{};
+};
+struct SetPrimitiveRestart {
+    std::optional<u32> index;
+};
 struct DispatchCompute {
     i32 x, y, z;
 };
@@ -203,7 +221,7 @@ using Command =
                  SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
                  BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
                  BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
-                 DrawArraysInstanced, DrawElementsInstanced>;
+                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart>;
 
 enum class Error {
     UnknownFunction,

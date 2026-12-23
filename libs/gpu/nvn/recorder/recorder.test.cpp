@@ -286,6 +286,56 @@ TEST_CASE("Both A32 instanced draws require the final stack word and write only 
     CHECK(f.memory.Read<u32>(f.kCommands + 76) == 0xbadbad00u);
 }
 
+TEST_CASE("A32 indirect arguments retain full addresses and the signed stride") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    const u32 stack[]{0x1234, 0x56, 0x2000, 0x78, 0x3000, 0x9a, 3, 24};
+    Frame<u32> draw{{f.kBuffer, 4, 1}};
+    draw.stack = std::as_bytes(std::span{stack}).first(31);
+    auto result = f.recorder.Invoke("nvnCommandBufferMultiDrawElementsIndirectCount", draw);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == Error::ShortStack);
+    f.Counts(0, 16);
+    draw.stack = std::as_bytes(std::span{stack});
+    f.Run("nvnCommandBufferMultiDrawElementsIndirectCount", draw);
+    f.Run("nvnCommandBufferDrawArraysIndirect", {{f.kBuffer, 4, 0x4000, 0xbc}});
+    f.Counts(104, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    const auto& indexed = std::get<DrawIndirect>(list->front());
+    REQUIRE(indexed.indices);
+    CHECK(indexed.indices->address == 0x5600001234);
+    CHECK(indexed.arguments == 0x7800002000);
+    REQUIRE(indexed.count);
+    CHECK(indexed.count->address == 0x9a00003000);
+    CHECK(indexed.count->max == 3);
+    CHECK(indexed.count->stride == 24);
+    const auto& arrays = std::get<DrawIndirect>(list->back());
+    CHECK_FALSE(arrays.indices);
+    CHECK_FALSE(arrays.count);
+    CHECK(arrays.arguments == 0xbc00004000);
+}
+
+TEST_CASE("Counted draws with no capacity leave room for restart state") {
+    Fixture<u64> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferMultiDrawArraysIndirectCount", {{f.kBuffer, 4, 0, 0, 0, 16}});
+    f.Run("nvnCommandBufferMultiDrawElementsIndirectCount", {{f.kBuffer, 4, 1, 0, 0, 0, ~0u, 20}});
+    f.Counts(0, 16);
+    f.Cmd("SetPrimitiveRestart", 1, ~0u);
+    f.Counts(12, 16);
+    f.Cmd("SetPrimitiveRestart", 0, 64);
+    f.Counts(16, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    CHECK(std::get<SetPrimitiveRestart>(list->front()).index == ~0u);
+    CHECK_FALSE(std::get<SetPrimitiveRestart>(list->back()).index);
+}
+
 TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 command bytes") {
     Fixture<u32> f;
     f.Init();

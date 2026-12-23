@@ -86,6 +86,12 @@ and its header do not fit in 24 bytes, so the recorder keeps that record in owne
 an instance count. They charge [32 and 44 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2295-L2377)
 respectively. Both fit inline. The indexed form keeps the signed base vertex separate.
 
+Indirect draws record GPU addresses, not the command or count words. The
+[single and counted forms](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2316-L2363)
+charge 48 bytes for arrays and 56 for elements. A nonpositive maximum records nothing.
+The stride is a signed pointer-sized argument on each ABI. Enabling primitive restart
+charges 12 bytes, disabling it four.
+
 `CommandBufferBind*State` reads the whole [guest object](../guest/README.md#fixed-function-and-vertex-state)
 or array before charging the command buffer. The recording owns the decoded values. Editing a
 state, reusing its stack address or changing an immediate array cannot change the list.
