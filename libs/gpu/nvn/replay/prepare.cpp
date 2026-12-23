@@ -98,7 +98,8 @@ struct Builder {
             if (queue.stages) {
                 const auto& [vertex, fragment] = *queue.stages;
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
-                    state.color->image.format != Format::Rgba8Unorm || state.depth || !state.viewport ||
+                    state.color->image.format != Format::Rgba8Unorm ||
+                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport ||
                     command.indices) {
                     return std::unexpected(MissingResource);
                 }

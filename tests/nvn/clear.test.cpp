@@ -797,6 +797,41 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith scene stages need descripto
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 draws inherit the bound program and D32F target together") {
+    constexpr u64 kDepthOffset = 0x2000;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x40});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 6});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x34});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, kDepthOffset});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 1.f);
+    m.Call("nvnDepthStencilStateSetDefaults", {kBuilder});
+    m.Call("nvnDepthStencilStateSetDepthTestEnable", {kBuilder, 1});
+    m.Call("nvnCommandBufferBindDepthStencilState", {kCommand, kBuilder});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 2);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+            REQUIRE(m.arena->Read<f32>(kStorage + kDepthOffset + y * 128 + x * 4) == (inside ? 0.f : 1.f));
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two translated Maxwell triangles") {
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
