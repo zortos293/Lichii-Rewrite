@@ -116,7 +116,9 @@ struct Guest::Run {
     Clock::time_point started = Clock::now();
 };
 
-Guest::Guest(LxSurface surface) : surface_(surface) {}
+Guest::Guest(LxSurface surface, WindowPolicy policy)
+    : surface_(surface),
+      require_window_(surface.kind != LX_SURFACE_NONE && policy == WindowPolicy::RequireIfRequested) {}
 Guest::~Guest() = default;
 
 std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service::ServiceRegistry> services,
@@ -201,6 +203,9 @@ std::optional<Fatal> Guest::StartImage(os::loader::Loaded image,
     if (!services) {
         return Fatal{FatalKind::EmulatorError, "Missing guest services", {}};
     }
+    if (require_window_ && !image.thunk_base) {
+        return Fatal{FatalKind::CannotLoad, "Windowed execution requires an NVN bootstrap export", {}};
+    }
     snapshot_.title_name = image.title.process.name;
     snapshot_.title_id = image.title.process.program_id;
     for (const auto& module : image.modules) {
@@ -261,7 +266,9 @@ std::optional<Fatal> Guest::Join() {
         const auto elapsed = Clock::now() - run_->started;
         snapshot_.played_ms +=
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
-        if (auto error = run_->guest.HostError(); !error.empty()) {
+        if (require_window_ && run_->graphics.Closed()) {
+            failure_ = Fatal{FatalKind::EmulatorError, "Presentation window closed before guest exit", {}};
+        } else if (auto error = run_->guest.HostError(); !error.empty()) {
             failure_ = Fatal{FatalKind::EmulatorError, "Guest host call failed", std::move(error)};
         } else if (auto fault = run_->guest.Fault()) {
             failure_ = Fatal{FatalKind::GuestCrash, std::string{FaultName(fault->kind)},

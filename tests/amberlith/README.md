@@ -31,6 +31,20 @@ verifies the NRO hash before launching, writes `sdmc/amberlith/mode` without `ho
 15 minutes for guest exit and requires a successful process and `core: real` session. It reads
 only `sdmc/amberlith/runs/21c75b5/report.jsonl` from that run.
 
+The CLI defaults to headless. Use `run --windowed` for NVN window cases. For example, on
+Linux with Xvfb and Mesa lavapipe:
+
+```sh
+VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
+  xvfb-run -a -s '-noreset -screen 0 1280x720x24' \
+  python3 tests/amberlith/amberlith.py run --group nvn --windowed --nro "/tmp/$asset" \
+    --out build/linux/amberlith-nvn build/linux/apps/run/lichii-run
+```
+
+This selects a [presentation window](../../apps/run/README.md#nvn-presentation) on the worker.
+It does not change the mode, reference or comparison. On a Wayland desktop, set
+`WAYLAND_DISPLAY=/nonexistent` and unset `WAYLAND_SOCKET` to force X11 for this example.
+
 After a guest CPU fault inside a case, the CLI can relaunch this exact NRO with the same
 in-memory card. Amberlith itself resumes from the journal and records the skipped case. As in
 [the pinned runner](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/docs/Emulator.md#L30-L47),

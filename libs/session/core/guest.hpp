@@ -17,6 +17,7 @@ class ServiceRegistry;
 namespace lichii::session {
 
 enum class GuestInput { Nro, Amberlith, ExeFs };
+enum class WindowPolicy { Optional, RequireIfRequested };
 
 struct GuestOptions {
     u32 memory_gb = 4;
@@ -25,7 +26,7 @@ struct GuestOptions {
 
 class Guest {
 public:
-    explicit Guest(LxSurface surface = {});
+    explicit Guest(LxSurface surface = {}, WindowPolicy policy = WindowPolicy::Optional);
     ~Guest();
 
     std::optional<Fatal> Start(const Boot& boot, std::shared_ptr<os::service::ServiceRegistry> services,
@@ -43,6 +44,7 @@ private:
                                     std::shared_ptr<os::service::ServiceRegistry> services);
     struct Run;
     LxSurface surface_;
+    bool require_window_;
     std::vector<u8> source_;
     u32 memory_gb_{};
     bool amberlith_ = false;

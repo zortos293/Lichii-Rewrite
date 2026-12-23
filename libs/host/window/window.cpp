@@ -17,7 +17,10 @@ OpenResult Open(const LxSurface& surface) {
     case LX_SURFACE_X11:
         return OpenX11(surface);
     case LX_SURFACE_OWN_WINDOW:
-        return OpenWayland(surface);
+        if (auto window = OpenWayland(surface)) {
+            return window;
+        }
+        return OpenX11(surface);
 #elif defined(_WIN32)
     case LX_SURFACE_WIN32:
     case LX_SURFACE_OWN_WINDOW:

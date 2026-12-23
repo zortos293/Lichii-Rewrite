@@ -5,7 +5,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   lichii_program(test-window-x11 SOURCES x11.test.cpp DEPS host/window LINK Catch2::Catch2WithMain)
   add_test(NAME tests/host/window/x11 COMMAND xvfb-run -a -s "-noreset -screen 0 1280x800x24"
-    $<TARGET_FILE:test-window-x11>)
+    "${CMAKE_COMMAND}" -E env --unset=WAYLAND_SOCKET WAYLAND_DISPLAY=/nonexistent $<TARGET_FILE:test-window-x11>)
 
   lichii_program(test-window-wayland SOURCES wayland.test.cpp DEPS host/window
     LINK Catch2::Catch2WithMain PNG::PNG)
