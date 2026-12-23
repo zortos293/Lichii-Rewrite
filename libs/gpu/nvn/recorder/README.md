@@ -67,6 +67,11 @@ resolve at submission. A successful row-stride setter updates that command buffe
 getter and records a state change for replay. Zero means packed. The adapter rejects
 negative strides and values above the signed 32-bit getter limit.
 
+[`DrawTexture`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2418-L2428)
+charges 48 bytes: the eight-byte header, a combined texture and sampler handle,
+and two rectangles of four floats. Recording copies the destination pixel corners
+and source texel corners. [Replay](../replay/README.md#coverage) resolves the handle.
+
 Charges follow the reference's aligned records, not hardware measurements:
 24 bytes for a row-stride setter, 32 for buffer copies, 120 for transfers between
 a buffer and an image, and 200 for two images. Each image snapshot costs 40 bytes.

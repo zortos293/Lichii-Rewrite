@@ -4,8 +4,11 @@
 #include "gpu/nvn/replay/batch.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
+
+#include "base/unimplemented.hpp"
 
 namespace lichii::gpu::nvn::detail {
 namespace {
@@ -69,6 +72,31 @@ void SetTargets(Rendering& state, const SetRenderTargets& targets) {
         state.depth.reset();
         state.depth_owner.reset();
     }
+}
+
+Status UnsupportedTextureDraw() {
+    Unimplemented("nvnCommandBufferDrawTexture");
+    return std::unexpected(InvalidCommand);
+}
+
+std::optional<Rect> BlitBounds(const std::array<f32, 4>& corners, const ImageView& image) {
+    if (image.format != Format::Rgba8Unorm || image.extent.depth != 1 || image.samples != 1 ||
+        image.layers != 1 || image.levels != 1 || image.base_layer || image.base_mip) {
+        return {};
+    }
+    for (const auto value : corners) {
+        if (!(value >= 0 && value <= static_cast<f64>(std::numeric_limits<i32>::max())) ||
+            value != std::trunc(value)) {
+            return {};
+        }
+    }
+    const auto [x0, y0, x1, y1] = corners;
+    const auto [left, right] = std::minmax({static_cast<u32>(x0), static_cast<u32>(x1)});
+    const auto [top, bottom] = std::minmax({static_cast<u32>(y0), static_cast<u32>(y1)});
+    if (right > image.extent.width || bottom > image.extent.height) {
+        return {};
+    }
+    return Rect{static_cast<i32>(left), static_cast<i32>(top), right - left, bottom - top};
 }
 
 struct Builder {
@@ -676,6 +704,59 @@ struct Builder {
         return {};
     }
 
+    Status Record(const DrawTexture& draw) {
+        if (!state.color) {
+            return std::unexpected(MissingResource);
+        }
+        const auto& color = *state.color;
+        const auto to = BlitBounds(draw.destination, color.image);
+        if (!to) {
+            return UnsupportedTextureDraw();
+        }
+        const auto [x0, y0, x1, y1] = draw.destination;
+        if (x0 >= x1 || y0 >= y1) {
+            return {};
+        }
+        if (!inputs.upper_left || queue.blend.value_or(color.blend) ||
+            queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
+            queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
+            (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||
+                             queue.depth_stencil.stencil_test))) {
+            return UnsupportedTextureDraw();
+        }
+        if (state.viewport && state.viewport->scissor) {
+            const auto [x, y, width, height] = *state.viewport->scissor;
+            if (x > to->x || y > to->y || i64{x} + width < i64{to->x} + to->width ||
+                i64{y} + height < i64{to->y} + to->height) {
+                return UnsupportedTextureDraw();
+            }
+        }
+        auto texture = resources.Texture(draw.handle, Pools());
+        if (!texture || !texture->owner || !texture->value.description) {
+            return std::unexpected(MissingResource);
+        }
+        const auto& sampler = *texture->value.description;
+        const auto& image = texture->value.image;
+        const auto from = BlitBounds(draw.source, image);
+        if (!from || !from->width || !from->height || sampler.min_filter != SamplerFilter::Nearest ||
+            sampler.mag_filter != SamplerFilter::Nearest || sampler.mip_filter != SamplerMipFilter::None ||
+            sampler.address_u != SamplerAddress::ClampToEdge ||
+            sampler.address_v != SamplerAddress::ClampToEdge) {
+            return UnsupportedTextureDraw();
+        }
+        const auto& src = image.storage;
+        const auto& dst = color.image.storage;
+        if (src.pool == dst.pool && src.offset < dst.offset + dst.size &&
+            dst.offset < src.offset + src.size) {
+            return std::unexpected(InvalidCommand);
+        }
+        const auto [u0, v0, u1, v1] = draw.source;
+        return Record(CopyImages{{{image, *from}, std::move(texture->owner)},
+                                 {{color.image, *to}, state.color_owner},
+                                 u0 > u1,
+                                 v0 > v1});
+    }
+
     Status Record(const CopyImages& copy) {
         batch.leases.push_back(copy.source.owner);
         batch.leases.push_back(copy.destination.owner);
@@ -712,6 +793,25 @@ struct Builder {
             return std::unexpected(InvalidCommand);
         }
         batch.commands.emplace_back((barrier.bits & 0xf0) ? BarrierKind::All : BarrierKind::Order);
+        return {};
+    }
+
+    Status Record(ResetSamples reset) {
+        batch.commands.emplace_back(reset);
+        return {};
+    }
+
+    Status Record(const Report& report) {
+        const auto size = std::holds_alternative<Counter>(report.source) ? sizeof(CounterData) : sizeof(u32);
+        const auto buffer = Buffer(report.address, size);
+        if (!buffer) {
+            return std::unexpected(buffer.error());
+        }
+        const auto target = resources.ReportAddress(buffer->value);
+        if (!target) {
+            return std::unexpected(InvalidMemory);
+        }
+        batch.commands.emplace_back(WriteReport{buffer->value, *target, report.source});
         return {};
     }
 

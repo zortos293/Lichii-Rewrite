@@ -428,6 +428,24 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         }
         constexpr bool alone = fn == DeviceGetSeparateTextureHandle || fn == DeviceGetTexelFetchHandle;
         return give(texture | (u64{sampler} << 20) | (u64{alone} << 32));
+    } else if constexpr (fn == DeviceGetCurrentTimestampInNanoseconds ||
+                         fn == DeviceGetTimestampInNanoseconds) {
+        if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn == DeviceGetTimestampInNanoseconds) {
+            const auto data = memory_.Read<CounterData>(args.counter.address);
+            if (!data) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return give(Nanoseconds(data->ticks));
+        } else {
+            const auto ns = renderer_.TimestampNanoseconds();
+            if (!ns) {
+                return Unsupported(fn);
+            }
+            return give(Nanoseconds(GraphicsTicks(*ns)));
+        }
     } else if constexpr (fn == DeviceGetInteger) {
         if (args.d.address && !Device(args.d.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -1101,6 +1119,10 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::DeviceGetTexelFetchHandle{});
     case DeviceGetImageHandle:
         return route(a64::DeviceGetImageHandle{});
+    case DeviceGetCurrentTimestampInNanoseconds:
+        return route(a64::DeviceGetCurrentTimestampInNanoseconds{});
+    case DeviceGetTimestampInNanoseconds:
+        return route(a64::DeviceGetTimestampInNanoseconds{});
     case DeviceGetInteger:
         return route(a64::DeviceGetInteger{});
     case SetExternalDebuggerEnabledNVX:

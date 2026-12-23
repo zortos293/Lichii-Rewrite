@@ -44,6 +44,7 @@ VulkanRenderer::Create(std::unique_ptr<Device> device, std::unique_ptr<memory::T
     VkFenceCreateInfo fence{};
     fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     result->fence_ = CreateHandle<VkFence>("renderer fence", api.vkCreateFence, handle, &fence, nullptr);
+    result->CreateQueries();
     return result;
 } catch (const Error& error) {
     return std::unexpected(error);
@@ -54,6 +55,8 @@ VulkanRenderer::~VulkanRenderer() {
     if (buffers_) {
         LandWrites({});
     }
+    device_->Api().vkDestroyQueryPool(device_->Handle(), timestamps_, nullptr);
+    device_->Api().vkDestroyQueryPool(device_->Handle(), occlusion_, nullptr);
     device_->Api().vkDestroyFence(device_->Handle(), fence_, nullptr);
     device_->Api().vkDestroyCommandPool(device_->Handle(), pool_, nullptr);
 }
@@ -82,6 +85,10 @@ void VulkanRenderer::Drain() {
               "wait for renderer");
         pending_ = false;
         quad_indices_.reset();
+        if (sample_queue_) {
+            samples_[*sample_queue_] += QueryResult(occlusion_);
+            sample_queue_.reset();
+        }
         if (target_) {
             target_->Commit(*buffers_);
             target_.reset();
@@ -262,9 +269,8 @@ void VulkanRenderer::Copy(const CopyCall& call) {
             const auto& to = std::get<ImageRegion>(call.destination);
             check(from);
             check(to);
-            if (from.image.extent.depth != 1 || to.image.extent.depth != 1 || call.buffer_row_stride ||
-                from.region.width != to.region.width || from.region.height != to.region.height) {
-                throw Error{"unscaled image copy", VK_ERROR_FEATURE_NOT_PRESENT};
+            if (from.image.extent.depth != 1 || to.image.extent.depth != 1 || call.buffer_row_stride) {
+                throw Error{"2D image blit", VK_ERROR_FEATURE_NOT_PRESENT};
             }
             BeginTarget(to.image, 0);
             copy_source_ = std::make_unique<Target>(*device_);

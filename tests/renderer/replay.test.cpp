@@ -145,6 +145,20 @@ struct Fixture final : nvn::Resources {
     }
 };
 
+TEST_CASE("A narrow GPU clock counts short wraps but refuses ambiguous timestamp intervals") {
+    using namespace std::chrono_literals;
+    constexpr vk::TimestampClock::Time start{};
+    constexpr u64 wrap = u64{1} << 36;
+    vk::TimestampClock clock{36, 1.f};
+    REQUIRE(clock.Read(wrap - 5, start, start + 1ns) == 0);
+    CHECK(clock.Read(3, start + 7ns, start + 9ns) == 8);
+    CHECK_FALSE(clock.Read(70'000'000'003 - wrap, start + 70s, start + 70s + 1ns));
+    CHECK_FALSE(clock.Read(70'000'000'004 - wrap, start + 70s + 1ns, start + 70s + 2ns));
+    vk::TimestampClock slow{36, 2.f};
+    REQUIRE(slow.Read(0, start, start + 3ns) == 0);
+    CHECK(slow.Read(35'000'000'000, start + 70s, start + 70s + 1ns) == 70'000'000'000);
+}
+
 TEST_CASE("Recorded Switch 1 uniform update and depth clear retire after Vulkan writeback") {
     Fixture f;
     const std::array waits{Submission{kProducer, SubmissionId{1}}};

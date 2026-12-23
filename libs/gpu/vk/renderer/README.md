@@ -41,6 +41,19 @@ staging, Vulkan readback, fence wait, invalidation, conversion and a generation-
 G6 write. G6 handles buffer copies and their fences. A failed command stops the renderer.
 Do not retire failed work. Drain or stop the device before discarding replay's leases.
 
+On devices with `occlusionQueryPrecise`, each draw runs inside a precise occlusion
+query. `Drain` reads the completed result into the issuing queue's total before the
+next draw reuses the slot. No query spans a render pass boundary. Devices without
+precise queries can draw but cannot supply sample counts.
+
+Clock reads submit a timestamp on the graphics queue after prior work drains. The
+first reading sets the origin. Subsequent readings use differences modulo the queue's
+`timestampValidBits` and `timestampPeriod` in nanoseconds per tick. If the interval
+from the previous submission to this fence could include a whole counter period,
+the clock refuses the ambiguous reading and all later ones. The steady clock only
+bounds this interval; all reported times come from GPU ticks. Zero valid bits
+means no clock. Each read waits for a fence.
+
 Registration accepts whole words from 0 through 128 bytes. It does not reflect SPIR-V.
 Supply the same number of bytes on every draw. The pinned translator's
 [default Maxwell graphics layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/pipeline.c#L691-L697)
@@ -86,9 +99,10 @@ image before a Vulkan buffer-to-image copy. Readback copies the rectangle into p
 staging, then writes only the guest texels after its fence, optionally reversing Y.
 For a 3D image, staging holds the whole mip. Upload changes one slice before sending
 the volume to Vulkan. Readback selects one slice with the image's Z offset.
-Equal-sized image rectangles use a nearest Vulkan blit with optional X and Y source
-reversal. Both images stay alive through completion. No scaling, filtered copies,
-mirrored uploads or X-mirrored readbacks.
+Image rectangles use a nearest Vulkan blit with optional scaling and X and Y
+source reversal. Both images stay alive through completion. NVN texture copies
+still require equal extents. `DrawTexture` can scale a source rectangle.
+No linear filtering, mirrored uploads or X-mirrored readbacks.
 
 ### Vertex streams and viewport
 

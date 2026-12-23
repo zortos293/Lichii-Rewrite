@@ -64,6 +64,27 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
+    Fixture<> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Counts(0, 16);
+    f.Cmd("ResetCounter", 1);
+    f.Cmd("ReportCounter", 1, f.kData);
+    f.Cmd("ReportValue", 0xdeadbeef, f.kData + 16);
+    f.Counts(8 + 24 + 24, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 3);
+    CHECK(std::holds_alternative<ResetSamples>(records->front()));
+    const auto& counter = std::get<Report>((*records)[1]);
+    CHECK(counter.address == f.kData);
+    CHECK(std::get<Counter>(counter.source) == Counter::SamplesPassed);
+    const auto& value = std::get<Report>(records->back());
+    CHECK(value.address == f.kData + 16);
+    CHECK(std::get<u32>(value.source) == 0xdeadbeef);
+}
+
 TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
     Fixture<> f;
     f.Init();
@@ -356,6 +377,39 @@ TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 comm
     REQUIRE(list->size() == 1);
     CHECK(std::get<DrawElements>(list->front()).index_buffer == 0x5600001234);
     CHECK(f.memory.Read<u32>(f.kCommands + 24) == 0xbadbad00u);
+}
+
+TEST_CASE("DrawTexture checks both rectangles before charging a 48-byte record") {
+    Fixture f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    constexpr auto dst = f.kData, src = dst + 16, short_region = f.kBase + 0x4000 - 15;
+    constexpr u64 handle = 0x00300007;
+    for (const auto& args : {Frame<u64>{{f.kBuffer, handle, dst, short_region}},
+                             Frame<u64>{{f.kBuffer, handle, short_region, src}}}) {
+        const auto result = f.recorder.Invoke("nvnCommandBufferDrawTexture", args);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidMemory);
+    }
+    f.Counts(0, 16);
+    constexpr std::array destination{2.f, 3.f, 10.f, 15.f}, source{5.f, 7.f, 1.f, 1.f};
+    REQUIRE(f.memory.Write(dst, destination));
+    REQUIRE(f.memory.Write(src, source));
+    REQUIRE(f.memory.Write(f.kCommands + 48, 0x12345678u));
+    f.Cmd("DrawTexture", handle, dst, src);
+    f.Counts(48, 16);
+    CHECK(f.memory.Read<u32>(f.kCommands + 48) == 0x12345678u);
+    CHECK(f.memory.Read<u64>(f.kCommands + 8) == handle);
+    CHECK(f.memory.Read<std::array<f32, 4>>(f.kCommands + 16) == destination);
+    CHECK(f.memory.Read<std::array<f32, 4>>(f.kCommands + 32) == source);
+    REQUIRE(f.memory.Write(dst, std::array<f32, 8>{}));
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 1);
+    const auto& draw = std::get<DrawTexture>(list->front());
+    CHECK(draw.handle == handle);
+    CHECK(draw.destination == destination);
+    CHECK(draw.source == source);
 }
 
 TEST_CASE("Recording writes only charged command bytes and snapshots inline values") {

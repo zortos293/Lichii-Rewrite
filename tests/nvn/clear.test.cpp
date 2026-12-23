@@ -968,6 +968,149 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith Grow refills an interrupted
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports the samples of a whole quad and none after reset") {
+    constexpr u64 address = kGpu + 0x6000;
+    constexpr u64 page = kStorage + 0x6000;
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 64, 64});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(kStorage + 0x7000, std::array<u16, 6>{0, 1, 2, 1, 3, 2}));
+    std::fill_n(m.arena->Base() + page, 48, 0xa5);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 16, 16});
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
+    m.Call("nvnCommandBufferDrawElements", {kCommand, 4, 1, 6, kGpu + 0x7000});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address});
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address + 16});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 64, 64, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(handle);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(page) == 256);
+    CHECK(m.arena->Read<u64>(page + 16) == 0);
+    CHECK(*m.arena->Read<u64>(page + 8) < *m.arena->Read<u64>(page + 24));
+    CHECK(m.arena->Read<u64>(page + 32) == 0xa5a5a5a5a5a5a5a5);
+    for (u32 i = 0; i < 64 * 64; ++i) {
+        CAPTURE(i);
+        const bool covered = i % 64 < 16 && i / 64 < 16;
+        REQUIRE(m.arena->Read<u32>(kStorage + 0x8000 + i * 4) == (covered ? 0xff0000ffu : 0u));
+    }
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports precise samples across draws and a queue reset") {
+    constexpr u64 address = kGpu + 0x6000;
+    constexpr u64 page = kStorage + 0x6000;
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address});
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 0, 0, 2, 2});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address + 16});
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address + 32});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(page) == 24);
+    CHECK(m.arena->Read<u64>(page + 16) == 28);
+    CHECK(m.arena->Read<u64>(page + 32) == 0);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address});
+    const auto report = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(report);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(page) == 4);
+    m.Call("nvnQueueFinalize", {kQueue});
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {kQueue, kBuilder}) == 1);
+    Submit(report);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(page) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 rejects unknown counters and short report destinations") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferResetCounter"), {kCommand, 0});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnCommandBufferReportCounter"), {kCommand, 2, kGpu});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    m.Call("nvnCommandBufferReportValue", {kCommand, 123, kGpu + 0x6000});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 0, kGpu + 0xfff8});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::Unsupported);
+    m.Drain();
+    CHECK(m.trace.completions == 0);
+    CHECK(m.arena->Read<u32>(kStorage + 0x6000) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports two ordered words without changing padding") {
+    constexpr u64 address = kGpu + 0x6000;
+    constexpr u64 page = kStorage + 0x6000;
+    std::fill_n(m.arena->Base() + page, 48, 0xa5);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferReportValue", {kCommand, 0x5eed1234, address});
+    m.Call("nvnCommandBufferReportValue", {kCommand, 0x0badf00d, address + 16});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, address, address + 64, 4});
+    m.Call("nvnCommandBufferReportValue", {kCommand, 0xba5eba11, address + 64});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, address + 64, address + 80, 4});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    CHECK(m.arena->Read<u32>(page) == 0xa5a5a5a5);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u32>(page) == 0x5eed1234);
+    CHECK(m.arena->Read<u32>(page + 16) == 0x0badf00d);
+    CHECK(m.arena->Read<u32>(page + 4) == 0xa5a5a5a5);
+    CHECK(m.arena->Read<u64>(page + 32) == 0xa5a5a5a5a5a5a5a5);
+    CHECK(m.arena->Read<u32>(page + 80) == 0xba5eba11);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports device ticks on either side of a Maxwell draw") {
+    constexpr u64 address = kGpu + 0x6000;
+    constexpr u64 page = kStorage + 0x6000;
+    std::fill_n(m.arena->Base() + page, 32, 0xa5);
+    const auto before = m.Call("nvnDeviceGetCurrentTimestampInNanoseconds", {kDevice});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 0, address});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 0, address + 16});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    const auto after = m.Call("nvnDeviceGetCurrentTimestampInNanoseconds", {kDevice});
+    const auto first = m.Call("nvnDeviceGetTimestampInNanoseconds", {kDevice, page});
+    const auto second = m.Call("nvnDeviceGetTimestampInNanoseconds", {kDevice, page + 16});
+    CHECK(m.arena->Read<u64>(page) == 0);
+    CHECK(m.arena->Read<u64>(page + 16) == 0);
+    CHECK(first == *m.arena->Read<u64>(page + 8) * 625 / 384);
+    CHECK(second == *m.arena->Read<u64>(page + 24) * 625 / 384);
+    CHECK(before <= first);
+    CHECK(first < second);
+    CHECK(second <= after);
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two translated Maxwell triangles") {
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
@@ -1135,6 +1278,170 @@ TEST_CASE("A scissored clear preserves surrounding pixels across a target switch
         CHECK(m.arena->Read<u32>(kReadback + 128 + 4 * i) == 0xffff0000u);
     }
     CHECK(m.arena->Read<u32>(kReadback + 152) == 0);
+}
+
+struct TextureDrawFixture {
+    GuestMachine<Vulkan> m;
+    static constexpr u64 kTextures = kPool + 0x600, kSamplers = kTextures + 32;
+    static constexpr u64 kDst = kBuilder + 128, kSrc = kDst + 16;
+
+    u64 Begin() {
+        m.Initialize();
+        m.Call("nvnDeviceSetWindowOriginMode", {kDevice, 1});
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+        m.Call("nvnCommandBufferAddCommandMemory", {kCommand, kPool, 0xc000, 4096});
+        m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+        m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+        m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 64, 64});
+        m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+        REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+        m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 8});
+        m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0x4000});
+        REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+        REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 8, 1}));
+        m.Call("nvnTextureWriteTexels", {kSecond, 0, kBuilder, kReadStorage});
+        m.Call("nvnTextureFlushTexels", {kSecond, 0, kBuilder});
+        REQUIRE(m.Call("nvnTexturePoolInitialize", {kTextures, kPool, 0x5000, 32}) == 1);
+        REQUIRE(m.Call("nvnSamplerPoolInitialize", {kSamplers, kPool, 0x6000, 32}) == 1);
+        m.Call("nvnTexturePoolRegisterTexture", {kTextures, 7, kSecond, 0});
+        m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+        m.Call("nvnSamplerBuilderSetMinMagFilter", {kBuilder, 0, 0});
+        m.Call("nvnSamplerBuilderSetWrapMode", {kBuilder, 7, 7, 7});
+        constexpr u64 sampler = kSamplers + 32;
+        REQUIRE(m.Call("nvnSamplerInitialize", {sampler, kBuilder}) == 1);
+        m.Call("nvnSamplerPoolRegisterSampler", {kSamplers, 3, sampler});
+        m.Call("nvnSamplerFinalize", {sampler});
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, kFirst));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+        m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 64, 64});
+        m.Call("nvnCommandBufferSetScissor", {kCommand, 0, 0, 64, 64});
+        m.Call("nvnCommandBufferSetTexturePool", {kCommand, kTextures});
+        m.Call("nvnCommandBufferSetSamplerPool", {kCommand, kSamplers});
+        REQUIRE(m.arena->Write(kBuilder, std::array{32.f / 255, 64.f / 255, 96.f / 255, 1.f}));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+        return m.Call("nvnDeviceGetTextureHandle", {kDevice, 7, 3});
+    }
+
+    void Readback() {
+        REQUIRE(m.arena->Write(kDst, std::array<f32, 8>{}));
+        REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 64, 64, 1}));
+        m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        m.Call("nvnTexturePoolFinalize", {kTextures});
+        m.Call("nvnSamplerPoolFinalize", {kSamplers});
+        m.Call("nvnTextureFinalize", {kSecond});
+        m.Call("nvnQueueFinish", {kQueue});
+        REQUIRE(m.trace.completions == 1);
+    }
+};
+
+TEST_CASE_METHOD(TextureDrawFixture, "A64 DrawTexture crops and reverses a source without a program") {
+    m.Start();
+    for (u32 i = 0; i < 64; ++i) {
+        REQUIRE(m.arena->Write(kReadStorage + i * 4, 0xff000000u | i));
+    }
+    const auto handle = Begin();
+    REQUIRE(m.arena->Write(kDst, std::array{8.f, 9.f, 20.f, 17.f}));
+    REQUIRE(m.arena->Write(kSrc, std::array{6.f, 2.f, 2.f, 6.f}));
+    m.Call("nvnCommandBufferDrawTexture", {kCommand, handle, kDst, kSrc});
+    Readback();
+    for (u32 y = 0; y < 64; ++y) {
+        for (u32 x = 0; x < 64; ++x) {
+            CAPTURE(x, y);
+            u32 expected = 0xff604020;
+            if (x >= 8 && x < 20 && y >= 9 && y < 17) {
+                expected = 0xff000000u | ((2 + (y - 9) / 2) * 8 + 5 - (x - 8) / 3);
+            }
+            CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (64 * y + x) * 4) == expected);
+        }
+    }
+}
+
+TEST_CASE_METHOD(TextureDrawFixture, "Unsupported DrawTexture submissions do not publish the clear") {
+    m.Start();
+    auto handle = Begin();
+    REQUIRE(m.arena->Write(kDst, std::array{0.f, 0.f, 32.f, 32.f}));
+    REQUIRE(m.arena->Write(kSrc, std::array{0.f, 0.f, 8.f, 8.f}));
+    SECTION("A missing texture slot cannot use the zero view") {
+        handle = m.Call("nvnDeviceGetTextureHandle", {kDevice, 8, 3});
+    }
+    SECTION("A linear sampler cannot become a nearest blit") {
+        m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+        m.Call("nvnSamplerBuilderSetMinMagFilter", {kBuilder, 1, 1});
+        m.Call("nvnSamplerBuilderSetWrapMode", {kBuilder, 7, 7, 7});
+        m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kSamplers, 4, kBuilder});
+        handle = m.Call("nvnDeviceGetTextureHandle", {kDevice, 7, 4});
+    }
+    SECTION("A partial channel mask cannot overwrite every channel") {
+        m.Call("nvnChannelMaskStateSetDefaults", {kBuilder});
+        m.Call("nvnChannelMaskStateSetChannelMask", {kBuilder, 0, 1, 0, 0, 1});
+        m.Call("nvnCommandBufferBindChannelMaskState", {kCommand, kBuilder});
+    }
+    SECTION("A fractional source cannot round to another texel") {
+        REQUIRE(m.arena->Write(kSrc, std::array{0.5f, 0.f, 8.f, 8.f}));
+    }
+    SECTION("The blit cannot bypass a scissor") {
+        m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 0, 63, 64});
+    }
+    SECTION("An out-of-range coordinate cannot wrap") {
+        REQUIRE(m.arena->Write(kDst, std::array{0.f, 0.f, 0x1p32f, 32.f}));
+    }
+    m.Call("nvnCommandBufferDrawTexture", {kCommand, handle, kDst, kSrc});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error);
+    m.Drain();
+    CHECK(m.trace.completions == 0);
+    CHECK(m.arena->Read<u32>(kStorage) == 0u);
+}
+
+TEST_CASE_METHOD(TextureDrawFixture, "Amberlith's isolated DrawTexture matches its pixel oracle",
+                 "[.amberlith]") {
+    constexpr u64 image = 0x400000, path = kCommand - 0x61b0;
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x1fd000);
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    REQUIRE(m.arena);
+    REQUIRE(m.arena->Map(image, 0x200000, T::Code, P::ReadExecute, code).Ok());
+    m.Start(cpu::CodeImage{image, code.size(), {}});
+    for (u32 i = 0; i < 64; ++i) {
+        m.Run(image + 0x46c80, {i % 8, i / 8, kReadStorage + i * 4});
+        REQUIRE_FALSE(m.error);
+    }
+    const auto handle = Begin();
+    REQUIRE(m.arena->Write(path + 0x1120, m.Lookup("nvnCommandBufferDrawTexture")));
+    REQUIRE(m.arena->Write(path + 0x76d0, handle));
+    REQUIRE(m.arena->Write(path + 0x7710, 1u));
+    REQUIRE(m.arena->Write(kDst, std::array{0.f, 0.f, 32.f, 32.f}));
+    REQUIRE(m.arena->Write(kSrc, std::array{0.f, 0.f, 8.f, 8.f}));
+    m.calls.clear();
+    m.Run(image + 0x16280, {path, 0, kDst, kSrc});
+    REQUIRE(m.calls == std::vector{Function::CommandBufferDrawTexture});
+    REQUIRE_FALSE(m.error);
+    Readback();
+    for (u32 y = 0; y < 64; ++y) {
+        for (u32 x = 0; x < 64; ++x) {
+            CAPTURE(x, y);
+            u32 expected = 0xff604020;
+            if (x < 32 && y < 32) {
+                m.Run(image + 0xf9ae0, {x, y, kBuilder});
+                REQUIRE_FALSE(m.error);
+                expected = *m.arena->Read<u32>(kBuilder);
+            }
+            CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (64 * y + x) * 4) == expected);
+        }
+    }
 }
 
 } // namespace lichii::gpu::nvn::test

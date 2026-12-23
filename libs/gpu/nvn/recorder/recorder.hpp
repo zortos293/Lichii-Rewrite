@@ -52,6 +52,10 @@ struct CopyImages {
     Pinned<ImageRegion> source, destination;
     bool mirror_x, mirror_y;
 };
+struct DrawTexture {
+    u64 handle;
+    std::array<f32, 4> destination, source;
+};
 struct DrawArrays {
     i32 primitive, first, count;
 };
@@ -94,6 +98,12 @@ struct DispatchCompute {
 };
 struct Barrier {
     i32 bits;
+};
+struct ResetSamples {};
+enum class Counter : u32 { Timestamp, SamplesPassed };
+struct Report {
+    u64 address;
+    std::variant<Counter, u32> source;
 };
 struct Sync {
     struct Available {};
@@ -218,10 +228,11 @@ using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
                  BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
                  UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
-                 BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
-                 BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
-                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart>;
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
+                 EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
+                 BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
+                 BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
+                 SetPrimitiveRestart, ResetSamples, Report>;
 
 enum class Error {
     UnknownFunction,

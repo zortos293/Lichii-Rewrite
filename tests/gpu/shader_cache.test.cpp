@@ -62,6 +62,21 @@ TEST_CASE("Source keys own code and header and distinguish ISA and stage") {
     CHECK_FALSE(empty.Specialize(key, {}, {}));
 }
 
+TEST_CASE("A warm vertex shader cannot satisfy capture without feedback support") {
+    ShaderCache cache;
+    constexpr std::array<u32, 20> header{0x461};
+    constexpr std::array program{kMov.front(), kMov.back()};
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(program)), header);
+    const auto* plain = Checked(cache.Specialize(key, {}, {}));
+    PipelineFacts facts;
+    facts.feedback = FeedbackLayout{12, {28, 29, 30}};
+    const auto capture = cache.Specialize(key, facts, {});
+    REQUIRE_FALSE(capture);
+    CHECK(capture.error().instruction == "transform feedback");
+    CHECK(Checked(cache.Specialize(key, {}, {})) == plain);
+}
+
 TEST_CASE("A warm lookup reuses its exact variant, not another host or workgroup") {
     ShaderCache cache;
     const auto key = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
