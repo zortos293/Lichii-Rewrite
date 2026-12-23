@@ -157,9 +157,12 @@ Result Guest::DescriptorCall(const Binding& args) {
     using enum Function;
     using Kind = DescriptorPool::Kind;
     constexpr auto fn = Binding::kFunction;
-    constexpr auto kind = requires { args.sp; } ? Kind::Sampler : Kind::Texture;
+    constexpr auto kind =
+        requires { args.sp; } || fn == SamplerPoolSetDebugLabel ? Kind::Sampler : Kind::Texture;
     const auto address = [&] {
-        if constexpr (kind == Kind::Sampler) {
+        if constexpr (fn == TexturePoolSetDebugLabel || fn == SamplerPoolSetDebugLabel) {
+            return args.o.address;
+        } else if constexpr (kind == Kind::Sampler) {
             return args.sp.address;
         } else {
             return args.tp.address;
@@ -182,7 +185,9 @@ Result Guest::DescriptorCall(const Binding& args) {
             return 0;
         }
         const auto& dp = *found;
-        if constexpr (fn == TexturePoolGetMemoryPool || fn == SamplerPoolGetMemoryPool) {
+        if constexpr (fn == TexturePoolSetDebugLabel || fn == SamplerPoolSetDebugLabel) {
+            return 0;
+        } else if constexpr (fn == TexturePoolGetMemoryPool || fn == SamplerPoolGetMemoryPool) {
             return dp.pool;
         } else if constexpr (fn == TexturePoolGetMemoryOffset || fn == SamplerPoolGetMemoryOffset) {
             return dp.header.offset;
@@ -247,6 +252,8 @@ Outcome Guest::InvokeDescriptor(Function fn, Frame<u64>& frame) {
         return route(a64::TexturePoolInitialize{});
     case TexturePoolFinalize:
         return route(a64::TexturePoolFinalize{});
+    case TexturePoolSetDebugLabel:
+        return route(a64::TexturePoolSetDebugLabel{});
     case TexturePoolGetSize:
         return route(a64::TexturePoolGetSize{});
     case TexturePoolGetMemoryPool:
@@ -261,6 +268,8 @@ Outcome Guest::InvokeDescriptor(Function fn, Frame<u64>& frame) {
         return route(a64::SamplerPoolInitialize{});
     case SamplerPoolFinalize:
         return route(a64::SamplerPoolFinalize{});
+    case SamplerPoolSetDebugLabel:
+        return route(a64::SamplerPoolSetDebugLabel{});
     case SamplerPoolGetSize:
         return route(a64::SamplerPoolGetSize{});
     case SamplerPoolGetMemoryPool:

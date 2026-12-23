@@ -212,6 +212,8 @@ Result Textures::Execute(const Binding& args, const Recorder& recorder) {
                 }
                 textures_.erase(args.t.address);
                 return 0;
+            } else if constexpr (fn == TextureSetDebugLabel || fn == TextureGetDebugID) {
+                return 0;
             } else if constexpr (fn == TextureGetTextureAddress) {
                 return texture->gpu_address;
             } else if constexpr (fn == TextureGetStorageSize) {
@@ -543,6 +545,10 @@ Result Textures::Invoke(Function fn, Frame<u64>& frame, const Recorder& recorder
         return route(a64::TextureGetTarget{});
     case TextureGetTextureAddress:
         return route(a64::TextureGetTextureAddress{});
+    case TextureGetDebugID:
+        return route(a64::TextureGetDebugID{});
+    case TextureSetDebugLabel:
+        return route(a64::TextureSetDebugLabel{});
     case TextureGetViewOffset:
         return route(a64::TextureGetViewOffset{});
     case TextureGetWidth:

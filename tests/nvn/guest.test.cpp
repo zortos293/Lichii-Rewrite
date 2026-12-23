@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Amberlith contributors
+// Copyright 2026 the ScarletNX contributors
 #include "gpu/nvn/guest/machine.test.hpp"
 
 #include <deque>
 #include <limits>
+
+#include <spirv-tools/libspirv.hpp>
 
 #include "base/unimplemented.hpp"
 #include "gpu/nvn/recorder/return.hpp"
@@ -128,6 +131,348 @@ struct Trace final : Renderer, Mappings {
 };
 
 using Machine = GuestMachine<Trace>;
+
+TEST_CASE("A64 programs own a checked lifetime and reject linkage without declaring stages") {
+    Machine m;
+    m.Start();
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, kBuilder}) == 1);
+    constexpr u64 program = kFirst, maps = kSecond, header = maps + 8;
+    auto* bytes = m.arena->Base() + program;
+    std::fill_n(bytes - 1, 0x7a, 0xcd);
+    const auto init = m.Lookup("nvnProgramInitialize");
+    m.Run(init, {program, kDevice + 8});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(init, {kStack - 0x70, kDevice});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.Call("nvnProgramInitialize", {program, kDevice}) == 1);
+    CHECK(bytes[-1] == 0xcd);
+    CHECK(bytes[0x78] == 0xcd);
+    m.Run(init, {program, kDevice});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+    CHECK(m.error == Error::InvalidState);
+    REQUIRE(m.arena->Write(maps, header));
+    const std::array<u32, 20> fragment{0xfabffabc, 1, 0, 0, 0, 80};
+    REQUIRE(m.arena->Write(header, fragment));
+    const auto link = m.Lookup("nvnProgramSetSubroutineLinkage");
+    CHECK(m.Call("nvnProgramSetSubroutineLinkage", {program, 1, maps}) == 0);
+    CHECK(m.Call("nvnProgramSetSubroutineLinkage", {program, 0, maps}) == 0);
+    CHECK(m.Call("nvnProgramSetSubroutineLinkage", {program, 1, 0}) == 0);
+    const auto finalize = m.Lookup("nvnProgramFinalize");
+    REQUIRE(m.arena->Protect(kData, 0x10000, P::Read).Ok());
+    m.Run(finalize, {program});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Protect(kData, 0x10000, P::ReadWrite).Ok());
+    std::array<u8, 0x78> old;
+    std::copy_n(bytes, old.size(), old.begin());
+    m.Call("nvnProgramFinalize", {program});
+    CHECK(bytes[-1] == 0xcd);
+    CHECK(bytes[0x78] == 0xcd);
+    m.Run(link, {program, 1, maps});
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.Call("nvnProgramInitialize", {program, kDevice}) == 1);
+    std::swap_ranges(old.begin(), old.end(), bytes);
+    m.Run(link, {program, 1, maps});
+    CHECK(m.error == Error::InvalidObject);
+    std::ranges::copy(old, bytes);
+    m.Call("nvnProgramFinalize", {program});
+    m.Call("nvnDeviceFinalize", {kDevice});
+}
+
+constexpr u64 kImage = 0x400000;
+
+void LoadProgramFixture(Machine& m, u64 start) {
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x3a2000 - start);
+    file.seekg(static_cast<std::streamoff>(start));
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    REQUIRE(m.arena->Map(kImage + start, code.size(), T::Code, P::ReadExecute, code).Ok());
+    m.Start(cpu::CodeImage{kImage + start, 0x1fd000 - start, {}});
+}
+
+TEST_CASE("Amberlith judges subroutine linkage on a shaderless program", "[.amberlith]") {
+    Machine m;
+    LoadProgramFixture(m, 0xe0000);
+    constexpr u64 page = kImage + 0x186b000, table = page + 0x988, device = kImage + 0x186ca08;
+    REQUIRE(m.arena->Map(kImage + 0x1850000, 0x30000, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(m.arena->Map(kImage + 0x2870000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {device, kBuilder}) == 1);
+    cpu::Registers regs{};
+    regs.pc = kImage + 0xef71c;
+    regs.sp = kStack - 0x1000;
+    regs.x[19] = kImage + 0x20b000;
+    regs.x[27] = page;
+    REQUIRE(m.arena->Write(regs.sp + 0x1f0, regs.sp + 0x3c0));
+    REQUIRE(m.arena->Write(regs.sp + 0x70, kImage + 0x241cc8));
+    REQUIRE(m.arena->Write(table + 0xe40, m.Lookup("nvnProgramInitialize")));
+    REQUIRE(m.arena->Write(table + 0xe18, m.Lookup("nvnProgramSetSubroutineLinkage")));
+    REQUIRE(m.arena->Write(table + 0xe48, m.Lookup("nvnProgramFinalize")));
+    m.calls.clear();
+    m.thread->Run(regs);
+    REQUIRE_FALSE(m.error);
+    REQUIRE(m.fault);
+    REQUIRE(m.fault->kind == cpu::Exception::Kind::InstructionAbort);
+    REQUIRE(regs.pc == kImage + 0x44940);
+    REQUIRE(m.calls == std::vector{Function::ProgramInitialize, Function::ProgramSetSubroutineLinkage,
+                                   Function::ProgramSetSubroutineLinkage,
+                                   Function::ProgramSetSubroutineLinkage, Function::ProgramFinalize});
+    CHECK(regs.x[0] == kImage + 0x20bf58);
+    CHECK(regs.x[1] == kImage + 0x241cc8);
+    CHECK(regs.x[2] == 1);
+    CHECK(regs.x[3] == 4);
+    CHECK(regs.x[4] == 1);
+    CHECK(regs.x[5] == 0);
+}
+
+void MakeCodePool(Machine& m, u64 device, u32 flags = 0x62) {
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, device});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+}
+
+struct ProgramFixture {
+    Machine m;
+    static constexpr u64 kVertex = kData + 0x9000, kFragment = kVertex + 0x1000;
+    static constexpr u64 kStages = kSecond, kProgram = kFirst;
+
+    ProgramFixture() {
+        m.Start();
+        m.Initialize();
+        MakeCodePool(m, kDevice);
+        REQUIRE(m.Call("nvnProgramInitialize", {kProgram, kDevice}) == 1);
+        for (u32 i : {0u, 1u}) {
+            const u64 control = i ? kFragment : kVertex;
+            const u64 offset = 0xfc00 + i * 512;
+            REQUIRE(m.arena->Write(kStages + 16 * i, std::array{kGpu + offset, control}));
+            REQUIRE(m.arena->Write(control, std::array<u32, 5>{0x98761234, 1, 8, 0x120, 0xb}));
+            REQUIRE(m.arena->Write(control + 0x700, std::array<u32, 7>{256, 512, 48, 0, 0, i, i}));
+            REQUIRE(m.arena->Write(kStorage + offset + 48, i ? 0x1462u : 0x461u));
+            REQUIRE(m.arena->Write(kStorage + offset + 128,
+                                   std::array<u64, 2>{0x001fbc00fde007ef, 0xe30000000007000f}));
+            REQUIRE(m.arena->Write(kStorage + offset + 508, 0x12345678u + i));
+        }
+    }
+
+    GuestProgram Snapshot() {
+        m.pins.emplace(*m.arena);
+        const auto* program = m.guest.FindProgram(kProgram);
+        REQUIRE(program);
+        m.pins.reset();
+        return *program;
+    }
+
+    u64 Set(u64 count = 2, u64 stages = kStages) {
+        return m.Call("nvnProgramSetShaders", {kProgram, count, stages});
+    }
+};
+
+shader::ResourceLayout ValidateStage(const shader::TranslateRequest& request) {
+    const auto translated = shader::Translate(request);
+    INFO((translated ? "" : translated.error().reason));
+    REQUIRE(translated.has_value());
+    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_3);
+    std::string diagnostic;
+    validator.SetMessageConsumer([&](spv_message_level_t, const char*, const spv_position_t&,
+                                     const char* message) { diagnostic = message; });
+    const bool valid = validator.Validate(translated->spirv);
+    INFO(diagnostic);
+    REQUIRE(valid);
+    return translated->resources;
+}
+
+TEST_CASE_METHOD(ProgramFixture, "A64 program stages snapshot checked code and compiler constants") {
+    REQUIRE(Set() == 1);
+    auto program = Snapshot();
+    REQUIRE(program.stages[0]);
+    REQUIRE(program.stages[1]);
+    const auto& fragment = *program.stages[1];
+    CHECK(fragment.early_tests);
+    CHECK(fragment.source == BufferRange{PoolId{1}, 0xfe00, 512, 1});
+    CHECK(fragment.code.size() == 128);
+    CHECK(fragment.constants.size() == 256);
+    const auto request = fragment.Request({}, {.clip_mask = 3});
+    REQUIRE(request);
+    CHECK(request->facts.clip_mask == 3);
+    CHECK(request->facts.code_address == 0xfe80);
+    CHECK(request->read_constant(1, 252) == 0x12345679);
+    CHECK_FALSE(request->read_constant(1, 253));
+    CHECK_FALSE(request->read_constant(1, 256));
+    CHECK_FALSE(request->read_constant(0, 252));
+    CHECK(ValidateStage(*request).empty());
+    REQUIRE(Set(1, kStages + 16) == 1);
+    const auto replacement = Snapshot();
+    CHECK_FALSE(replacement.stages[0]);
+    CHECK(replacement.stages[1]);
+    CHECK(replacement.record.serial != program.record.serial);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    REQUIRE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    CHECK(Set() == 0);
+    CHECK(Snapshot().record == replacement.record);
+    REQUIRE(m.arena->Map(kStorage, 0x10000, T::Normal, P::ReadWrite).Ok());
+    MakeCodePool(m, kDevice, 0x22);
+    CHECK(Set() == 0);
+    CHECK(Snapshot().stages[1]->source.pool == PoolId{1});
+}
+
+TEST_CASE_METHOD(ProgramFixture, "A64 shader setup never publishes a rejected prefix") {
+    REQUIRE(Set(1) == 1);
+    const auto original = Snapshot();
+    CHECK(Set(0) == 0);
+    CHECK(Set(7) == 0);
+    CHECK(Set(~0u) == 0);
+    CHECK(Set(1, 0) == 0);
+    const auto call = m.Lookup("nvnProgramSetShaders");
+    m.Run(call, {kProgram, 2, kStack - 16});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(kStages + 24, kStack - 0x7c0));
+    m.Run(call, {kProgram, 2, kStages});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(kStages + 24, kFragment));
+    constexpr std::pair<u32, u32> invalid[] = {{0, 0},      {4, 2},       {8, 17},      {12, 0},
+                                               {16, 0},     {0x700, 255}, {0x700, 768}, {0x704, 513},
+                                               {0x708, 40}, {0x708, 176}, {0x714, 0},   {0x714, 6}};
+    for (const auto& [field, value] : invalid) {
+        CAPTURE(field, value);
+        const auto saved = m.arena->Read<u32>(kFragment + field);
+        REQUIRE(saved);
+        REQUIRE(m.arena->Write(kFragment + field, value));
+        CHECK(Set() == 0);
+        REQUIRE(m.arena->Write(kFragment + field, *saved));
+    }
+    REQUIRE(m.arena->Write(kStages + 16, kGpu + 0xff00));
+    CHECK(Set() == 0);
+    REQUIRE(m.arena->Write(kStages + 16, kGpu + 0xfe00));
+    m.trace.unavailable = true;
+    CHECK(Set() == 0);
+    m.trace.unavailable = false;
+    REQUIRE(m.arena->Write(kStorage + 0xfe30, 0x461u));
+    CHECK(Set() == 0);
+    REQUIRE(m.arena->Write(kStorage + 0xfe30, 0x1462u));
+    REQUIRE(m.arena->Write(kFragment + 0x714, 5u));
+    m.Run(call, {kProgram, 2, kStages});
+    CHECK(m.error == Error::Unsupported);
+    REQUIRE(m.arena->Write(kFragment + 0x714, 1u));
+    REQUIRE(m.arena->Protect(kData, 0x10000, P::Read).Ok());
+    m.Run(call, {kProgram, 2, kStages});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Protect(kData, 0x10000, P::ReadWrite).Ok());
+    CHECK(Snapshot().record == original.record);
+    CHECK_FALSE(Snapshot().stages[1]);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "Subroutine linkage snapshots exactly the declaring stages") {
+    constexpr u64 maps = kSecond + 0x100, vertex = maps + 16, fragment = vertex + 128;
+    REQUIRE(m.arena->Write(kVertex + 0x7c0, 1u));
+    REQUIRE(m.arena->Write(kFragment + 0x7c0, 1u));
+    REQUIRE(Set() == 1);
+    REQUIRE(m.arena->Write(maps, std::array{fragment, vertex}));
+    std::array<u32, 27> linkage{0xfabffabc, 0,  1,   9,   0, 108, 0,  1, 0, 63, 1, 0,  80, 0,
+                                1,          84, 100, 104, 0, 1,   80, 1, 1, 0,  0, 42, 0};
+    REQUIRE(m.arena->Write(vertex, linkage));
+    const auto link = [&](u64 count, u64 at = kSecond + 0x100) {
+        return m.Call("nvnProgramSetSubroutineLinkage", {kProgram, count, at});
+    };
+    CHECK(link(1) == 0);
+    CHECK(link(2, kStack - 8) == 0);
+    REQUIRE(m.arena->Write(fragment, linkage));
+    CHECK(link(2) == 0);
+    linkage[1] = 1;
+    REQUIRE(m.arena->Write(fragment, linkage));
+    REQUIRE(link(2) == 1);
+    const auto linked = Snapshot();
+    REQUIRE(linked.stages[0]->linkage.size() == sizeof(linkage));
+    REQUIRE(linked.stages[1]->linkage.size() == sizeof(linkage));
+    CHECK_FALSE(linked.stages[0]->Request({}, {}));
+    REQUIRE(m.arena->Write(fragment + 100, 12u));
+    constexpr std::pair<u32, u32> invalid[] = {{0, 1},    {5, 79}, {9, 64}, {12, ~0u}, {14, ~0u}, {15, 0},
+                                               {16, 101}, {19, 0}, {20, 3}, {20, 208}, {23, ~0u}, {26, 1}};
+    for (const auto& [word, value] : invalid) {
+        CAPTURE(word, value);
+        REQUIRE(m.arena->Write(vertex + 4 * word, value));
+        CHECK(link(2) == 0);
+        REQUIRE(m.arena->Write(vertex + 4 * word, linkage[word]));
+    }
+    CHECK(Snapshot().stages[1]->linkage == linked.stages[1]->linkage);
+    REQUIRE(Set() == 1);
+    CHECK(Snapshot().stages[1]->linkage.empty());
+}
+
+TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.amberlith]") {
+    Machine m;
+    LoadProgramFixture(m, 0);
+    constexpr u64 nv = kData + 0x1000, device = nv + 0x11b0, program = nv + 0x6ae0;
+    constexpr u64 result = kPool + 0x200, frame = kStack - 0x1000;
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {device, kBuilder}) == 1);
+    MakeCodePool(m, device);
+    const auto storage = m.Call("nvnMemoryPoolMap", {kPool});
+    const auto gpu = m.Call("nvnMemoryPoolGetBufferAddress", {kPool});
+    REQUIRE(storage == kStorage);
+    REQUIRE(gpu == kGpu);
+    constexpr std::array modules{0x3525c0u, 0x3522c0u};
+    for (std::size_t i = 0; i < modules.size(); ++i) {
+        const u64 control = kData + 0x9000 + i * 0x1000;
+        REQUIRE(m.Run(kImage + 0x19d750, {kImage + modules[i], 0x300, control, result}) == 1);
+        REQUIRE_FALSE(m.error);
+        REQUIRE(m.arena->Read<u64>(result) == kImage + modules[i] + 0x100);
+        REQUIRE(m.arena->Read<u32>(result + 8) == 0x200);
+        std::memcpy(m.arena->Base() + storage + 0x200 * i, m.arena->Base() + kImage + modules[i] + 0x100,
+                    0x200);
+        REQUIRE(m.arena->Write(frame + 0x80 + 16 * i, gpu + 0x200 * i));
+        REQUIRE(m.arena->Write(frame + 0x88 + 16 * i, control));
+    }
+    REQUIRE(m.arena->Write(nv + 0xf70, m.Lookup("nvnProgramInitialize")));
+    REQUIRE(m.arena->Write(nv + 0xf80, m.Lookup("nvnProgramSetShaders")));
+    REQUIRE(m.arena->Write(frame + 8, kCaller + 4));
+    cpu::Registers regs{};
+    regs.pc = kImage + 0x17530;
+    regs.sp = frame;
+    regs.x[19] = nv;
+    regs.x[23] = nv + 0x4000;
+    m.calls.clear();
+    REQUIRE(m.RunRegisters(regs) == 0);
+    REQUIRE_FALSE(m.error);
+    REQUIRE(m.calls == std::vector{Function::ProgramInitialize, Function::ProgramSetShaders});
+    REQUIRE(m.arena->Read<u32>(nv + 0x6ec8) == 1);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    std::memset(m.arena->Base() + storage, 0, 1024);
+    std::memset(m.arena->Base() + kData + 0x9000, 0, 0x2000);
+    m.pins.emplace(*m.arena);
+    const auto* object = m.guest.FindProgram(program);
+    REQUIRE(object);
+    for (std::size_t i = 0; i < modules.size(); ++i) {
+        CAPTURE(i);
+        REQUIRE(object->stages[i]);
+        const auto& stage = *object->stages[i];
+        CHECK(stage.format == 8);
+        CHECK(stage.source == BufferRange{PoolId{1}, 0x200 * i, 0x200, 1});
+        CHECK(stage.stage == (i == 0 ? shader::Stage::Vertex : shader::Stage::Fragment));
+        CHECK(stage.code.size() == 384);
+        CHECK(stage.constants.empty());
+        CHECK(stage.code_address == 0x200 * i + 0x80);
+        const auto request = stage.Request({}, {});
+        REQUIRE(request);
+        const auto layout = ValidateStage(*request);
+        REQUIRE(layout.size() == (i == 0 ? 1 : 3));
+        const auto paint = std::ranges::find(layout, 3u, &shader::Resource::binding);
+        REQUIRE(paint != layout.end());
+        CHECK(paint->set == i);
+        CHECK(std::get<shader::UniformBuffer>(paint->source).bytes == (i == 0 ? 16 : 32));
+        if (i == 1) {
+            const auto texture = std::ranges::find(layout, 34u, &shader::Resource::binding);
+            REQUIRE(texture != layout.end());
+            const auto handle = std::get<shader::Texture>(texture->source).handle;
+            CHECK(handle.bank == 2);
+            CHECK(handle.byte_offset == 40);
+        }
+    }
+    m.pins.reset();
+    m.Call("nvnProgramFinalize", {program});
+}
 
 TEST_CASE("Pool retirement invalidates open image records and rejects new stale targets") {
     Machine m;
@@ -690,10 +1035,119 @@ TEST_CASE("An A64 lookup cannot route another SVC or invent a successful functio
     CHECK(m.Run(m.Lookup("nvnSamplerPoolInitialize"), {kBuilder, kPool, 0, 64}) == kBuilder);
     CHECK(m.error == Error::InvalidObject);
     CHECK(m.Run(m.Lookup("nvnSamplerPoolSetDebugLabel"), {kBuilder, kName}) == kBuilder);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(m.Lookup("nvnCommandBufferInsertDebugMarkerGraphics"), {kBuilder, 0, kName}) == kBuilder);
     CHECK(m.error == Error::Unsupported);
     const auto names = UnimplementedCalls();
     CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnMissingGuest"; }));
-    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerPoolSetDebugLabel"; }));
+    CHECK(std::ranges::any_of(
+        names, [](auto call) { return call.name == "nvnCommandBufferInsertDebugMarkerGraphics"; }));
+}
+
+TEST_CASE("Release debug queries use the guest's domain counter and never invoke callbacks", "[debug]") {
+    Machine m;
+    m.Start();
+    CHECK(m.Call("nvnSetExternalDebuggerEnabledNVX", {1}) == 1);
+    m.Initialize();
+    constexpr u64 ignored = ~u64{};
+    CHECK(m.Call("nvnDeviceIsExternalDebuggerAttached", {kDevice}) == 0);
+    CHECK(m.Call("nvnDeviceInstallDebugCallback", {kDevice, ignored, ignored, 1}) == kDevice);
+    CHECK(m.Call("nvnDeviceWalkDebugDatabase", {kDevice, 3, ignored, ignored}) == kDevice);
+    CHECK(m.Call("nvnDeviceInstallDebugCallback", {kDevice, 0, 0, 0}) == kDevice);
+    for (const auto* name :
+         {"nvnDeviceSetAutomaticCheckpointsByDebugGroup", "nvnDeviceSetAutomaticCheckpointsEnable",
+          "nvnDeviceSetAutomaticCheckpointsMask", "nvnDeviceSetAutomaticCheckpointsSamplingInterval",
+          "nvnDeviceSetCheckpointCallStacksEnable", "nvnDeviceSetCheckpointMaxCallStacksDepth"}) {
+        CAPTURE(name);
+        const auto set = m.Lookup(name);
+        CHECK(m.Run(set, {kDevice, 0}) == 1);
+        CHECK_FALSE(m.error);
+        CHECK(m.Run(set, {kQueue, 1}) == kQueue);
+        CHECK(m.error == Error::InvalidObject);
+    }
+    const auto domain = m.Lookup("nvnDeviceGenerateDebugDomainId");
+    CHECK(m.Run(domain, {kDevice, ignored}) == 0);
+    CHECK_FALSE(m.error);
+    CHECK(m.Run(domain, {kQueue, kName}) == kQueue);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(domain, {kDevice, ignored}) == 1);
+    CHECK_FALSE(m.error);
+    m.Call("nvnCommandBufferFinalize", {kCommand});
+    m.Call("nvnQueueFinalize", {kQueue});
+    m.Call("nvnDeviceFinalize", {kDevice});
+    m.Run(domain, {kDevice, 0});
+    CHECK(m.error == Error::InvalidObject);
+    m.Initialize();
+    CHECK(m.Run(domain, {kDevice, 0}) == 2);
+    CHECK_FALSE(m.error);
+}
+
+TEST_CASE("Release labels validate object kinds without reading strings or changing guest bytes", "[debug]") {
+    Screen screen;
+    Machine m{&screen};
+    m.trace.pool_spacing = 0x10000;
+    CreateTargets(m);
+    BuildWindow(m, kDevice, {kFirst, kSecond});
+    REQUIRE(m.Call("nvnWindowInitialize", {kWindow, kBuilder}) == 1);
+    constexpr u64 program = kData + 0x1000, sampler = kData + 0x2000, buffer = kData + 0x3000;
+    constexpr u64 textures = kData + 0x6000, samplers = textures + 0x100, backing = textures + 0x200;
+    REQUIRE(m.Call("nvnProgramInitialize", {program, kDevice}) == 1);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {backing, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {textures, backing, 0x4000, 96}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {samplers, backing, 0x6000, 64}) == 1);
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnSamplerInitialize", {sampler, kBuilder}) == 1);
+    m.Call("nvnBufferBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnBufferBuilderSetDefaults", {kBuilder});
+    m.Call("nvnBufferBuilderSetStorage", {kBuilder, kPool, 0x8000, 0x400});
+    REQUIRE(m.Call("nvnBufferInitialize", {buffer, kBuilder}) == 1);
+    const auto label = [&](std::string_view name, u64 object, u64 wrong) {
+        CAPTURE(name);
+        const auto set = m.Lookup(name);
+        const auto* data = m.arena->Base() + kData;
+        const std::vector<u8> before(data, data + 0x30000);
+        CHECK(m.Run(set, {object, ~u64{}}) == object);
+        CHECK_FALSE(m.error);
+        CHECK(m.Run(set, {wrong, kName}) == wrong);
+        CHECK(m.error == Error::InvalidObject);
+        CHECK(std::equal(before.begin(), before.end(), data));
+    };
+    label("nvnDeviceSetDebugLabel", kDevice, kQueue);
+    label("nvnQueueSetDebugLabel", kQueue, kDevice);
+    label("nvnCommandBufferSetDebugLabel", kCommand, kQueue);
+    label("nvnWindowSetDebugLabel", kWindow, kQueue);
+    label("nvnSyncSetDebugLabel", kSync, kQueue);
+    label("nvnMemoryPoolSetDebugLabel", kPool, textures);
+    label("nvnTexturePoolSetDebugLabel", textures, samplers);
+    label("nvnSamplerPoolSetDebugLabel", samplers, textures);
+    label("nvnTextureSetDebugLabel", kFirst, sampler);
+    label("nvnSamplerSetDebugLabel", sampler, kFirst);
+    label("nvnProgramSetDebugLabel", program, buffer);
+    label("nvnBufferSetDebugLabel", buffer, program);
+    CHECK(m.Call("nvnBufferGetDebugID", {buffer}) == 0);
+    CHECK(m.Call("nvnTextureGetDebugID", {kFirst}) == 0);
+    CHECK(m.Call("nvnSamplerGetDebugID", {sampler}) == 0);
+    CHECK(m.Call("nvnWindowGetNumActiveTextures", {kWindow}) == 2);
+    CHECK(m.Call("nvnCommandBufferIsRecording", {kCommand}) == 0);
+    CHECK(screen.shown.empty());
+    m.Call("nvnMemoryPoolFinalize", {backing});
+    m.Run(m.Lookup("nvnTexturePoolSetDebugLabel"), {textures, kName});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnProgramFinalize", {program});
+    m.Run(m.Lookup("nvnProgramSetDebugLabel"), {program, kName});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnBufferFinalize", {buffer});
+    m.Run(m.Lookup("nvnBufferGetDebugID"), {buffer});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Run(m.Lookup("nvnTextureGetDebugID"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
 }
 
 TEST_CASE("Return bits follow the generated A64 signature") {
@@ -3257,6 +3711,31 @@ TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots thro
         m.Call("nvnQueueFinalize", {kQueue});
         CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
     }
+}
+
+TEST_CASE("Amberlith judges the release debug layer and object labels", "[.amberlith]") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    REQUIRE(m.arena->Map(image + 0x1850000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    cpu::Registers regs{};
+    regs.pc = image + 0xecd18;
+    regs.sp = kStack - 0x1000;
+    regs.x[0] = 1;
+    regs.x[21] = image + 0x20b000;
+    regs.x[22] = image + 0x241d10;
+    m.calls.clear();
+    m.RunRegisters(regs);
+    REQUIRE_FALSE(m.calls.empty());
+    CAPTURE(kNames[static_cast<u16>(m.calls.back())]);
+    REQUIRE_FALSE(m.error);
+    CHECK(regs.x[1] == image + 0x241d10);
+    CHECK(regs.x[2] == 1);
+    CHECK(regs.x[3] == 1);
+    CHECK(regs.x[4] == 0);
+    CHECK(std::ranges::count(m.calls, Function::DeviceGenerateDebugDomainId) == 2);
+    CHECK(m.calls.back() == Function::TexturePoolFinalize);
 }
 
 TEST_CASE("Amberlith judges its compiled queue builder and memory usage queries", "[.amberlith]") {
