@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/sm.swipc and sm.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# sm: the service manager
+
+type nn::sm::ServiceName = bytes<8>;
+
+interface nn::sm::detail::IUserInterface is sm: {
+    @stub [0] RegisterClient(pid);
+    [1] GetServiceHandle(nn::sm::ServiceName name) -> handle<move, session> session;
+    @cmif [2] RegisterService(nn::sm::ServiceName name, b8 is_light, i32 max_sessions) -> handle<move, port> port;
+    # TIPC keeps the declared order. Switch 2 programs may put a service space first
+    @tipc @unsorted [2] RegisterServiceTipc(nn::sm::ServiceName name, i32 max_sessions, b8 is_light)
+        -> handle<move, port> port;
+    @tipc @unsorted [2] RegisterServiceInSpace(u32 space, nn::sm::ServiceName name, i32 max_sessions, b8 is_light)
+        -> handle<move, port> port;
+    [3] UnregisterService(nn::sm::ServiceName name);
+    @tipc @unsorted [3] UnregisterServiceInSpace(u32 space, nn::sm::ServiceName name);
+    @stub [4] DetachClient(pid);
+}

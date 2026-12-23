@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# psm
+type nn::psm::ChargerType = u32;
+
+interface nn::psm::IPsmServer is psm {
+    [0] GetBatteryChargePercentage() -> u32 percentage;
+    [1] GetChargerType() -> nn::psm::ChargerType charger_type;
+    @stub [4] IsBatteryChargingEnabled() -> b8 enabled;
+    @stub [5] AcquireControllerPowerSupply();
+    [7] OpenSession() -> object<nn::psm::IPsmSession> session;
+}
+interface nn::psm::IPsmSession {
+    [0] BindStateChangeEvent() -> handle<copy, event> event;
+}

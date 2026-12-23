@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# btm:u: BLE is not emulated, its events never signal
+interface nn::btm::IBtmUser is btm:u {
+    [0] GetCore() -> object<nn::btm::IBtmUserCore> core;
+}
+interface nn::btm::IBtmUserCore {
+    [0] AcquireBleScanEvent() -> (b8 success, handle<copy, event> event);
+    [17] AcquireBleConnectionEvent() -> (b8 success, handle<copy, event> event);
+    [21] AcquireBlePairingEvent() -> (b8 success, handle<copy, event> event);
+    [26] AcquireBleServiceDiscoveryEvent() -> (b8 success, handle<copy, event> event);
+    [33] AcquireBleMtuConfigEvent() -> (b8 success, handle<copy, event> event);
+}

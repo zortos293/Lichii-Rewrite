@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# ns
+interface nn::ns::detail::IServiceGetterInterface is ns:am2, ns:ec, ns:rid, ns:rt, ns:web, ns:ro {
+    [7988] GetDynamicRightsInterface() -> object<nn::ns::detail::IDynamicRightsInterface> iface;
+    [7989] GetReadOnlyApplicationControlDataInterface()
+        -> object<nn::ns::detail::IReadOnlyApplicationControlDataInterface> iface;
+    [7991] GetReadOnlyApplicationRecordInterface() -> object<nn::ns::detail::IReadOnlyApplicationRecordInterface> iface;
+    [7992] GetECommerceInterface() -> object<nn::ns::detail::IECommerceInterface> iface;
+    [7993] GetApplicationVersionInterface() -> object<nn::ns::detail::IApplicationVersionInterface> iface;
+    [7994] GetFactoryResetInterface() -> object<nn::ns::detail::IFactoryResetInterface> iface;
+    [7995] GetAccountProxyInterface() -> object<nn::ns::detail::IAccountProxyInterface> iface;
+    [7996] GetApplicationManagerInterface() -> object<nn::ns::detail::IApplicationManagerInterface> iface;
+    [7997] GetDownloadTaskInterface() -> object<nn::ns::detail::IDownloadTaskInterface> iface;
+    [7998] GetContentManagementInterface() -> object<nn::ns::detail::IContentManagementInterface> iface;
+    [7999] GetDocumentInterface() -> object<nn::ns::detail::IDocumentInterface> iface;
+}
+# what ns hands out: each command succeeds
+@fallback(quiet_ok) interface nn::ns::detail::IDynamicRightsInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IReadOnlyApplicationControlDataInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IReadOnlyApplicationRecordInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IECommerceInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IApplicationVersionInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IFactoryResetInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IAccountProxyInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IApplicationManagerInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IDownloadTaskInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IContentManagementInterface {}
+@fallback(quiet_ok) interface nn::ns::detail::IDocumentInterface {}

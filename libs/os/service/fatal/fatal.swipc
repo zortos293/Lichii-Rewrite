@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# fatal:u
+type nn::fatalsrv::CpuContext = bytes<0x248, 8>;
+
+# a game that calls it is done
+interface nn::fatalsrv::IService is fatal:u {
+    [0] ThrowFatal(u32 result, pid);
+    [1] ThrowFatalWithPolicy(u32 result, u32 policy, pid);
+    [2] ThrowFatalWithCpuContext(u32 result, u32 policy, pid, buffer<nn::fatalsrv::CpuContext, 0x15> context);
+}

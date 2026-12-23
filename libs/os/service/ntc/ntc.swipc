@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# ntc, the network clock (Switchbrew's NTC services). Nothing goes on the network: the task that makes the network clock
+# available is done as it is asked for, its event signaled from the start, and the server's time is the host's. One
+# Ounce game opens it from its menus and used the object command 0 gave back
+interface nn::ntc::detail::service::IStaticService is ntc {
+    [0] OpenEnsureNetworkClockAvailabilityService(u32 event_clear_mode, u32 mode)
+        -> object<nn::ntc::detail::service::IEnsureNetworkClockAvailabilityService> service;
+    [100] SuspendAutonomicTimeCorrection();
+    [101] ResumeAutonomicTimeCorrection();
+}
+interface nn::ntc::detail::service::IEnsureNetworkClockAvailabilityService {
+    [0] StartTask();
+    [1] GetFinishNotificationEvent() -> handle<copy, event> event;
+    [2] GetResult();
+    [3] Cancel();
+    [4] IsProcessing() -> b8 processing;
+    [5] GetServerTime() -> i64 time;
+}

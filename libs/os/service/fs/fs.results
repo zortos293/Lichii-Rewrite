@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module fs 2
+1 PathNotFound Switchbrew
+2 PathAlreadyExists Switchbrew
+8 DirectoryNotEmpty Ryubing
+30 UsableSpaceNotEnough Ryubing
+1001 PartitionNotFound Switchbrew
+1002 TargetNotFound Switchbrew
+3005 OutOfRange Switchbrew
+6001 InvalidArgument Switchbrew
+6003 TooLongPath Switchbrew
+6006 DirectoryUnobtainable Switchbrew
+6031 DirectoryUndeletable Ryubing
+6032 DirectoryUnrenamable Ryubing
+6061 InvalidOffset Switchbrew
+6062 InvalidSize Switchbrew
+6072 InvalidModeForFileOpen Ryubing
+6201 FileExtensionWithoutOpenModeAllowAppend Switchbrew
+6202 ReadUnpermitted Ryubing
+6203 WriteUnpermitted Ryubing
+6300 UnsupportedOperation Ryubing
+6457 WriteModeFileNotClosed Ryubing
+6463 MultiCommitHasOverlappingTargets Ryubing
+6710 MultiCommitFileSystemLimit Switchbrew

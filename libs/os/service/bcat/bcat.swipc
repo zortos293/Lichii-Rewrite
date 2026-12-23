@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# bcat
+# an offline console: sync done at once, the cache empty
+type nn::bcat::DirectoryName = bytes<0x20>;
+type nn::bcat::FileName = bytes<0x20>;
+type nn::bcat::Digest = bytes<0x10>;
+type nn::bcat::DeliveryCacheDirectoryEntry = struct {
+    nn::bcat::FileName name;
+    i64 size;
+    nn::bcat::Digest digest;
+};
+type nn::bcat::detail::DeliveryCacheProgressImpl = bytes<0x200, 8>;
+
+interface nn::bcat::detail::ipc::IServiceCreator is bcat:u, bcat:a {
+    [0] CreateBcatService(pid) -> object<nn::bcat::detail::ipc::IBcatService> service;
+    [1] CreateDeliveryCacheStorageService(pid) -> object<nn::bcat::detail::ipc::IDeliveryCacheStorageService> service;
+    [2] CreateDeliveryCacheStorageServiceWithApplicationId(nn::ApplicationId application_id)
+        -> object<nn::bcat::detail::ipc::IDeliveryCacheStorageService> service;
+}
+interface nn::bcat::detail::ipc::IBcatService {
+    [10100] RequestSyncDeliveryCache() -> object<nn::bcat::detail::ipc::IDeliveryCacheProgressService> progress;
+    [10101] RequestSyncDeliveryCacheWithDirectoryName(nn::bcat::DirectoryName directory_name)
+        -> object<nn::bcat::detail::ipc::IDeliveryCacheProgressService> progress;
+    [20100] RequestSyncDeliveryCacheWithApplicationId(nn::ApplicationId application_id, u32 unknown)
+        -> object<nn::bcat::detail::ipc::IDeliveryCacheProgressService> progress;
+    [20101] RequestSyncDeliveryCacheWithApplicationIdAndDirectoryName(nn::ApplicationId application_id, u32 unknown,
+                                                                      nn::bcat::DirectoryName directory_name)
+        -> object<nn::bcat::detail::ipc::IDeliveryCacheProgressService> progress;
+    [20300] GetDeliveryCacheStorageUpdateNotifier(nn::ApplicationId application_id)
+        -> object<nn::bcat::detail::ipc::INotifierService> notifier;
+    [20301] RequestSuspendDeliveryTask(nn::ApplicationId application_id)
+        -> object<nn::bcat::detail::ipc::IDeliveryTaskSuspensionService> suspension;
+}
+interface nn::bcat::detail::ipc::IDeliveryCacheProgressService {
+    [0] GetEvent() -> handle<copy, event> event;
+    [1] GetImpl(buffer<nn::bcat::detail::DeliveryCacheProgressImpl, 0x1a> impl);
+}
+interface nn::bcat::detail::ipc::IDeliveryCacheStorageService {
+    [0] CreateFileService() -> object<nn::bcat::detail::ipc::IDeliveryCacheFileService> file;
+    [1] CreateDirectoryService() -> object<nn::bcat::detail::ipc::IDeliveryCacheDirectoryService> directory;
+    @stub [10] EnumerateDeliveryCacheDirectory(array<nn::bcat::DirectoryName, 6> directories) -> i32 count;
+}
+interface nn::bcat::detail::ipc::IDeliveryCacheFileService {
+    [0] Open(nn::bcat::DirectoryName directory_name, nn::bcat::FileName file_name);
+    @stub [1] Read(i64 offset, buffer<u8, 6> data) -> u64 size;
+    @stub [2] GetSize() -> i64 size;
+    @stub [3] GetDigest() -> nn::bcat::Digest digest;
+}
+interface nn::bcat::detail::ipc::IDeliveryCacheDirectoryService {
+    @stub [0] Open(nn::bcat::DirectoryName directory_name);
+    @stub [1] Read(array<nn::bcat::DeliveryCacheDirectoryEntry, 6> entries) -> i32 count;
+    @stub [2] GetCount() -> i32 count;
+}
+# the storage is never updated
+interface nn::bcat::detail::ipc::INotifierService {
+    [0] GetEvent() -> handle<copy, event> event;
+}
+# holding it suspends the delivery task, which never runs here
+interface nn::bcat::detail::ipc::IDeliveryTaskSuspensionService {
+}
