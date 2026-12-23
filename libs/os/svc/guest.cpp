@@ -1,0 +1,207 @@
+#include "os/svc/kernel.hpp"
+
+#include <random>
+
+#include "base/log.hpp"
+
+namespace lichii::os::svc {
+
+using namespace result::svc;
+using result::svc::kInvalidHandle;
+
+Kernel::Kernel(Ref<Process> owner, std::shared_ptr<service::ServiceRegistry> services,
+               ipc::ServiceOptions options)
+    : registry(std::move(services)), process(std::move(owner)),
+      arena(dynamic_cast<memory::Arena*>(&process->Memory())),
+      core_mask(process->Info().platform == Platform::Switch ? 7 : 0x3f),
+      scheduler({.platform = process->Info().platform, .core_mask = core_mask}), sync(process), ipc(options) {
+}
+
+Guest::Guest(Ref<Process> process, std::shared_ptr<service::ServiceRegistry> registry,
+             ipc::ServiceOptions options)
+    : kernel_(std::make_unique<Kernel>(std::move(process), std::move(registry), options)) {}
+
+Guest::~Guest() {
+    Join();
+}
+
+Result Guest::Start(cpu::Registers initial, i32 priority, i32 core) {
+    auto& kernel = *kernel_;
+    if (kernel.started || !kernel.registry || !kernel.process->Info().id ||
+        !kernel.process->Info().is_64bit || !kernel.arena || !kernel.arena->CpuBase()) {
+        return kInvalidState;
+    }
+    kernel.started = true;
+    kernel.default_core = core;
+    auto& limits = kernel.process->Limits();
+    if (!limits.Limit(LimitableResource::Threads) && !limits.SetLimit(LimitableResource::Threads, 96)) {
+        return kLimitReached;
+    }
+    if (!limits.Limit(LimitableResource::Events) && !limits.SetLimit(LimitableResource::Events, 800)) {
+        return kLimitReached;
+    }
+    std::random_device random;
+    for (auto& word : kernel.entropy) {
+        word = (u64{random()} << 32) | random();
+    }
+    const auto tls = kernel.arena->Regions().kernel.address;
+    if (auto result =
+            kernel.arena->Map(tls, Kernel::kLocalSize, MemoryType::ThreadLocal, MemoryPermission::ReadWrite);
+        !result.Ok()) {
+        return result;
+    }
+    Handle handle;
+    if (auto result = kernel.Create(handle, initial, priority, core, true); !result.Ok()) {
+        return result;
+    }
+    return kernel.Start(handle);
+}
+
+Result Kernel::Create(Handle& handle, cpu::Registers initial, i32 priority, i32 core, bool main) {
+    if (core < 0 || core >= 6 || !(core_mask & (u64{1} << core))) {
+        return kInvalidCoreId;
+    }
+    auto entry = std::make_shared<cpu::Registers>(initial);
+    u64 id;
+    {
+        std::unique_lock lock{mutex};
+        const auto free_slot = [&] {
+            return std::ranges::find_if(slots_, [](const auto& slot) { return slot.expired(); });
+        };
+        auto slot = free_slot();
+        if (slot == slots_.end()) {
+            lock.unlock();
+            scheduler.Reap();
+            lock.lock();
+            slot = free_slot();
+            if (slot == slots_.end()) {
+                return kOutOfResource;
+            }
+        }
+        const auto index = static_cast<u64>(slot - slots_.begin());
+        entry->tpidrro = arena->Regions().kernel.address + memory::kPage + index * kTlsSize;
+        *slot = entry;
+        id = next_id_++;
+    }
+    auto created = scheduler.Create(process, {id, entry->tpidrro, priority, core, u64{1} << core});
+    if (!created) {
+        return created.error();
+    }
+    auto& thread = **created;
+    memory::Pins pins{*arena};
+    auto* bytes = pins.Access(entry->tpidrro, kTlsSize, MemoryPermission::Write);
+    if (!bytes) {
+        return kInvalidCurrentMemory;
+    }
+    std::memset(bytes, 0, kTlsSize);
+    const std::scoped_lock lock{mutex};
+    if (stopped) {
+        return kInvalidState;
+    }
+    thread.BindCpu(std::make_shared<Host>(*this, thread, entry));
+    auto added = process->Handles().Add(*created);
+    if (!added) {
+        return added.error();
+    }
+    if (auto result = thread.WriteTlsHandle(*added); !result.Ok()) {
+        process->Handles().Close(*added);
+        return result;
+    }
+    if (main) {
+        entry->x[1] = added->value;
+    }
+    handle = *added;
+    return kSuccess;
+}
+
+Result Kernel::Start(Handle handle) {
+    const std::scoped_lock lock{mutex};
+    auto object = process->Handles().Find<Thread>(handle);
+    auto* thread = dynamic_cast<GuestThread*>(object.Get());
+    if (!thread || &thread->Cores() != &scheduler) {
+        return kInvalidHandle;
+    }
+    const auto offset = thread->Info().tls_address - arena->Regions().kernel.address - memory::kPage;
+    auto entry = slots_.at(offset / kTlsSize).lock();
+    if (!entry || stopped) {
+        return kInvalidState;
+    }
+    auto result = scheduler.Start(*thread, [this, entry](GuestThread& guest) {
+        guest.Cpu().Run(*entry);
+        const std::scoped_lock finish{mutex};
+        if (--running_ == 0) {
+            stopped = true;
+            done.notify_all();
+        }
+    });
+    if (result.Ok()) {
+        ++running_;
+    }
+    return result;
+}
+
+void Kernel::Stop(std::optional<cpu::Exception> exception) {
+    const std::scoped_lock lock{mutex};
+    if (exception && !fault) {
+        fault = exception;
+    }
+    stopped = true;
+    scheduler.Stop();
+    done.notify_all();
+}
+
+bool Guest::Wait(Deadline deadline) {
+    std::unique_lock lock{kernel_->mutex};
+    if (deadline == kNoDeadline) {
+        kernel_->done.wait(lock, [&] { return kernel_->stopped; });
+        return true;
+    }
+    return kernel_->done.wait_until(lock, deadline, [&] { return kernel_->stopped; });
+}
+
+void Guest::Stop() {
+    kernel_->Stop();
+}
+
+void Guest::Join() {
+    Stop();
+    kernel_->scheduler.Join();
+    kernel_->process->Handles().Clear();
+}
+
+std::optional<cpu::Exception> Guest::Fault() const {
+    const std::scoped_lock lock{kernel_->mutex};
+    return kernel_->fault;
+}
+
+cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
+    try {
+        Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
+    } catch (const std::exception& error) {
+        Log(LogLevel::Error, "svc", "SVC {:#x}: {}", number, error.what());
+        kernel_.Stop();
+        return cpu::Next::Exit;
+    }
+    return !exiting_ && kernel_.scheduler.Poll(self_, SafePoint::SvcExit) ? cpu::Next::Resume
+                                                                          : cpu::Next::Exit;
+}
+
+cpu::Next Host::Poll(cpu::Registers&) noexcept {
+    return kernel_.scheduler.Poll(self_) ? cpu::Next::Resume : cpu::Next::Exit;
+}
+
+cpu::Next Host::Raise(cpu::Registers&, const cpu::Exception& exception) noexcept {
+    kernel_.Stop(exception);
+    return cpu::Next::Exit;
+}
+
+u64 Host::Ticks() noexcept {
+    using namespace std::chrono;
+    const auto model =
+        self_.Owner().Info().platform == Platform::Switch ? cpu::Model::CortexA57 : cpu::Model::CortexA78C;
+    const auto hz = cpu::TickFrequency(model);
+    const auto ns = static_cast<u64>(duration_cast<nanoseconds>(Clock::now().time_since_epoch()).count());
+    return ns / 1'000'000'000 * hz + ns % 1'000'000'000 * hz / 1'000'000'000;
+}
+
+} // namespace lichii::os::svc
