@@ -11,7 +11,7 @@ interface nn::ngc::detail::IService is ngc:u {
     [1] Check(u32 languages, nn::ngc::detail::ProfanityFilterOption option, buffer<u8, 5> text) -> u32 found;
     [2] Mask(u32 languages, nn::ngc::detail::ProfanityFilterOption option, buffer<u8, 5> text,
              buffer<u8, 6> masked) -> u32 count;
-    [3] Reload();
+    @todo [3] Reload();
     [4] Check2(u32 languages, nn::ngc::detail::ProfanityFilterOption option, buffer<u8, 5> text) -> u32 found;
     [5] Mask2(u32 languages, nn::ngc::detail::ProfanityFilterOption option, buffer<u8, 5> text,
               buffer<u8, 6> masked) -> u32 count;

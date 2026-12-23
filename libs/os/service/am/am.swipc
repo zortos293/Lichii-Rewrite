@@ -69,8 +69,8 @@ interface nn::am::service::ICommonStateGetter {
     @todo [61] GetDefaultDisplayResolutionChangeEvent() -> handle<copy, event> event;
     @todo [62] GetHdcpAuthenticationState() -> i32 state;
     @todo [63] GetHdcpAuthenticationStateChangeEvent() -> handle<copy, event> event;
-    @todo [66] SetCpuBoostMode(u32 mode);
-    @stub [67] CancelCpuBoostMode();
+    [66] SetCpuBoostMode(u32 mode);
+    [67] CancelCpuBoostMode();
     @stub [68] GetBuiltInDisplayType() -> i32 type;
     @todo [91] GetCurrentPerformanceConfiguration() -> u32 configuration;
     # 21.0.0+
