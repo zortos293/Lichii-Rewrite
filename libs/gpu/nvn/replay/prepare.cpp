@@ -845,10 +845,14 @@ struct Builder {
             return std::unexpected(InvalidCommand);
         }
         const auto [u0, v0, u1, v1] = draw.source;
-        return Record(CopyImages{{{image, *from}, std::move(texture->owner)},
-                                 {{color.image, *to}, state.color_owner},
-                                 u0 > u1,
-                                 v0 > v1});
+        batch.leases.push_back(std::move(texture->owner));
+        batch.leases.push_back(state.color_owner);
+        batch.commands.emplace_back(TextureDraw{{.submission = batch.submission,
+                                                 .source = ImageRegion{image, *from},
+                                                 .destination = ImageRegion{color.image, *to},
+                                                 .mirror_x = u0 > u1,
+                                                 .mirror_y = v0 > v1}});
+        return {};
     }
 
     Status Record(const CopyImages& copy) {
@@ -887,6 +891,31 @@ struct Builder {
             return std::unexpected(InvalidCommand);
         }
         batch.commands.emplace_back((barrier.bits & 0xf0) ? BarrierKind::All : BarrierKind::Order);
+        return {};
+    }
+
+    Status Record(SetRenderEnable enable) {
+        batch.commands.emplace_back(enable);
+        return {};
+    }
+
+    Status Record(const SetRenderCondition& condition) {
+        if (condition.address > std::numeric_limits<u64>::max() - sizeof(CounterData)) {
+            return std::unexpected(InvalidMemory);
+        }
+        CompareReports compare{{}, condition.equal};
+        for (std::size_t i = 0; i < compare.counts.size(); ++i) {
+            const auto buffer = Buffer(condition.address + i * sizeof(CounterData), sizeof(u64));
+            if (!buffer) {
+                return std::unexpected(buffer.error());
+            }
+            const auto target = resources.ReportAddress(buffer->value);
+            if (!target) {
+                return std::unexpected(InvalidMemory);
+            }
+            compare.counts[i] = {buffer->value, *target};
+        }
+        batch.commands.emplace_back(compare);
         return {};
     }
 

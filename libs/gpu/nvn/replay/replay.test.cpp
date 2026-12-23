@@ -17,6 +17,7 @@ struct Backing final : Resources {
     std::shared_ptr<int> pool = std::make_shared<int>();
     std::weak_ptr<std::vector<std::byte>> staged;
     std::vector<BufferRange> writes;
+    std::optional<Memory> reports;
     u32 lookups{};
 
     std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override {
@@ -29,6 +30,13 @@ struct Backing final : Resources {
 
     std::optional<Pinned<BufferRange>> IndexRange(u64 address) override {
         return Buffer(address, kGpu + 4096 - address);
+    }
+
+    std::optional<ReportTarget> ReportAddress(BufferRange range) const override {
+        if (!reports) {
+            return {};
+        }
+        return ReportTarget{*reports, reports->base + range.offset};
     }
 
     bool ValidTextureHandle(u64 handle) const override { return handle == 789; }
@@ -451,6 +459,62 @@ TEST_CASE("Direct indices pin exact subranges at submit and refresh generations 
     CHECK_FALSE(lease.expired());
     REQUIRE(f.replay.Complete(sent));
     CHECK(lease.expired());
+}
+
+TEST_CASE("A waiting render condition pins its counts but reads them after the wait") {
+    for (bool readable : {true, false}) {
+        CAPTURE(readable);
+        Fixture f;
+        std::array<std::byte, 24> bytes{};
+        f.resources.reports = Memory{kGpu, std::span{bytes}.first(readable ? 24 : 16)};
+        f.Cmd("BeginRecording");
+        f.Cmd("SetRenderEnableConditional", 1, kGpu);
+        f.Cmd("DrawArrays", 4, 0, 3);
+        const auto list = f.End();
+        const std::array waits{Submission{kB, SubmissionId{1}}};
+        const auto sent = f.Send(kA, {list}, {.waits = waits, .graphics = kGraphics});
+        f.Release(list);
+        std::weak_ptr lease = f.resources.pool;
+        f.resources.pool.reset();
+        REQUIRE_FALSE(lease.expired());
+        REQUIRE(f.replay.Pump() == 0);
+        const auto producer = f.Send(kB, {});
+        REQUIRE(f.replay.Pump() == 1);
+        REQUIRE(f.resources.reports->Write(kGpu, u64{1} << 32));
+        REQUIRE(f.replay.Complete(producer));
+        CHECK(f.replay.Pump() == (readable ? 1 : 0));
+        CHECK(f.replay.Failed() == !readable);
+        CHECK(f.renderer.draws.size() == (readable ? 1 : 0));
+        CHECK_FALSE(lease.expired());
+        CHECK(f.replay.Complete(sent) == readable);
+        CHECK(lease.expired() == readable);
+    }
+}
+
+TEST_CASE("Render enable persists across lists but never crosses queues") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("SetRenderEnable", 0);
+    f.Send(kA, {f.End()});
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArraysIndirect", 4, kGpu);
+    f.Cmd("Barrier", 0);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferClearDepthStencil", {{f.kCb, 1, 9, 0x17f}, {0.625f}});
+    f.Send(kB, {f.End()}, {.depth = Pinned<ImageView>{kDepth, f.resources.pool}});
+    REQUIRE(f.replay.Pump() == 3);
+    CHECK(f.renderer.indirect.empty());
+    CHECK(f.renderer.events == std::vector<std::string>{"signal11:1", "submit1", "order", "signal11:2",
+                                                        "submit1", "clear", "signal12:1", "submit2"});
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Cmd("SetRenderEnable", 1);
+    f.Cmd("DrawArrays", 4, 3, 3);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.renderer.draws.size() == 1);
+    CHECK(f.renderer.draws.front().first == 3);
 }
 
 TEST_CASE("Indirect records pin the maximum span but refresh count, commands and indices at execution") {

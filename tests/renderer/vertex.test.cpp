@@ -456,5 +456,113 @@ TEST_CASE("Malformed or stale vertex fetches cannot issue a draw") {
     CHECK_FALSE(scene.gpu->NextCompletion());
 }
 
+TEST_CASE("RGBA8 clears preserve masked channels and pixels outside the clipped area") {
+    Scene scene;
+    auto& image = scene.color->image;
+    image.layout = BlockLinear{};
+    const Submission submission{QueueId{1}, SubmissionId{1}};
+    scene.state.submission = submission;
+    const auto clear = [&](ClearColor color, std::optional<Rect> region = {}) {
+        const auto previous = image.storage;
+        scene.gpu->Clear(scene.state, {color, region});
+        REQUIRE_FALSE(scene.gpu->Failure());
+        image.storage = scene.Resolve(previous.offset, previous.size);
+        REQUIRE(image.storage.generation != previous.generation);
+    };
+    u32 outside{}, inside{};
+    constexpr Rect kClip{-2, 2, 9, 4};
+    SECTION("unsigned integer") {
+        image.format = Format::Rgba8Uint;
+        clear({0, std::array{1u, 200u, 255u, 7u}});
+        clear({0, std::array{9u, 8u, 17u, 6u}, 0x5});
+        clear({0, std::array{250u, 128u, 5u, 0u}, 0x9}, kClip);
+        outside = 0x0711c809;
+        inside = 0x0011c8fa;
+    }
+    SECTION("signed integer") {
+        image.format = Format::Rgba8Sint;
+        clear({0, std::array{-1, 127, -128, 5}});
+        clear({0, std::array{42, 3, 0, -40}, 0xa});
+        clear({0, std::array{12, -100, 3, -4}, 0x2}, kClip);
+        outside = 0xd88003ff;
+        inside = 0xd8809cff;
+    }
+    SECTION("normalized float") {
+        clear({0, std::array{1.f, 0.f, 0.f, 1.f}});
+        clear({0, std::array{0.f, 1.f, 0.25f, 0.f}, 0x6}, kClip);
+        outside = 0xff0000ff;
+        inside = 0xff40ffff;
+    }
+    constexpr u64 kOutput = 2048;
+    const auto destination = scene.Resolve(kOutput, image.storage.size);
+    scene.gpu->Copy({submission, ImageRegion{image, {0, 0, kWidth, kHeight}}, destination});
+    scene.gpu->Submit(submission);
+    const auto complete = scene.gpu->NextCompletion();
+    REQUIRE(complete);
+    REQUIRE(*complete);
+    CHECK((*complete)->id == submission.id);
+    for (u32 y = 0; y < kHeight; ++y) {
+        for (u32 x = 0; x < kWidth; ++x) {
+            CAPTURE(x, y);
+            const auto expected = x < 7 && y >= 2 && y < 6 ? inside : outside;
+            CHECK(scene.arena->Read<u32>(kBase + kOutput + 4 * (y * kWidth + x)) == expected);
+        }
+    }
+}
+
+TEST_CASE("RGBA8 integer readback selects a rectangle and leaves pitched row gaps untouched") {
+    Scene scene;
+    auto& image = scene.color->image;
+    image.format = Format::Rgba8Sint;
+    REQUIRE(scene.gpu->WillWrite({kBase + kTarget, image.storage.size}));
+    std::array<u32, kWidth * kHeight> pixels{};
+    for (u32 i = 0; i < pixels.size(); ++i) {
+        pixels[i] = 0x80ff0000 | i;
+    }
+    std::memcpy(scene.arena->CpuBase() + kBase + kTarget, pixels.data(), sizeof(pixels));
+    image.storage = scene.Resolve(kTarget, sizeof(pixels));
+    const auto destination = scene.Resolve(2048, 28);
+    scene.gpu->Copy({{}, ImageRegion{image, {2, 3, 3, 2}}, destination, false, 16, false, true});
+    scene.gpu->WillRead({kBase + destination.offset, destination.size});
+    REQUIRE_FALSE(scene.gpu->Failure());
+    for (u32 i = 0; i < 7; ++i) {
+        const auto expected = i == 3 ? 0 : pixels[(4 - i / 4) * kWidth + 2 + i % 4];
+        CHECK(scene.arena->Read<u32>(kBase + destination.offset + i * 4) == expected);
+    }
+}
+
+TEST_CASE("An empty RGBA8 channel mask leaves storage current") {
+    Scene scene;
+    const auto storage = scene.color->image.storage;
+    scene.gpu->Clear(scene.state, {ClearColor{0, std::array{1.f, 1.f, 1.f, 1.f}, 0}});
+    CHECK(scene.Resolve(storage.offset, storage.size) == storage);
+    scene.CheckPixels(0);
+}
+
+TEST_CASE("RGBA8 clear and readback support does not enable incompatible operations") {
+    Scene scene;
+    auto& image = scene.color->image;
+    image.format = Format::Rgba8Uint;
+    SECTION("signed clear of an unsigned image") {
+        scene.gpu->Clear(scene.state, {ClearColor{0, std::array{-1, 0, 0, 0}}});
+    }
+    SECTION("invalid mask") {
+        scene.gpu->Clear(scene.state, {ClearColor{0, std::array{0u, 0u, 0u, 0u}, 0x10}});
+    }
+    SECTION("integer draw") {
+        scene.gpu->Draw(scene.state, {Topology::Triangles, scene.draw});
+    }
+    SECTION("integer blit") {
+        auto to = image;
+        to.storage = scene.Resolve(2048, image.storage.size);
+        scene.gpu->Copy({{}, ImageRegion{image, {0, 0, 1, 1}}, ImageRegion{to, {0, 0, 1, 1}}});
+    }
+    SECTION("integer upload") {
+        scene.gpu->Copy({{}, scene.Resolve(2048, 4), ImageRegion{image, {0, 0, 1, 1}}});
+    }
+    REQUIRE(scene.gpu->Failure());
+    CHECK_FALSE(scene.gpu->NextCompletion());
+}
+
 } // namespace
 } // namespace lichii::gpu::vk

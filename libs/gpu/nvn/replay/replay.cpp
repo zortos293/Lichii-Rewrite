@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the ScarletNX contributors
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 #include "gpu/nvn/replay/batch.hpp"
 
 #include <algorithm>
@@ -56,7 +59,8 @@ bool Write(const detail::WriteReport& report, Renderer& renderer, QueueId queue,
     return memory.Write(address, CounterData{count, GraphicsTicks(*ns)});
 }
 
-bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64& baseline) {
+bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64& baseline,
+             bool& render_enabled) {
     const auto submission = batch.submission;
     const auto& programs = *batch.programs;
     const auto refresh = [&](BufferRange& range) { range.generation = resources.Generation(range); };
@@ -89,7 +93,25 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
         }
         return draw;
     };
+    const auto transfer = [&](CopyCall& copy) {
+        const auto storage = [](auto& endpoint) -> BufferRange& {
+            if (auto* buffer = std::get_if<BufferRange>(&endpoint)) {
+                return *buffer;
+            }
+            return std::get<ImageRegion>(endpoint).image.storage;
+        };
+        refresh(storage(copy.source));
+        auto& destination = storage(copy.destination);
+        refresh(destination);
+        renderer.Copy(copy);
+        resources.Written(destination);
+    };
     for (auto& command : batch.commands) {
+        if (!render_enabled && (std::holds_alternative<detail::Draw>(command) ||
+                                std::holds_alternative<detail::Clear>(command) ||
+                                std::holds_alternative<detail::TextureDraw>(command))) {
+            continue;
+        }
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
             if (const auto& source = draw->byte_count) {
                 renderer.WillRead({source->address, 8});
@@ -169,18 +191,23 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
             resources.Written(std::holds_alternative<gpu::ClearColor>(clear->call.value)
                                   ? clear->state.color->image.storage
                                   : current.depth->storage);
+        } else if (auto* texture = std::get_if<detail::TextureDraw>(&command)) {
+            transfer(texture->blit);
         } else if (auto* copy = std::get_if<CopyCall>(&command)) {
-            const auto storage = [](auto& endpoint) -> BufferRange& {
-                if (auto* buffer = std::get_if<BufferRange>(&endpoint)) {
-                    return *buffer;
-                }
-                return std::get<ImageRegion>(endpoint).image.storage;
+            transfer(*copy);
+        } else if (const auto* enable = std::get_if<SetRenderEnable>(&command)) {
+            render_enabled = enable->enabled;
+        } else if (auto* compare = std::get_if<detail::CompareReports>(&command)) {
+            const auto read = [&](detail::CompareReports::Count& count) {
+                refresh(count.range);
+                return count.target.memory.Read<u64>(count.target.address);
             };
-            refresh(storage(copy->source));
-            auto& destination = storage(copy->destination);
-            refresh(destination);
-            renderer.Copy(*copy);
-            resources.Written(destination);
+            const auto first = read(compare->counts[0]);
+            const auto second = read(compare->counts[1]);
+            if (!first || !second) {
+                return false;
+            }
+            render_enabled = (*first == *second) == compare->equal;
         } else if (std::holds_alternative<ResetSamples>(command)) {
             const auto samples = renderer.SamplesPassed(submission.queue);
             if (!samples) {
@@ -207,6 +234,7 @@ struct Replay::Queue {
     SyncpointId point;
     u64 promised{}, finished{};
     u64 sample_baseline{};
+    bool render_enabled{true};
     bool closed{};
     detail::QueueState state;
     std::deque<detail::Batch> pending, issued;
@@ -316,7 +344,7 @@ std::size_t Replay::Pump() {
             for (auto wait : batch.waits) {
                 renderer_.Wait(submission, queues_.at(wait.queue).point, static_cast<u64>(wait.id));
             }
-            if (!Execute(batch, renderer_, resources_, stream.sample_baseline)) {
+            if (!Execute(batch, renderer_, resources_, stream.sample_baseline, stream.render_enabled)) {
                 failed_ = true;
                 return count;
             }

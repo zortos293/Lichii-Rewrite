@@ -75,11 +75,11 @@ Target::~Target() {
 }
 
 void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage) {
-    const bool depth = image.format == Format::D32Float;
+    const bool integer = image.format == Format::Rgba8Uint || image.format == Format::Rgba8Sint;
     const auto plan = ImageTransfer::Plan(image);
-    if (!plan || (!depth && image.format != Format::Rgba8Unorm) || image.samples != 1 ||
-        (!(usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && image.extent.depth != 1) || image.base_layer ||
-        image.layers != 1 || image.base_mip || image.levels != 1) {
+    if (!plan || (!integer && image.format != Format::D32Float && image.format != Format::Rgba8Unorm) ||
+        image.samples != 1 || (!(usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && image.extent.depth != 1) ||
+        image.base_layer || image.layers != 1 || image.base_mip || image.levels != 1) {
         throw Error{"single-level target", VK_ERROR_FORMAT_NOT_SUPPORTED};
     }
     transfer_ = *plan;
@@ -200,12 +200,12 @@ VkRenderingAttachmentInfo Target::Attachment(VkCommandBuffer commands, VkImageLa
     return attachment;
 }
 
-void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear,
+void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const VkClearColorValue* clear,
                         Target* depth) {
     auto color = Attachment(commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (clear) {
         color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        std::ranges::copy(*clear, color.clearValue.color.float32);
+        color.clearValue.color = *clear;
     }
     VkRenderingInfo rendering{};
     rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
@@ -255,7 +255,7 @@ void Target::Readback(VkCommandBuffer commands, Rect region, BufferRows destinat
     Readback(commands);
 }
 
-void Target::Readback(VkCommandBuffer commands) {
+void Target::Readback(VkCommandBuffer commands, u8 color_mask) {
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_.Handle(), 1, &copy_);
     VkMemoryBarrier2 barrier{};
@@ -269,11 +269,11 @@ void Target::Readback(VkCommandBuffer commands) {
     dependency.memoryBarrierCount = 1;
     dependency.pMemoryBarriers = &barrier;
     device_.Api().vkCmdPipelineBarrier2(commands, &dependency);
-    write_ = true;
+    write_mask_ = color_mask;
 }
 
 void Target::Commit(Buffers& buffers) {
-    if (!write_) {
+    if (!write_mask_) {
         return;
     }
     staging_.Invalidate();
@@ -301,6 +301,19 @@ void Target::Commit(Buffers& buffers) {
         return;
     }
     const auto original = buffers.View(storage_);
+    if (write_mask_ != 0xf) {
+        std::vector<std::byte> previous(bytes.size());
+        if (!transfer_->Upload(original, previous)) {
+            throw Error{"read masked target", VK_ERROR_UNKNOWN};
+        }
+        for (u32 channel = 0; channel < 4; ++channel) {
+            if (!(write_mask_ & (1u << channel))) {
+                for (u64 i = channel; i < bytes.size(); i += 4) {
+                    bytes[i] = previous[i];
+                }
+            }
+        }
+    }
     std::vector<std::byte> output(original.begin(), original.end());
     if (!transfer_->Download(bytes, output) || !buffers.Write(storage_, output)) {
         throw Error{"land render target", VK_ERROR_UNKNOWN};
