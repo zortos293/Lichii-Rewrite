@@ -21,6 +21,36 @@ Capabilities TestCaps() {
     return caps;
 }
 
+TEST_CASE("Only patch pipelines key the control count and require tessellation support") {
+    auto caps = TestCaps();
+    caps.properties.limits.maxTessellationPatchSize = 32;
+    DrawState draw{};
+    const auto patch = [&] { return Describe(caps, draw, Topology::Patches); };
+    const auto triangle = Describe(caps, draw, Topology::Triangles);
+    draw.patch_control_points = 4;
+    CHECK_THROWS_AS(patch(), Error);
+    caps.features.tessellationShader = true;
+    const auto quad = patch();
+    CHECK(quad.topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST);
+    CHECK(quad.patch_control_points == 4);
+    CHECK(Describe(caps, draw, Topology::Triangles) == triangle);
+    draw.patch_control_points = 32;
+    CHECK(patch() != quad);
+    draw.patch_control_points = 0;
+    CHECK_THROWS_AS(patch(), Error);
+    draw.patch_control_points = 33;
+    CHECK_THROWS_AS(patch(), Error);
+    caps.properties.limits.maxTessellationPatchSize = 3;
+    draw.patch_control_points = 4;
+    CHECK_THROWS_AS(patch(), Error);
+    draw.patch_control_points = 3;
+    draw.indices = IndexBuffer{{}, IndexType::U16, 0xffff};
+    CHECK_THROWS_AS(patch(), Error);
+    draw.indices.reset();
+    draw.feedback.emplace();
+    CHECK_THROWS_AS(patch(), Error);
+}
+
 TEST_CASE("Only pipeline state distinguishes otherwise identical draws") {
     auto caps = TestCaps();
     DrawState draw{};

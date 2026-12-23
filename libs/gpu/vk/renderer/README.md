@@ -15,9 +15,12 @@ surface or guest arena goes away.
 2. Map each fresh pool ID once. Outside CPU execution, call `WillWrite` **before**
    a host write. Use `WillRead` before a CPU read. `Resolve` lands pending work and
    returns the current generation for one checked pool range. Stop on `Failure()`.
-3. Specialize each shader with `Renderer::ShaderCaps(stage)`. Only vertex, fragment and
-   compute return capabilities. Use `Renderer::RegisterGraphics` for trusted vertex and
-   fragment output. Graphics and compute share one
+3. Specialize each shader with `Renderer::ShaderCaps(stage)`. Vertex, fragment and
+   compute return capabilities, as does evaluation on tessellation devices. Use
+   `Renderer::RegisterGraphics` for trusted vertex and fragment output. For direct
+   patch draws use `RegisterPatches` with vertex, evaluation and fragment modules
+   and their hashes in that order. Supply at least 80 push bytes including [the
+   six levels](../pipeline/README.md). Graphics and compute share one
    program key space. Use a fresh key per specialization and layout. G7 owns imported
    modules, even if the second import fails. See the [registration contract](../../../../docs/adr/gpu-contracts.md#translation-and-binding).
 4. Supply the replay resource provider. Pin buffer ranges, upload storage and image

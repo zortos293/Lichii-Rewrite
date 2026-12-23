@@ -18,8 +18,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endfunction()
   stream_shader(vert kVertex)
   stream_shader(frag kFragment)
-  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc
-    DEPS gpu/vk/renderer os/kernel/memory)
+  stream_shader(tese kEvaluation)
+  stream_shader(patch.vert kPatchVertex)
+  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc stream.tese.inc stream.patch.vert.inc
+    DEPS gpu/vk/renderer gpu/vk/pipeline os/kernel/memory LINK SPIRV-Tools-static)
   target_include_directories(test-tests-renderer-vertex PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(tests/renderer/vertex PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
