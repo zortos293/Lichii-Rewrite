@@ -62,6 +62,30 @@ References: [ScarletNX device behavior and constants](https://github.com/scarlet
 Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_command.c#L730-L747)
 and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
 
+## Queue status and memory
+
+`QueueGetError` checks the live queue address and ID. On this replay path no
+guest GPU channel can fault, so it returns `GPU_NO_ERROR` and never accesses
+the optional error info. This is not a completion test. `QueueFinish` still
+waits for the tail. Mapping, presentation and renderer failures stop dispatch;
+none is a guest MMU fault or a successful queue result.
+
+`QueueBuilderSetDefaults` keeps the device and restores priority 100. Each
+command, control, compute and flush size getter writes a 32-bit value and
+returns whether the caller set it. An unset field writes zero and returns
+false. An explicit zero returns true. `GetMemorySize` reports the caller's
+allocation, while `GetQueueMemorySize` calculates the Switch 1 requirement
+using the release device's defaults, overrides and flags.
+
+Queue creation supports default settings only. The builder can describe a
+priority, primary queue or caller allocation without creating such a queue.
+Replay uses host storage, not the queue's guest command, control or compute
+blocks. All three usage totals are therefore zero before and after reset.
+Command buffer recording has its own byte counts.
+
+References: ScarletNX [builder and sizing rules](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_queue.c#L89-L222)
+and [queue usage and errors](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_queue.c#L832-L860).
+
 ## Map resources
 
 On Switch 1, `MemoryPoolMap` returns the guest storage address, not the GPU
@@ -192,6 +216,11 @@ and compares 20,480 bytes per case, including row padding and the unused tail.
 The six cases cover round trip, image blit, buffer copy, Y-mirrored readback,
 X-mirrored blit and 288-byte readback pitch. The harness checks the guest's
 exact-success report arguments after each Vulkan completion.
+
+The trace test enters [QueueBuilderCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1240-L1286)
+and [QueueRestCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L2381-L2417)
+after report setup at `0xe5e30` and `0xe2a70`. It supplies the stack and suite
+register and checks the guest's exact-success arguments at `ReportCase`.
 
 The trace test also enters [TextureBuilderCase and TextureViewCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L615-L739)
 at `0xe63b8` and `0xe8098`. The Vulkan test continues with [BringLevels and LevelsCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L741-L905)
