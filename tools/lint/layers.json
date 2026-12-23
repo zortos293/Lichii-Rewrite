@@ -11,7 +11,7 @@
     "session/transport": ["session"],
     "session/core": ["session", "settings", "cpu", "gpu", "host/*", "os/*", "debug", "mods"],
     "cpu": ["cpu"],
-    "cpu/core": ["cpu", "cpu/snx"],
+    "cpu/core": ["cpu", "cpu/fault", "cpu/snx"],
     "cpu/snx": ["cpu"],
     "cpu/fault": ["cpu"],
     "cpu/aot": ["cpu", "cpu/core", "cpu/snx"],
@@ -34,7 +34,8 @@
     "host/overlay/quick": ["host/overlay"],
     "host/window": ["host/window/native", "session"],
     "host/window/native": [],
-    "debug": ["session", "settings"],
+    "debug": ["session", "settings", "debug/loopback"],
+    "debug/loopback": [],
     "mods": ["settings"],
     "online": ["session", "settings"],
     "apps/run": ["session", "session/core", "session/transport", "settings", "gpu/shader/snx", "gpu/vk"],
@@ -44,6 +45,10 @@
     "Windows thread runtime": {
       "headers": "^process\\.h$",
       "allowed": ["host/thread"]
+    },
+    "Diagnostics": {
+      "headers": "^(miniz\\.h|nlohmann/json\\.hpp)$",
+      "allowed": ["debug"]
     },
     "toml++": {
       "headers": "^toml\\+\\+/",
@@ -99,7 +104,7 @@
     },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
-      "allowed": ["base", "cpu/*", "gpu/memory/protection", "host/*", "os/kernel/memory", "session/*", "tests"]
+      "allowed": ["base", "cpu/*", "debug/loopback", "gpu/memory/protection", "host/*", "os/kernel/memory", "session/*", "tests"]
     }
   },
   "contracts": [
