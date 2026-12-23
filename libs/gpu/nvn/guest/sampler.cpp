@@ -88,6 +88,20 @@ const Sampler* Guest::FindSampler(u64 address) const {
     return &it->second;
 }
 
+std::expected<SamplerState, Error> Guest::ReadSamplerBuilder(u64 address) const {
+    const auto builder = memory_.Read<SamplerBuilder>(address);
+    if (!builder) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+    if (builder->device_generation != device_generation_ || !Device(device_.address)) {
+        return std::unexpected(Error::InvalidObject);
+    }
+    if (!Valid(builder->state)) {
+        return std::unexpected(Error::Unsupported);
+    }
+    return builder->state;
+}
+
 template <class Binding>
 Result Guest::SamplerCall(const Binding& args) {
     using enum Function;
@@ -99,6 +113,20 @@ Result Guest::SamplerCall(const Binding& args) {
             return std::unexpected(Error::InvalidObject);
         }
         return a->state == b->state;
+    } else if constexpr (fn == SamplerInitialize) {
+        const auto state = ReadSamplerBuilder(args.b.address);
+        if (!state) {
+            return std::unexpected(state.error());
+        }
+        if (samplers_.contains(args.s.address)) {
+            return std::unexpected(Error::InvalidState);
+        }
+        const Sampler sampler{kSamplerMagic, *state};
+        if (!memory_.Write(args.s.address, sampler)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        samplers_.emplace(args.s.address, sampler);
+        return 1;
     } else if constexpr (requires { args.b; }) {
         auto builder = memory_.Read<SamplerBuilder>(args.b.address);
         if (!builder) {
@@ -115,29 +143,14 @@ Result Guest::SamplerCall(const Binding& args) {
             if (!device_.address || builder->device_generation != device_generation_) {
                 builder->device_generation = 0;
             }
-        } else if constexpr (fn == SamplerBuilderGetDevice || fn == SamplerInitialize) {
-            if (fn == SamplerBuilderGetDevice && !builder->device_generation) {
+        } else if constexpr (fn == SamplerBuilderGetDevice) {
+            if (!builder->device_generation) {
                 return 0;
             }
             if (builder->device_generation != device_generation_ || !Device(device_.address)) {
                 return std::unexpected(Error::InvalidObject);
             }
-            if constexpr (fn == SamplerBuilderGetDevice) {
-                return device_.address;
-            } else {
-                if (samplers_.contains(args.s.address)) {
-                    return std::unexpected(Error::InvalidState);
-                }
-                if (!Valid(s)) {
-                    return std::unexpected(Error::Unsupported);
-                }
-                const Sampler sampler{kSamplerMagic, s};
-                if (!memory_.Write(args.s.address, sampler)) {
-                    return std::unexpected(Error::InvalidMemory);
-                }
-                samplers_.emplace(args.s.address, sampler);
-                return 1;
-            }
+            return device_.address;
         } else if constexpr (fn == SamplerBuilderSetMinMagFilter) {
             s.min_filter = Selector(args.min);
             s.mag_filter = Selector(args.mag);

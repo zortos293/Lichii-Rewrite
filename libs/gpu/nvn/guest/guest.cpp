@@ -26,12 +26,16 @@ constexpr i32 kNoZcull = 2;
 enum class DeviceInfo : u32 {
     Major = 0,
     Minor = 1,
+    TextureDescriptorSize = 0x0f,
+    SamplerDescriptorSize = 0x10,
     ReservedTextureDescriptors = 0x11,
     ReservedSamplerDescriptors = 0x12,
     CommandAlignment = 0x13,
     ControlAlignment = 0x14,
     MinCommandSize = 0x15,
     MinControlSize = 0x16,
+    MaxTexturePoolSize = 0x24,
+    MaxSamplerPoolSize = 0x25,
     ShaderCodePadding = 0x4e,
 };
 
@@ -41,6 +45,13 @@ std::optional<u32> DeviceInteger(DeviceInfo item, u32 minor) {
         return 55;
     case DeviceInfo::Minor:
         return minor;
+    case DeviceInfo::TextureDescriptorSize:
+    case DeviceInfo::SamplerDescriptorSize:
+        return 32;
+    case DeviceInfo::MaxTexturePoolSize:
+        return kMaxTextureDescriptors;
+    case DeviceInfo::MaxSamplerPoolSize:
+        return kMaxSamplerDescriptors;
     case DeviceInfo::ReservedTextureDescriptors:
     case DeviceInfo::ReservedSamplerDescriptors:
         return 256;
@@ -414,7 +425,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
             !textures_.Empty() || !buffers_.empty() || !events_.empty() || recorder_.HasBuffers() ||
-            !samplers_.empty() || window_) {
+            !samplers_.empty() || !descriptor_pools_.empty() || window_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_.address, u64{})) {
@@ -1089,8 +1100,9 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
     if (static_cast<u16>(fn) >= kNames.size()) {
         return std::unexpected(Error::UnknownFunction);
     }
-    if (Name(fn).starts_with("nvnSampler")) {
-        auto result = InvokeSampler(fn, frame);
+    const bool descriptor = Name(fn).starts_with("nvnSamplerPool") || Name(fn).starts_with("nvnTexturePool");
+    if (descriptor || Name(fn).starts_with("nvnSampler")) {
+        auto result = descriptor ? InvokeDescriptor(fn, frame) : InvokeSampler(fn, frame);
         if (!result && result.error() == Error::Unsupported) {
             return Unsupported(fn);
         }
