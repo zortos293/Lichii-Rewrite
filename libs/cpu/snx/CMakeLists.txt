@@ -2,6 +2,7 @@ lichii_dependency(scarletnx)
 
 lichii_library(
   SOURCES
+    aot.c
     bridge.c
     layout.cpp
   DEPS base
