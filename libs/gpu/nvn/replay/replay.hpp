@@ -23,7 +23,10 @@ public:
     virtual void Written(BufferRange range) = 0;
 };
 
-enum class ResourceKind { Uniform, Storage, Texture };
+enum class ResourceKind { Uniform, Storage, Texture, DriverHandles };
+
+inline constexpr u32 kHandleOffset = 32, kHandleSlots = 32;
+inline constexpr u32 kHandleBytes = kHandleOffset + kHandleSlots * sizeof(u64);
 
 struct Slot {
     ResourceKind kind;
@@ -35,6 +38,8 @@ struct Descriptor {
     Slot slot;
     u32 set, binding, element{};
     bool written{};
+    u32 bytes{};
+    bool operator==(const Descriptor&) const = default;
 };
 
 struct Pipeline {
@@ -54,6 +59,7 @@ struct Inputs {
     std::optional<Pinned<ColorTarget>> color{};
     std::optional<Viewport> viewport{};
     std::function<std::optional<ProgramKey>(GraphicsPair)> register_graphics{};
+    std::function<std::span<const Descriptor>(ShaderHash)> graphics_layout{};
     bool near_zero{}, upper_left{};
 };
 

@@ -149,10 +149,17 @@ pool at the same address is not the original pool.
 
 The renderer owner queries capabilities for each stage. `ProgramStage::Request`
 borrows the snapshot only during translation. The supported pipeline has no
-integer inputs, integer targets, user clip mask, early fragment tests or shader resources. The code
-address comes from that stage. A descriptor, including a uniform or auxiliary,
-fails the bind. Only successful translations supply an immutable shader ID.
-The guest compares the complete SPIR-V on hash matches.
+integer inputs, integer targets, user clip mask or early fragment tests. The code
+address comes from that stage. Translation supplies an immutable shader ID only
+after each resource maps to a supported binding. On a hash match the guest
+compares the complete SPIR-V and binding layout, including the source slots.
+
+The translator reports one set per stage. Uniform banks 3 through 17 map to
+[guest slots 0 through 14](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1190-L1200).
+Bank 2 supplies the driver table. Single 2D sampled images use combined handles
+at byte `32 + 8 * slot` in that bank. Arrays, shadow or multisample reads,
+separate samplers, storage and auxiliary resources fail the bind. A missing
+handle or short uniform fails the submission at the draw that needs it.
 
 The recorder saves IDs, not pointers into the program. Replacement, finalization
 or closing a separate shader pool cannot change an earlier bind. A null program

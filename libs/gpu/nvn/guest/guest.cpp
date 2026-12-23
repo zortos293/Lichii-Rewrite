@@ -277,6 +277,9 @@ const PoolEvent* Guest::FindEvent(u64 address) const {
 
 Result Guest::Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs) {
     inputs.register_graphics = [this](GraphicsPair pair) { return RegisterGraphics(pair); };
+    inputs.graphics_layout = [this](ShaderHash hash) {
+        return std::span<const Descriptor>{modules_.at(hash).layout};
+    };
     inputs.near_zero = device_.near_zero;
     inputs.upper_left = device_.upper_left;
     const auto result = replay_.Submit(queue.id, recorder_, handles, inputs);

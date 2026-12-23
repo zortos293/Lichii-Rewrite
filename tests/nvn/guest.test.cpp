@@ -79,6 +79,8 @@ struct Trace final : Renderer, Mappings {
     std::map<ProgramKey, GraphicsPair> registered;
     std::vector<ProgramKey> selected;
     std::vector<std::array<u32, 32>> pushes;
+    std::vector<std::array<u32, 12>> handle_tables;
+    bool scene{};
     bool reject_program{}, no_caps{};
     std::optional<shader::HostCaps> ShaderCaps(shader::Stage stage) const override {
         if (no_caps || (stage != shader::Stage::Vertex && stage != shader::Stage::Fragment)) {
@@ -91,8 +93,8 @@ struct Trace final : Renderer, Mappings {
                                                       u32 bytes) override {
         REQUIRE_FALSE(vertex.spirv.empty());
         REQUIRE_FALSE(fragment.spirv.empty());
-        REQUIRE(vertex.resources.empty());
-        REQUIRE(fragment.resources.empty());
+        REQUIRE(vertex.resources.size() == (scene ? 1 : 0));
+        REQUIRE(fragment.resources.size() == (scene ? 3 : 0));
         REQUIRE(bytes == 128);
         REQUIRE(program.shaders.size() == 2);
         if (reject_program) {
@@ -120,7 +122,13 @@ struct Trace final : Renderer, Mappings {
             std::memcpy(pushes.emplace_back().data(), state.bindings.push_constants.data(), 128);
         }
         for (const auto& binding : state.bindings.resources) {
-            if (const auto* texture = std::get_if<SampledImage>(&binding.resource)) {
+            if (const auto* bytes = std::get_if<std::span<const std::byte>>(&binding.resource)) {
+                REQUIRE(binding.set == 1);
+                REQUIRE(binding.binding == 2);
+                REQUIRE(binding.element == 0);
+                REQUIRE(bytes->size() == 48);
+                std::memcpy(handle_tables.emplace_back().data(), bytes->data(), 48);
+            } else if (const auto* texture = std::get_if<SampledImage>(&binding.resource)) {
                 sampled.push_back(*texture);
                 sampled_bindings.emplace_back(binding.set, binding.binding);
             } else {
@@ -2279,6 +2287,72 @@ TEST_CASE("Amberlith NvTexture registers both descriptors and stores the combine
     CHECK(m.arena->Read<u64>(path + 0x76d0) == 0x10000100);
     CHECK(m.arena->Read<u32>(kStorage + 0x6000) == 0x58d24908);
     CHECK(m.arena->Read<u32>(kStorage + 0xa000) != 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>,
+                 "Shader metadata selects nonzero slots and keeps each draw's driver table") {
+    constexpr auto constant = [](u32 reg, u64 bank, u64 word) {
+        return 0x4c98078000070000 | bank << 34 | word << 20 | reg;
+    };
+    REQUIRE(m.arena->Write(kReadStorage + 128 + 9 * sizeof(u64), constant(3, 4, 0)));
+    constexpr std::array<u64, 7> fragment{
+        kSchedule, constant(4, 6, 4), constant(5, 2, 0), constant(6, 2, 10), kSchedule, 0xde800007a0670400,
+        kExit};
+    REQUIRE(m.arena->Write(kReadStorage + 512 + 128, fragment));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    const auto [first, second] = RegisterTextures();
+    m.trace.scene = true;
+    const auto begin = [&] {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        Target(kFirst);
+        BindScene();
+        m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 0, 1, kGpu + 0x4000, 16});
+        m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 1, 3, kGpu + 0x5000, 32});
+        m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 0, first});
+    };
+    const auto draw = [&] { m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3}); };
+    begin();
+    draw();
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.trace.registered.empty());
+    begin();
+    m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, second});
+    m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 1, 3, kGpu + 0x5000, 16});
+    draw();
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.trace.registered.empty());
+    begin();
+    m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, second});
+    draw();
+    Target(kSecond);
+    m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 0, second});
+    m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, first});
+    m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 1, 3, kGpu + 0x6000, 32});
+    draw();
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    Submit(list);
+    REQUIRE_FALSE(m.error);
+    Submit(list);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    m.Drain();
+    REQUIRE(m.trace.registered.size() == 1);
+    REQUIRE(m.trace.handle_tables.size() == 4);
+    REQUIRE(m.trace.draw_buffers.size() == 8);
+    REQUIRE(m.trace.sampled.size() == 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        const auto decoy = static_cast<u32>(i % 2 ? second : first);
+        const auto sampled = static_cast<u32>(i % 2 ? first : second);
+        CHECK(m.trace.handle_tables[i] == std::array<u32, 12>{0, 1, 2, 3, 4, 5, 6, 7, decoy, 0, sampled, 0});
+        CHECK(m.trace.sampled_bindings[i] == std::pair{1u, 34u});
+        CHECK(m.trace.sampled[i].image == m.Image(i % 2 ? kFirst : kSecond)->value);
+        CHECK(m.trace.draw_buffers[2 * i].offset == 0x4000);
+        CHECK(m.trace.draw_buffers[2 * i + 1].offset == (i % 2 ? 0x6000 : 0x5000));
+    }
 }
 
 TEST_CASE("A64 draws resolve registered descriptors in queue order and pin submitted snapshots",
