@@ -43,4 +43,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(libs/gpu/vk/device/present PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 30)
+  lichii_test(headless SOURCES headless.test.cpp DEPS gpu/vk/device)
+  set_tests_properties(libs/gpu/vk/device/headless PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
+    FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 30)
 endif()

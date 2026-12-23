@@ -1,5 +1,7 @@
 #pragma once
 
+#include <shared_mutex>
+
 #include "os/ipc/runtime.hpp"
 #include "os/kernel/kernel.results.hpp"
 #include "os/kernel/memory/memory.hpp"
@@ -29,6 +31,8 @@ public:
     Scheduler scheduler;
     Synchronization sync;
     ipc::Runtime ipc;
+    Thunks thunks;
+    std::shared_mutex active_ipc;
     std::array<u64, 4> entropy{};
     i32 default_core = 0;
     std::mutex edits;

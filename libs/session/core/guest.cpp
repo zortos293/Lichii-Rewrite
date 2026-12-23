@@ -9,6 +9,7 @@
 #include "base/version.hpp"
 #include "os/loader/loader.hpp"
 #include "os/svc/guest.hpp"
+#include "session/core/gpu/graphics.hpp"
 
 namespace lichii::session {
 namespace {
@@ -60,11 +61,14 @@ std::string_view FaultName(cpu::Exception::Kind kind) {
 struct Guest::Run {
     Run(std::vector<u8> bytes, os::loader::Loaded image, os::Ref<os::Process> process,
         std::shared_ptr<os::service::ServiceRegistry> services)
-        : source(std::move(bytes)), loaded(std::move(image)), guest(std::move(process), std::move(services)) {
+        : source(std::move(bytes)), loaded(std::move(image)), graphics(loaded, process, *services),
+          guest(std::move(process), std::move(services), {.missing = os::ipc::MissingCommands::Refuse},
+                graphics.Calls()) {
     }
 
     std::vector<u8> source;
     os::loader::Loaded loaded;
+    Graphics graphics;
     os::svc::Guest guest;
     Clock::time_point started = Clock::now();
 };
@@ -97,7 +101,10 @@ std::optional<Fatal> Guest::Start(const Boot& boot,
     if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) {
         return Fatal{FatalKind::CannotLoad, "Cannot read NRO", {}};
     }
-    auto loaded = os::loader::LoadNro(bytes);
+    if (!services) {
+        return Fatal{FatalKind::EmulatorError, "Missing guest services", {}};
+    }
+    auto loaded = os::loader::LoadNro(bytes, {.redirect = Graphics::Redirect()});
     if (!loaded) {
         return Fatal{FatalKind::CannotLoad, std::string{LoadError(loaded.error())}, {}};
     }
@@ -145,7 +152,9 @@ std::optional<Fatal> Guest::Join() {
         const auto elapsed = Clock::now() - run_->started;
         snapshot_.played_ms =
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
-        if (auto fault = run_->guest.Fault()) {
+        if (!run_->graphics.Failure().empty()) {
+            failure_ = Fatal{FatalKind::EmulatorError, "NVN call failed", run_->graphics.Failure()};
+        } else if (auto fault = run_->guest.Fault()) {
             failure_ = Fatal{FatalKind::GuestCrash, std::string{FaultName(fault->kind)},
                              std::format("address={:#x}, detail={:#x}", fault->address, fault->detail)};
         }

@@ -145,6 +145,9 @@ void Device::Record(VkImage image, const Source& source) {
 }
 
 Presentation Device::Draw(VkExtent2D pixels, const Source& source) {
+    if (!surface) {
+        throw Error{"presentation requires a surface", VK_ERROR_INITIALIZATION_FAILED};
+    }
     if (!pixels.width || !pixels.height) {
         requested = {};
         return Presentation::Suspended;

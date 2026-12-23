@@ -18,8 +18,10 @@ Kernel::Kernel(Ref<Process> owner, std::shared_ptr<service::ServiceRegistry> ser
 }
 
 Guest::Guest(Ref<Process> process, std::shared_ptr<service::ServiceRegistry> registry,
-             ipc::ServiceOptions options)
-    : kernel_(std::make_unique<Kernel>(std::move(process), std::move(registry), options)) {}
+             ipc::ServiceOptions options, Thunks thunks)
+    : kernel_(std::make_unique<Kernel>(std::move(process), std::move(registry), options)) {
+    kernel_->thunks = std::move(thunks);
+}
 
 Guest::~Guest() {
     Join();
@@ -176,11 +178,22 @@ std::optional<cpu::Exception> Guest::Fault() const {
 
 cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
     try {
-        Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
+        if (kernel_.thunks.Matches(registers.pc, number)) {
+            auto result = Edit([&](memory::Arena&) {
+                const std::unique_lock lock{kernel_.active_ipc};
+                return kernel_.thunks.invoke(registers) ? kSuccess : kInvalidState;
+            });
+            if (!result.Ok()) {
+                return Raise(registers, {cpu::Exception::Kind::Breakpoint, cpu::Access::Execute, number,
+                                         registers.pc - 4});
+            }
+        } else {
+            Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
+        }
     } catch (const std::exception& error) {
         Log(LogLevel::Error, "svc", "SVC {:#x}: {}", number, error.what());
-        kernel_.Stop();
-        return cpu::Next::Exit;
+        return Raise(registers, {cpu::Exception::Kind::Breakpoint, cpu::Access::Execute, number,
+                                 registers.pc - 4});
     }
     return !exiting_ && kernel_.scheduler.Poll(self_, SafePoint::SvcExit) ? cpu::Next::Resume
                                                                           : cpu::Next::Exit;

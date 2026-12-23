@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "cpu/cpu.hpp"
 #include "os/service/family.hpp"
 
@@ -7,10 +9,22 @@ namespace lichii::os::svc {
 
 class Kernel;
 
+struct Thunks {
+    u64 address{};
+    u64 size{};
+    u32 number{};
+    std::function<bool(cpu::Registers&)> invoke{};
+
+    bool Matches(u64 next_pc, u32 svc) const {
+        const u64 offset = next_pc - 4 - address;
+        return invoke && svc == number && next_pc >= 4 && offset < size && offset % 8 == 0;
+    }
+};
+
 class Guest final {
 public:
     Guest(Ref<Process> process, std::shared_ptr<service::ServiceRegistry> registry,
-          ipc::ServiceOptions options = {.missing = ipc::MissingCommands::Refuse});
+          ipc::ServiceOptions options = {.missing = ipc::MissingCommands::Refuse}, Thunks thunks = {});
     ~Guest();
 
     Result Start(cpu::Registers initial, i32 priority = 44, i32 core = 0);

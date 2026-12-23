@@ -214,6 +214,61 @@ struct Input {
     Layout layout;
 };
 
+std::optional<u64> NroExport(const Input& input, std::string_view name) {
+    const auto& [text, ro, data] = input.layout.segments;
+    const auto file = input.bytes.first(Field(input.bytes, 0x18));
+    const u64 mod = Field(file, 4);
+    if (mod > text.size - 8 || !Magic(file, mod, "MOD0")) {
+        return {};
+    }
+    const u64 dynamic = mod + Field(file, mod + 4);
+    std::array<u64, 12> tags{};
+    u64 at = dynamic;
+    for (;; at += 16) {
+        if (at < data.offset || at + 16 > file.size() || at - dynamic >= 65536) {
+            return {};
+        }
+        const auto tag = Field<u64>(file, at);
+        if (!tag) {
+            break;
+        }
+        if (tag < tags.size()) {
+            tags[tag] = Field<u64>(file, at + 8);
+        }
+    }
+    // ELF64 DT_HASH (nchain), DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT.
+    const auto in_ro = [&](u64 address, u64 size) {
+        return address >= ro.offset && size <= ro.size && address - ro.offset <= ro.size - size;
+    };
+    if (tags[11] != 24 || !in_ro(tags[4], 8) || !in_ro(tags[5], tags[10])) {
+        return {};
+    }
+    const u64 count = Field(file, tags[4] + 4);
+    if (count > (1 << 20) || !in_ro(tags[6], count * 24)) {
+        return {};
+    }
+    const auto strings = file.subspan(tags[5], tags[10]);
+    std::optional<u64> result;
+    for (u64 i = 1; i < count; ++i) {
+        const u64 symbol = tags[6] + i * 24;
+        const u64 offset = Field(file, symbol);
+        if (offset >= strings.size() || name.size() >= strings.size() - offset ||
+            !Magic(strings, offset, name) || strings[offset + name.size()] != 0) {
+            continue;
+        }
+        const auto address = Field<u64>(file, symbol + 8);
+        const auto size = Field<u64>(file, symbol + 16);
+        const auto section = Field<u16>(file, symbol + 6);
+        if (result || file[symbol + 4] != 0x12 || file[symbol + 5] != 0 || !section ||
+            section >= 0xff00 || address < 0x80 || address % 4 || address >= text.size ||
+            size < 4 || size > text.size - address) {
+            return {};
+        }
+        result = address;
+    }
+    return result;
+}
+
 Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, const Options& options) {
     auto settings = options.memory;
     settings.platform = title.process.platform;
@@ -245,6 +300,25 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
             if (i == 0 && options.patch && !options.patch(title, name, layout.build_id, *initial)) {
                 return std::unexpected(Error::Patch);
             }
+            if (i == 0 && nro && options.redirect) {
+                const auto& [symbol, code, entry] = *options.redirect;
+                if (auto pc = NroExport(inputs.front(), symbol)) {
+                    const auto address = (layout.size + arena->HostPage() - 1) & ~(arena->HostPage() - 1);
+                    const auto size = PageSize(code.size_bytes());
+                    if (entry >= code.size_bytes() || entry % 4 || size > kBudget - address ||
+                        address + entry - *pc >= (1 << 27)) {
+                        return std::unexpected(Error::Patch);
+                    }
+                    const u32 branch = 0x14000000 | static_cast<u32>((address + entry - *pc) / 4);
+                    std::memcpy(initial->data() + *pc, &branch, sizeof(branch));
+                    loaded.thunk_base = base + address;
+                    const Bytes thunks{reinterpret_cast<const u8*>(code.data()), code.size_bytes()};
+                    if (!arena->Map(loaded.thunk_base, size, MemoryType::Code,
+                                    MemoryPermission::ReadExecute, thunks).Ok()) {
+                        return std::unexpected(Error::Mapping);
+                    }
+                }
+            }
             const auto type = i == 2 ? MemoryType::CodeData : MemoryType::Code;
             if (!arena->Map(base + segment.offset, segment.mapped, type, permissions[i], *initial).Ok()) {
                 return std::unexpected(Error::Mapping);
@@ -259,6 +333,9 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
         loaded.modules.push_back({std::string{name}, layout.build_id, executable, std::move(entries)});
         loaded.images.push_back({base, text.mapped, loaded.modules.back().entries});
         base += layout.size;
+    }
+    if (loaded.thunk_base) {
+        loaded.images.push_back({loaded.thunk_base, PageSize(options.redirect->code.size_bytes()), {}});
     }
     const auto stack = arena->Regions().stack;
     const auto result = arena->Map(stack.End() - title.stack_size, title.stack_size, MemoryType::Stack,
