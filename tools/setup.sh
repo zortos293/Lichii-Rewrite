@@ -17,7 +17,7 @@ if command -v apt-get >/dev/null; then
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
             libxcb1-dev libxcb-randr0-dev libwayland-dev wayland-protocols glslang-tools
-            xvfb xauth weston libpng-dev) ;;
+            xvfb xauth weston libpng-dev libpulse-dev) ;;
         windows-cross) packages+=(libdbus-1-3 libglib2.0-0t64 libgl1 libegl1 libfontconfig1 libxkbcommon0
             wine wine64 xvfb xauth) ;;
         esac
