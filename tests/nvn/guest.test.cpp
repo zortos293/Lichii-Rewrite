@@ -91,17 +91,29 @@ struct Trace final : Renderer, Mappings {
         std::array<f32, 4> blend_constant;
     };
     std::vector<Graphics> graphics;
-    std::map<ProgramKey, GraphicsPair> registered;
+    std::map<ProgramKey, std::vector<ShaderHash>> registered;
+    std::vector<u32> patch_sizes;
     std::vector<ProgramKey> selected;
     std::vector<std::array<u32, 32>> pushes;
     std::vector<std::array<u32, 12>> handle_tables;
     bool scene{};
-    bool reject_program{}, no_caps{};
+    bool reject_program{}, no_caps{}, tessellation{};
     std::optional<shader::HostCaps> ShaderCaps(shader::Stage stage) const override {
-        if (no_caps || (stage != shader::Stage::Vertex && stage != shader::Stage::Fragment)) {
+        if (no_caps || (stage != shader::Stage::Vertex && stage != shader::Stage::Fragment &&
+                        stage != shader::Stage::TessEvaluation)) {
             return {};
         }
-        return shader::HostCaps{};
+        return shader::HostCaps{.tessellation = tessellation};
+    }
+    std::expected<void, std::string> RegisterPatches(Program program, const shader::Translated& vertex,
+                                                     const shader::Translated& evaluation,
+                                                     const shader::Translated& fragment, u32 bytes) override {
+        REQUIRE_FALSE(vertex.spirv.empty());
+        REQUIRE_FALSE(evaluation.spirv.empty());
+        REQUIRE_FALSE(fragment.spirv.empty());
+        REQUIRE(program.shaders.size() == 3);
+        REQUIRE(bytes == 128);
+        return Register(program);
     }
     std::expected<void, std::string> RegisterGraphics(Program program, const shader::Translated& vertex,
                                                       const shader::Translated& fragment,
@@ -112,11 +124,13 @@ struct Trace final : Renderer, Mappings {
         REQUIRE(fragment.resources.size() == (scene ? 3 : 0));
         REQUIRE(bytes == 128);
         REQUIRE(program.shaders.size() == 2);
+        return Register(program);
+    }
+    std::expected<void, std::string> Register(Program program) {
         if (reject_program) {
             return std::unexpected("unsupported program");
         }
-        const GraphicsPair pair{program.shaders[0], program.shaders[1]};
-        REQUIRE(registered.emplace(program.key, pair).second);
+        REQUIRE(registered.try_emplace(program.key, program.shaders.begin(), program.shaders.end()).second);
         return {};
     }
     void Draw(const DrawState& state, const DrawCall&) override {
@@ -137,6 +151,7 @@ struct Trace final : Renderer, Mappings {
             REQUIRE(std::ranges::equal(it->second, program.shaders));
             REQUIRE(state.bindings.push_constants.size() == 128);
             selected.push_back(program.key);
+            patch_sizes.push_back(state.patch_control_points);
             std::memcpy(pushes.emplace_back().data(), state.bindings.push_constants.data(), 128);
         }
         for (const auto& binding : state.bindings.resources) {
@@ -466,6 +481,45 @@ TEST_CASE_METHOD(ProgramFixture, "A64 shader setup never publishes a rejected pr
     REQUIRE(m.arena->Protect(kData, 0x10000, P::ReadWrite).Ok());
     CHECK(Snapshot().record == original.record);
     CHECK_FALSE(Snapshot().stages[1]);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "Evaluation controls select filled domains, spacing and reversed winding") {
+    REQUIRE(m.arena->Write(kFragment + 0x714, 4u));
+    REQUIRE(m.arena->Write(kStorage + 0xfe30, 0xc61u));
+    const auto set = [&](std::array<u32, 4> fields, shader::Tessellation expected) {
+        REQUIRE(m.arena->Write(kFragment + 0x738, fields));
+        REQUIRE(Set() == 1);
+        const auto saved = Snapshot();
+        REQUIRE(saved.stages[4]);
+        const auto request = saved.stages[4]->Request({.tessellation = true}, {});
+        REQUIRE(request);
+        CHECK(request->stage == shader::Stage::TessEvaluation);
+        CHECK(request->facts.tessellation == expected);
+    };
+    using enum shader::TessDomain;
+    using enum shader::TessSpacing;
+    using enum shader::TessOutput;
+    set({7, 0x202, 0, 0x901}, {Quads, Equal, Clockwise});
+    set({4, 0x8e7b, 0, 0x900}, {Triangles, FractionalOdd, CounterClockwise});
+    set({4, 0x8e7c, 0, 0x901}, {Triangles, FractionalEven, Clockwise});
+    const auto original = Snapshot();
+    const auto call = m.Lookup("nvnProgramSetShaders");
+    constexpr std::pair<u32, u32> unsupported[] = {{0x738, 0}, {0x738, 0x8e7a}, {0x73c, 0},
+                                                   {0x740, 1}, {0x744, 0},      {8, 16},
+                                                   {0x6ec, 1}, {0x714, 2},      {0x714, 3}};
+    for (const auto [field, value] : unsupported) {
+        CAPTURE(field, value);
+        const auto old = m.arena->Read<u32>(kFragment + field);
+        REQUIRE(old);
+        REQUIRE(m.arena->Write(kFragment + field, value));
+        m.Run(call, {kProgram, 2, kStages});
+        CHECK(m.error == Error::Unsupported);
+        REQUIRE(m.arena->Write(kFragment + field, *old));
+        CHECK(Snapshot().record == original.record);
+    }
+    REQUIRE(m.arena->Write(kStorage + 0xfe30, 0x1462u));
+    CHECK(Set() == 0);
+    CHECK(Snapshot().stages == original.stages);
 }
 
 TEST_CASE_METHOD(ProgramFixture, "Vertex capture preserves group order and rejects unsupported layouts") {
@@ -991,6 +1045,170 @@ TEST_CASE_METHOD(GraphicsFixture<Trace>,
     const auto& swapped = m.trace.registered.at(keys[1]);
     CHECK(plain[0] != swapped[0]);
     CHECK(plain[1] == swapped[1]);
+}
+
+struct PatchFixture : GraphicsFixture<Trace> {
+    static constexpr u64 kEvaluation = kData + 0x6000, kModule = kReadStorage + 1024;
+
+    PatchFixture() {
+        m.trace.tessellation = true;
+        const auto gpu = m.Call("nvnMemoryPoolGetBufferAddress", {kShaders});
+        REQUIRE(m.arena->Write(kPairs + 32, std::array{gpu + 1024, kEvaluation}));
+        REQUIRE(m.arena->Write(kEvaluation, std::array<u32, 5>{0x98761234, 1, 8, 0x120, 0xb}));
+        REQUIRE(m.arena->Write(kEvaluation + 0x700, std::array<u32, 6>{512, 512, 48, 0, 0, 4}));
+        REQUIRE(m.arena->Write(kEvaluation + 0x738, std::array<u32, 4>{4, 0x202, 0, 0x900}));
+        REQUIRE(m.arena->Write(kModule + 48, 0xc61u));
+        constexpr std::array evaluation{kSchedule, Mov(0, 1),      Mov(1, 2),      Mov(2, 0),
+                                        kSchedule, Mov(3, 1),      Position(0, 0), Position(1, 1),
+                                        kSchedule, Position(2, 2), Position(3, 3), kExit};
+        REQUIRE(m.arena->Write(kModule + 128, evaluation));
+        REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 3, kPairs}) == 1);
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    }
+
+    void Draw(u32 topology = 14) { m.Call("nvnCommandBufferDrawArrays", {kCommand, topology, 0, 12}); }
+
+    void Swizzle(std::array<u32, 4> axes) {
+        REQUIRE(m.arena->Write(kBuilder, axes));
+        m.Call("nvnCommandBufferSetViewportSwizzles", {kCommand, 0, 1, kBuilder});
+    }
+};
+
+TEST_CASE_METHOD(PatchFixture, "Only the final pre-raster stage follows the viewport across patch draws") {
+    Target(kFirst);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Draw(4);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 16});
+    m.Call("nvnCommandBufferSetPatchSize", {kCommand, 3});
+    Draw();
+    REQUIRE(m.arena->Write(kBuilder, std::array{2.f, 4.f}));
+    m.Call("nvnCommandBufferSetInnerTessellationLevels", {kCommand, kBuilder});
+    REQUIRE(m.arena->Write(kBuilder, std::array{3.f, 5.f, 7.f, 9.f}));
+    m.Call("nvnCommandBufferSetOuterTessellationLevels", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferSetPatchSize", {kCommand, 4});
+    Swizzle({2, 0, 4, 6});
+    Draw();
+    const auto first = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    REQUIRE(m.arena->Write(kModule + 128, u64{}));
+    Submit(first);
+    REQUIRE_FALSE(m.error);
+
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    Swizzle({1, 2, 4, 6});
+    m.Call("nvnCommandBufferSetPatchSize", {kCommand, 6});
+    m.Call("nvnCommandBufferSetOuterTessellationLevels", {kCommand, kBuilder});
+    Draw();
+    m.trace.reject_program = true;
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE(m.error == Error::Unsupported);
+    m.trace.reject_program = false;
+
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    Draw();
+    REQUIRE(m.arena->Write(kBuilder, std::array{6.f, 8.f, 10.f, 12.f}));
+    m.Call("nvnCommandBufferSetOuterTessellationLevels", {kCommand, kBuilder});
+    Draw();
+    m.Call("nvnCommandBufferBindProgram", {kCommand, 0, 16});
+    Draw(4);
+    Swizzle({0, 2, 4, 6});
+    Draw(4);
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    const auto& trace = m.trace;
+    REQUIRE(trace.patch_sizes == std::vector<u32>{0, 3, 4, 4, 4, 0, 0});
+    const auto levels = [&](std::size_t i) {
+        std::array<f32, 6> values;
+        std::memcpy(values.data(), trace.pushes.at(i).data() + 14, sizeof(values));
+        return values;
+    };
+    CHECK(levels(1) == std::array{1.f, 1.f, 1.f, 1.f, 1.f, 1.f});
+    CHECK(levels(2) == std::array{2.f, 4.f, 3.f, 5.f, 7.f, 9.f});
+    CHECK(levels(3) == levels(2));
+    CHECK(levels(4) == std::array{2.f, 4.f, 6.f, 8.f, 10.f, 12.f});
+    const auto& keys = trace.selected;
+    REQUIRE(keys.size() == 7);
+    REQUIRE(keys == std::vector{keys[0], keys[1], keys[2], keys[2], keys[2], keys[5], keys[0]});
+    const auto& plain = trace.registered.at(keys[0]);
+    const auto& patch = trace.registered.at(keys[1]);
+    const auto& swapped = trace.registered.at(keys[2]);
+    const auto& restored = trace.registered.at(keys[5]);
+    REQUIRE(plain.size() == 2);
+    REQUIRE(patch.size() == 3);
+    REQUIRE(swapped.size() == 3);
+    REQUIRE(restored.size() == 2);
+    CHECK(patch[0] != plain[0]);
+    CHECK(patch[0] == swapped[0]);
+    CHECK(patch[1] != swapped[1]);
+    CHECK(restored[0] != plain[0]);
+    CHECK(restored[0] != patch[0]);
+    CHECK(plain[1] == patch[2]);
+    CHECK(plain[1] == swapped[2]);
+    CHECK(plain[1] == restored[1]);
+}
+
+TEST_CASE_METHOD(PatchFixture, "Evaluation uniforms follow the NVN stage rather than the descriptor set") {
+    constexpr u64 load = 0x4c98078000070000 | (4ull << 34);
+    REQUIRE(m.arena->Write(kModule + 136, load));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 3, kPairs}) == 1);
+    Target(kFirst);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 19});
+    m.Call("nvnCommandBufferSetPatchSize", {kCommand, 3});
+    m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 3, 1, kGpu + 0x3000, 16});
+    m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 4, 1, kGpu + 0x4000, 16});
+    Draw();
+    m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 4, 1, kGpu + 0x5000, 16});
+    Swizzle({2, 0, 4, 6});
+    Draw();
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.draw_buffers.size() == 2);
+    CHECK(m.trace.draw_buffers[0].offset == 0x4000);
+    CHECK(m.trace.draw_buffers[1].offset == 0x5000);
+}
+
+TEST_CASE_METHOD(PatchFixture, "Unavailable evaluation stages never record a partial program") {
+    const auto bind = m.Lookup("nvnCommandBufferBindProgram");
+    m.trace.tessellation = false;
+    m.Run(bind, {kCommand, kProgram, 19});
+    CHECK(m.error == Error::Unsupported);
+    m.trace.tessellation = true;
+    REQUIRE(m.arena->Write(kModule + 128, u64{}));
+    m.Run(bind, {kCommand, kProgram, 19});
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(PatchFixture, "Invalid patch configurations reject the entire submission") {
+    Target(kFirst);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Draw(4);
+    SECTION("missing evaluation") {
+        m.Call("nvnCommandBufferSetPatchSize", {kCommand, 3});
+        Draw();
+    }
+    SECTION("missing size") {
+        m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 16});
+        Draw();
+    }
+    SECTION("conservative rasterization") {
+        m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 16});
+        m.Call("nvnCommandBufferSetPatchSize", {kCommand, 3});
+        m.Call("nvnCommandBufferSetConservativeRasterEnable", {kCommand, 1});
+        Draw();
+    }
+    SECTION("wrong topology") {
+        m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 16});
+        m.Call("nvnCommandBufferSetPatchSize", {kCommand, 3});
+        Draw(4);
+    }
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.trace.registered.empty());
+    CHECK(m.trace.draws.empty());
 }
 
 TEST_CASE_METHOD(GraphicsFixture<Trace>, "Unsupported fragment requirements never record the vertex prefix") {

@@ -118,16 +118,24 @@ the counts through guest memory and can wait for GPU writeback.
 
 ## Recorded programs
 
-Vertex and fragment selections persist independently on each queue. A draw after
-a program command requires both stages, even if `Inputs.graphics` was supplied.
+Vertex, evaluation and fragment selections persist independently on each queue.
+A draw after a program command requires vertex and fragment stages, even if
+`Inputs.graphics` was supplied. Only patch draws require and accept evaluation.
 Each direct RGBA8 draw keeps its own ordered hashes and registration key. No
-registration occurs for a bind alone. The owner registers a new pair through
+registration occurs for a bind alone. The owner registers a new program through
 `Inputs.register_graphics` before the queue publishes the submission.
+
+Direct patches require a recorded patch size. They reject primitive restart,
+conservative rasterization and transform feedback. Each draw snapshots the
+size and six levels. Inner and outer levels start at one and change independently.
+The ordered hashes are vertex, evaluation, fragment. The renderer generates
+the [pass-through control stage](../../vk/pipeline/README.md).
 
 `SetViewportSwizzles` copies four signed selectors for viewport zero during
 recording. Other slots and counts are unsupported. Replay keeps the selectors
-on the queue even when the program changes. `Inputs.specialize_vertex`
-resolves nonidentity mappings before descriptor lookup. An external graphics
+on the queue even when the program changes. `Inputs.specialize_pre_raster`
+selects an intermediate vertex variant for patches and applies nonidentity
+mappings only to the final pre-raster stage before descriptor lookup. An external graphics
 pipeline with no guest vertex source cannot apply them. [DrawTexture](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17206-L17218)
 uses its own pixel rectangle and identity mapping, so this setting does not
 affect blit eligibility.
@@ -169,7 +177,8 @@ instance on hosts without shader draw parameters. Otherwise it stays zero and
 the [vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sail/sm53_io_spirv.h#L87-L98)
 subtracts Vulkan's `BaseInstance` from `InstanceIndex`. Byte 4 selects conversion from near = −w
 (1.0) or near = 0 (0.0). Byte 44 holds target height as an integer. Byte 48
-holds the point-list size (1 for other topologies), bytes 56–79 the default tessellation levels and bytes 80–95
+holds the point-list size (1 for other topologies), bytes 56–63 the two inner
+levels, bytes 64–79 the four outer levels and bytes 80–95
 the signed viewport. Upper-left origin changes `(y, h)` to `(y + h, −h)` on the
 draw copy only. It leaves scissor coordinates and the next draw's input intact.
 Point size and line width start at 1 on each queue. Each setter changes only

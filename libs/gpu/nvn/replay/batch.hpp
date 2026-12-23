@@ -12,6 +12,12 @@ struct FeedbackSession {
     bool paused{};
 };
 
+struct PatchState {
+    u32 points{};
+    std::array<f32, 2> inner{1, 1};
+    std::array<f32, 4> outer{1, 1, 1, 1};
+};
+
 struct FragmentState {
     Compare alpha_test{Compare::Always};
     f32 alpha_reference{};
@@ -34,6 +40,7 @@ struct QueueState {
     std::optional<SetDescriptorPool> textures, samplers;
     shader::ViewportSwizzle viewport_swizzle = shader::kIdentitySwizzle;
     std::optional<GraphicsStages> stages;
+    PatchState patch;
     u32 feedback_stride{};
     VertexRange feedback_output{};
     std::optional<FeedbackSession> feedback;
@@ -67,9 +74,10 @@ struct Rendering {
 };
 
 struct GraphicsSelection {
-    GraphicsPair hashes;
+    GraphicsShaders shaders;
     bool near_zero;
     ProgramKey key{};
+    PatchState patch{};
 };
 
 struct Draw {

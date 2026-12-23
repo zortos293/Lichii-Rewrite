@@ -139,6 +139,12 @@ queue, renderer, CPU callback bridge or direct guest driver command decoder runs
 
 ## Draw state
 
+[`SetPatchSize`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1982-L1986)
+records 1–32 control points in four command bytes. Both ABIs copy two floats
+for `SetInnerTessellationLevels` and four for `SetOuterTessellationLevels`.
+These [level setters](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1915-L1924)
+charge 12 and 20 command bytes respectively.
+
 `SetPointSize` and `SetLineWidth` each record one positive, finite float from
 the first floating-point argument register on both ABIs. Each consumes
 [12 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1764-L1803).

@@ -120,6 +120,15 @@ Cost Count(const BindProgram&) {
 Cost Count(const SetViewportSwizzle&) {
     return {80};
 }
+Cost Count(const SetPatchSize&) {
+    return {4};
+}
+Cost Count(const SetInnerLevels&) {
+    return {12};
+}
+Cost Count(const SetOuterLevels&) {
+    return {20};
+}
 Cost Count(const BindTexture& bind) {
     return bind.stage == kCompute ? Cost{0, 0x10} : Cost{20};
 }

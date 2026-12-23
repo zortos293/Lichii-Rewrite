@@ -74,6 +74,11 @@ struct Pipeline {
 
 inline constexpr u32 kGraphicsPushBytes = 128;
 using GraphicsPair = std::array<ShaderHash, 2>;
+using GraphicsShaders = std::variant<GraphicsPair, std::array<ShaderHash, 3>>;
+
+inline std::span<const ShaderHash> Hashes(const GraphicsShaders& shaders) {
+    return std::visit([](const auto& stages) -> std::span<const ShaderHash> { return stages; }, shaders);
+}
 
 struct Inputs {
     std::span<const Submission> waits{};
@@ -81,8 +86,9 @@ struct Inputs {
     std::optional<Pinned<ImageView>> depth{};
     std::optional<Pinned<ColorTarget>> color{};
     std::optional<Viewport> viewport{};
-    std::function<std::optional<ProgramKey>(GraphicsPair)> register_graphics{};
-    std::function<std::optional<ShaderHash>(ShaderHash, shader::ViewportSwizzle)> specialize_vertex{};
+    std::function<std::optional<ProgramKey>(const GraphicsShaders&)> register_graphics{};
+    std::function<std::optional<ShaderHash>(ShaderHash, shader::ViewportSwizzle, bool)>
+        specialize_pre_raster{};
     std::function<std::span<const Descriptor>(ShaderHash)> graphics_layout{};
     bool near_zero{}, upper_left{};
 };

@@ -444,6 +444,25 @@ Result Recorder::Execute(const Binding& args) {
             }
             return Append(
                 buffer, SetProvokingVertex{args.mode == 1 ? ProvokingVertex::Last : ProvokingVertex::First});
+        } else if constexpr (fn == CommandBufferSetPatchSize) {
+            if (args.size < 1 || args.size > 32) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetPatchSize{static_cast<u32>(args.size)});
+        } else if constexpr (fn == CommandBufferSetInnerTessellationLevels ||
+                             fn == CommandBufferSetOuterTessellationLevels) {
+            using Levels = std::conditional_t<fn == CommandBufferSetInnerTessellationLevels, SetInnerLevels,
+                                              SetOuterLevels>;
+            const auto address = args.levels.address;
+            if (!address ||
+                sizeof(Levels::values) - 1 > std::numeric_limits<decltype(address)>::max() - address) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            const auto values = memory_.Read<decltype(Levels::values)>(address);
+            if (!values) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, Levels{*values});
         } else if constexpr (fn == CommandBufferSetPointSize) {
             if (!std::isfinite(args.size) || args.size <= 0) {
                 return Unsupported(fn);
@@ -969,6 +988,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferSetSampleMask{}, a64::CommandBufferSetSampleMask{});
     route(a32::CommandBufferSetPolygonOffsetClamp{}, a64::CommandBufferSetPolygonOffsetClamp{});
     route(a32::CommandBufferSetPointSize{}, a64::CommandBufferSetPointSize{});
+    route(a32::CommandBufferSetPatchSize{}, a64::CommandBufferSetPatchSize{});
+    route(a32::CommandBufferSetInnerTessellationLevels{}, a64::CommandBufferSetInnerTessellationLevels{});
+    route(a32::CommandBufferSetOuterTessellationLevels{}, a64::CommandBufferSetOuterTessellationLevels{});
     route(a32::CommandBufferSetLineWidth{}, a64::CommandBufferSetLineWidth{});
     route(a32::CommandBufferSetDepthRange{}, a64::CommandBufferSetDepthRange{});
     route(a32::CommandBufferSetDepthRanges{}, a64::CommandBufferSetDepthRanges{});

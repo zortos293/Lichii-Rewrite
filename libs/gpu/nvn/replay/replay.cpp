@@ -17,13 +17,14 @@ namespace {
 
 using Push = std::array<u32, kGraphicsPushBytes / sizeof(u32)>;
 
-Push DrawPush(const DrawState& draw, Topology topology, bool near_zero) {
+Push DrawPush(const DrawState& draw, Topology topology, const detail::GraphicsSelection& program) {
     Push words{};
     constexpr u32 one = std::bit_cast<u32>(1.0f);
-    words[1] = near_zero ? 0 : one;
+    words[1] = program.near_zero ? 0 : one;
     words[11] = draw.colors.front()->image.extent.height;
     words[12] = topology == Topology::Points ? std::bit_cast<u32>(draw.raster.point_size) : one;
-    std::ranges::fill(std::span{words}.subspan<14, 6>(), one);
+    std::ranges::copy(std::bit_cast<std::array<u32, 2>>(program.patch.inner), words.begin() + 14);
+    std::ranges::copy(std::bit_cast<std::array<u32, 4>>(program.patch.outer), words.begin() + 16);
     const auto& view = draw.viewports.front();
     words[20] = std::bit_cast<u32>(view.x);
     words[21] = std::bit_cast<u32>(view.y);
@@ -147,7 +148,8 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
             current.streams = draw->streams;
             Push push;
             if (const auto& program = draw->graphics) {
-                push = DrawPush(current, draw->call.topology, program->near_zero);
+                current.patch_control_points = program->patch.points;
+                push = DrawPush(current, draw->call.topology, *program);
                 if (const auto* direct = std::get_if<Direct>(&draw->call.arguments);
                     direct && direct->first_instance) {
                     const auto caps = renderer.ShaderCaps(shader::Stage::Vertex);
@@ -155,7 +157,7 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
                         push[0] = direct->first_instance;
                     }
                 }
-                current.bindings.program = {program->key, program->hashes};
+                current.bindings.program = {program->key, Hashes(program->shaders)};
                 current.bindings.push_constants = std::as_bytes(std::span{push});
             }
             current.indices = draw->indices;

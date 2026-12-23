@@ -73,13 +73,32 @@ constexpr std::array kStages{ST_VS, ST_TCS, ST_TES, ST_GS, ST_FS, ST_CS, ST_TS, 
 constexpr u32 kMaxwellHeader = 80;
 
 std::optional<Refusal> Validate(const TranslateRequest& request) {
-    if (const auto& axes = request.facts.viewport_swizzle; axes != kIdentitySwizzle) {
-        if (request.stage != Stage::Vertex || request.isa != GuestIsa::Maxwell) {
-            return Refusal{"viewport swizzle", 0, "requires a Maxwell vertex shader"};
+    const auto& facts = request.facts;
+    const bool evaluation = request.stage == Stage::TessEvaluation;
+    if (facts.tessellation.has_value() != evaluation ||
+        ((evaluation || !facts.last_pre_raster) &&
+         (request.isa != GuestIsa::Maxwell || !request.caps.tessellation)) ||
+        (!facts.last_pre_raster && (request.stage != Stage::Vertex || facts.feedback || facts.clip_mask))) {
+        return Refusal{"tessellation", 0, "requires a Maxwell patch vertex or evaluation stage"};
+    }
+    if (const auto& mode = facts.tessellation) {
+        if ((mode->domain != TessDomain::Triangles && mode->domain != TessDomain::Quads) ||
+            mode->spacing > TessSpacing::FractionalEven ||
+            (mode->output != TessOutput::Clockwise && mode->output != TessOutput::CounterClockwise) ||
+            facts.integer_targets || facts.signed_targets) {
+            return Refusal{"tessellation", 0, "unsupported evaluation mode"};
         }
-        if (request.facts.clip_mask > 0xff ||
-            std::ranges::any_of(axes, [](ViewportAxis axis) { return axis > ViewportAxis::NegativeW; })) {
-            return Refusal{"viewport swizzle", 0, "invalid clip distances or position selector"};
+    }
+    if (facts.clip_mask > 0xff) {
+        return Refusal{"clip distances", 0, "invalid clip mask"};
+    }
+    if (const auto& axes = request.facts.viewport_swizzle; axes != kIdentitySwizzle) {
+        if ((request.stage != Stage::Vertex && !evaluation) || request.isa != GuestIsa::Maxwell ||
+            !facts.last_pre_raster) {
+            return Refusal{"viewport swizzle", 0, "requires the final Maxwell pre-raster stage"};
+        }
+        if (std::ranges::any_of(axes, [](ViewportAxis axis) { return axis > ViewportAxis::NegativeW; })) {
+            return Refusal{"viewport swizzle", 0, "invalid position selector"};
         }
     }
     if (const auto& layout = request.facts.feedback) {
@@ -99,9 +118,6 @@ std::optional<Refusal> Validate(const TranslateRequest& request) {
                 return Refusal{"transform feedback", 0, "unsupported or repeated output word"};
             }
         }
-    }
-    if (request.facts.tessellation || !request.facts.last_pre_raster) {
-        return Refusal{"tessellation", 0, "patch shader variants unavailable"};
     }
     const bool ampere = request.isa == GuestIsa::Ampere;
     const auto bytes = request.code.size();
@@ -194,10 +210,18 @@ Module Emit(const TranslateRequest& request, ShaderInfo& info, std::size_t& size
     info.attr_int_mask = facts.integer_attributes;
     info.attr_sint_mask = facts.signed_attributes;
     info.rt_int_mask = facts.integer_targets;
+    if (const auto& mode = facts.tessellation) {
+        info.rt_int_mask = u32{std::to_underlying(mode->domain)} |
+                           u32{std::to_underlying(mode->spacing)} << 4 |
+                           u32{std::to_underlying(mode->output)} << 8;
+    }
     info.rt_sint_mask = facts.signed_targets;
     info.tex_int_mask = facts.integer_textures;
     info.tex_sint_mask = facts.signed_textures;
     info.clip_enable = facts.clip_mask;
+    if (!facts.last_pre_raster) {
+        info.clip_enable |= SNX_SH_NOT_LAST;
+    }
     if (facts.viewport_swizzle != kIdentitySwizzle) {
         info.clip_enable |= SNX_SH_SWIZZLE;
         for (u32 i = 0; i < facts.viewport_swizzle.size(); ++i) {

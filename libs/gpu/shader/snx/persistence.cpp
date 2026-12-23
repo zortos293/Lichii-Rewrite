@@ -129,6 +129,8 @@ struct Archive {
         std::visit([&](auto& field) { Field(field); }, value);
     }
 
+    void Field(Tessellation& mode) { (*this)(mode.domain, mode.spacing, mode.output); }
+
     void Field(PipelineFacts& f) {
         for (auto& n : f.local_size)
             Field(n);
@@ -139,6 +141,7 @@ struct Archive {
         Field(f.feedback);
         for (auto& axis : f.viewport_swizzle)
             Field(axis);
+        (*this)(f.tessellation, f.last_pre_raster);
     }
 
     void Field(HostCaps& c) {
