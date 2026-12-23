@@ -45,6 +45,14 @@
       "headers": "^toml\\+\\+/",
       "allowed": ["settings"]
     },
+    "PicoSHA2": {
+      "headers": "^picosha2\\.h$",
+      "allowed": ["os/fs/container"]
+    },
+    "Zstandard": {
+      "headers": "^zstd\\.h$",
+      "allowed": ["os/fs/container"]
+    },
     "ScarletNX": {
       "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
       "allowed": ["cpu/snx", "gpu/shader/snx"]
