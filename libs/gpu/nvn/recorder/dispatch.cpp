@@ -228,6 +228,16 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidState);
         } else if constexpr (fn == CommandBufferEndRecording) {
             return End(buffer);
+        } else if constexpr (fn == CommandBufferInsertDebugMarker ||
+                             fn == CommandBufferInsertDebugMarkerDynamic ||
+                             fn == CommandBufferInsertDebugMarkerStatic ||
+                             fn == CommandBufferPushDebugGroup || fn == CommandBufferPushDebugGroupDynamic ||
+                             fn == CommandBufferPushDebugGroupStatic || fn == CommandBufferPopDebugGroup ||
+                             fn == CommandBufferPopDebugGroupId) {
+            return 0;
+        } else if constexpr (fn == CommandBufferInsertCheckpointDynamic ||
+                             fn == CommandBufferInsertCheckpointStatic) {
+            return 1;
         } else if constexpr (fn == CommandBufferSetShaderScratchMemory) {
             const auto* pool = FindPool(args.pool.address);
             if (!pool || buffer.device != pool->description.device ||
@@ -583,6 +593,16 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBeginRecording{}, a64::CommandBufferBeginRecording{});
     route(a32::CommandBufferIsRecording{}, a64::CommandBufferIsRecording{});
     route(a32::CommandBufferEndRecording{}, a64::CommandBufferEndRecording{});
+    route(a32::CommandBufferInsertDebugMarker{}, a64::CommandBufferInsertDebugMarker{});
+    route(a32::CommandBufferInsertDebugMarkerDynamic{}, a64::CommandBufferInsertDebugMarkerDynamic{});
+    route(a32::CommandBufferInsertDebugMarkerStatic{}, a64::CommandBufferInsertDebugMarkerStatic{});
+    route(a32::CommandBufferPushDebugGroup{}, a64::CommandBufferPushDebugGroup{});
+    route(a32::CommandBufferPushDebugGroupDynamic{}, a64::CommandBufferPushDebugGroupDynamic{});
+    route(a32::CommandBufferPushDebugGroupStatic{}, a64::CommandBufferPushDebugGroupStatic{});
+    route(a32::CommandBufferPopDebugGroup{}, a64::CommandBufferPopDebugGroup{});
+    route(a32::CommandBufferPopDebugGroupId{}, a64::CommandBufferPopDebugGroupId{});
+    route(a32::CommandBufferInsertCheckpointDynamic{}, a64::CommandBufferInsertCheckpointDynamic{});
+    route(a32::CommandBufferInsertCheckpointStatic{}, a64::CommandBufferInsertCheckpointStatic{});
     route(a32::CommandBufferBindBlendState{}, a64::CommandBufferBindBlendState{});
     route(a32::CommandBufferBindColorState{}, a64::CommandBufferBindColorState{});
     route(a32::CommandBufferBindChannelMaskState{}, a64::CommandBufferBindChannelMaskState{});
