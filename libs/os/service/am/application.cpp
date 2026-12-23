@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2018, 2019, 2020, 2022, 2023 yuzu Emulator Project (GPL-2.0-or-later)
+// CPU boost configurations: ScarletNX src/nx/hle/services/misc.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84.
 #include "os/service/am/register.hpp"
 
 #include <atomic>
@@ -5,6 +10,7 @@
 #include "os/kernel/kernel.results.hpp"
 #include "os/service/am/am.results.hpp"
 #include "os/service/am/library.hpp"
+#include "os/service/apm/apm.swipc.hpp"
 
 namespace lichii::os::service::am {
 namespace {
@@ -48,6 +54,9 @@ private:
 
 class CommonState final : public ICommonStateGetter {
 public:
+    CommonState(const ServiceRegistry& registry, Process& client)
+        : apm_(std::dynamic_pointer_cast<nn::apm::IManager>(registry.Open("apm:am", client))) {}
+
     Result GetEventHandle(Ref<Event>& event) override {
         event = messages_;
         return kSuccess;
@@ -75,6 +84,21 @@ public:
         mode = 0;
         return kSuccess;
     }
+    Result SetCpuBoostMode(u32 mode) override {
+        constexpr std::array<u32, 3> kConfigurations{0x20003, 0x92220009, 0x9222000b};
+        if (mode >= kConfigurations.size()) {
+            return result::svc::kInvalidEnumValue;
+        }
+        if (!apm_) {
+            return kNotAvailable;
+        }
+        std::shared_ptr<nn::apm::ISession> session;
+        if (const auto result = apm_->OpenSession(session); !result.Ok()) {
+            return result;
+        }
+        return session->SetPerformanceConfiguration(1, kConfigurations[mode]);
+    }
+    Result CancelCpuBoostMode() override { return SetCpuBoostMode(0); }
     Result GetCurrentFocusState(u8& state) override {
         state = 1;
         return kSuccess;
@@ -130,6 +154,7 @@ public:
     }
 
 private:
+    const std::shared_ptr<nn::apm::IManager> apm_;
     std::mutex mutex_;
     const Ref<Event> messages_ = MakeRef<Event>();
     bool logo_pending_ = false;
@@ -139,7 +164,8 @@ private:
 
 class Resources {
 public:
-    explicit Resources(std::shared_ptr<applet::Frontend> ui) : frontend(std::move(ui)) {
+    Resources(const ServiceRegistry& services, std::shared_ptr<applet::Frontend> ui)
+        : registry(services), frontend(std::move(ui)) {
         LICHII_ASSERT(budget->SetLimit(LimitableResource::PhysicalMemory, 16 * 1024 * 1024));
     }
 
@@ -158,6 +184,7 @@ public:
     }
 
     const Ref<ResourceLimit> budget = MakeRef<ResourceLimit>();
+    const ServiceRegistry& registry;
     const std::shared_ptr<applet::Frontend> frontend;
 
 private:
@@ -412,7 +439,8 @@ private:
 class Proxy final : public IApplicationProxy {
 public:
     Proxy(Process& client, const std::shared_ptr<Resources>& resources)
-        : self_(std::make_shared<SelfController>(resources)),
+        : common_(std::make_shared<CommonState>(resources->registry, client)),
+          self_(std::make_shared<SelfController>(resources)),
           window_(std::make_shared<WindowController>(client.Info().id)),
           creator_(MakeCreator(client, resources->budget, resources->frontend)) {}
 
@@ -451,7 +479,7 @@ public:
 
 private:
     const std::shared_ptr<Functions> functions_ = std::make_shared<Functions>();
-    const std::shared_ptr<CommonState> common_ = std::make_shared<CommonState>();
+    const std::shared_ptr<CommonState> common_;
     const std::shared_ptr<SelfController> self_;
     const std::shared_ptr<AudioController> audio_ = std::make_shared<AudioController>();
     const std::shared_ptr<WindowController> window_;
@@ -484,7 +512,7 @@ private:
 } // namespace
 
 void Register(ServiceRegistry& registry, std::shared_ptr<applet::Frontend> frontend) {
-    auto resources = std::make_shared<Resources>(std::move(frontend));
+    auto resources = std::make_shared<Resources>(registry, std::move(frontend));
     registry.Register(IApplicationProxyService::kInfo,
                       [resources](Process& client) { return std::make_shared<Service>(client, resources); });
 }

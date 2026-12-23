@@ -12,9 +12,9 @@ interface nn::aocsrv::detail::IAddOnContentManager is aoc:u {
     [2] CountAddOnContent(pid) -> i32 count;
     [3] ListAddOnContent(i32 offset, i32 count, pid, array<i32, 6> indices) -> i32 out_count;
     @todo [4] GetAddOnContentBaseIdByApplicationId(nn::ncm::ApplicationId application_id) -> u64 base_id;
-    @todo [5] GetAddOnContentBaseId(pid) -> u64 base_id;
+    [5] GetAddOnContentBaseId(pid) -> u64 base_id;
     @todo [6] PrepareAddOnContentByApplicationId(i32 index, nn::ncm::ApplicationId application_id);
-    @todo [7] PrepareAddOnContent(i32 index, pid);
+    [7] PrepareAddOnContent(i32 index, pid);
     @todo [8] GetAddOnContentListChangedEvent() -> handle<copy, event> event;
     @todo [9] GetAddOnContentLostErrorCode(array<i32, 5> indices, pid) -> bytes<8, 4> error_code;
     @todo [10] GetAddOnContentListChangedEventWithProcessId(pid) -> handle<copy, event> event;

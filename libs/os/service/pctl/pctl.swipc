@@ -10,22 +10,22 @@ interface nn::pctl::detail::ipc::IParentalControlServiceFactory is pctl, pctl:a,
     [1] CreateServiceWithoutInitialize(pid) -> object<nn::pctl::detail::ipc::IParentalControlService> service;
 }
 interface nn::pctl::detail::ipc::IParentalControlService {
-    @stub [1] Initialize();
-    @stub [1001] CheckFreeCommunicationPermission();
-    @stub [1002] ConfirmLaunchApplicationPermission(nn::ncm::ApplicationId application_id,
+    [1] Initialize();
+    [1001] CheckFreeCommunicationPermission();
+    @todo [1002] ConfirmLaunchApplicationPermission(nn::ncm::ApplicationId application_id,
                                                     array<i8, 9> restriction_bitset, b8 nacp_flag);
-    @stub [1004] ConfirmSnsPostPermission();
+    @todo [1004] ConfirmSnsPostPermission();
     # success: no restriction keeps the game from talking to strangers
-    @stub [1018] IsFreeCommunicationAvailable();
-    @stub [1031] IsRestrictionEnabled() -> b8 enabled;
-    @stub [1032] GetSafetyLevel() -> i32 safety_level;
-    @stub [1039] GetFreeCommunicationApplicationListCount() -> i32 count;
-    [1065] IsStereoVisionPermitted() -> b8 permitted;
-    @stub [1403] IsPairingActive() -> b8 active;
-    [1432] GetSynchronizationEvent() -> handle<copy, event> event;
-    @stub [1453] IsPlayTimerEnabled() -> b8 enabled;
-    [1457] GetPlayTimerEventToRequestSuspension() -> handle<copy, event> event;
-    [1459] GetPlayTimerRemainingTimeDisplayInfo() -> nn::pctl::PlayTimerRemainingTimeDisplayInfo info;
-    [1460] Unknown1460(u8 unknown) -> nn::pctl::PlayTimerRemainingTimeDisplayInfo info;
-    [1473] GetUnlinkedEvent() -> handle<copy, event> event;
+    [1018] IsFreeCommunicationAvailable();
+    [1031] IsRestrictionEnabled() -> b8 enabled;
+    [1032] GetSafetyLevel() -> i32 safety_level;
+    @todo [1039] GetFreeCommunicationApplicationListCount() -> i32 count;
+    @todo [1065] IsStereoVisionPermitted() -> b8 permitted;
+    @todo [1403] IsPairingActive() -> b8 active;
+    @todo [1432] GetSynchronizationEvent() -> handle<copy, event> event;
+    @todo [1453] IsPlayTimerEnabled() -> b8 enabled;
+    @todo [1457] GetPlayTimerEventToRequestSuspension() -> handle<copy, event> event;
+    @todo [1459] GetPlayTimerRemainingTimeDisplayInfo() -> nn::pctl::PlayTimerRemainingTimeDisplayInfo info;
+    @todo [1460] Unknown1460(u8 unknown) -> nn::pctl::PlayTimerRemainingTimeDisplayInfo info;
+    @todo [1473] GetUnlinkedEvent() -> handle<copy, event> event;
 }
