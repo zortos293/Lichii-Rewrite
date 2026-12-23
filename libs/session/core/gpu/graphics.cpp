@@ -57,8 +57,9 @@ struct Lease {
 class Owner final : public nvn::Memory::Mapping, public nvn::Mappings, public nvn::WindowSystem {
 public:
     Owner(Arena& arena, unsigned bits, u64 base, std::unique_ptr<memory::Tracker> tracker,
-          os::service::vi::Display& display, host::Window* window)
-        : arena_(arena), limit_(u64{1} << bits), display_(display), window_(window) {
+          os::service::vi::Display& display, host::Window* window, u64& presented_frames)
+        : arena_(arena), limit_(u64{1} << bits), display_(display), window_(window),
+          presented_frames_(presented_frames) {
         auto device = window ? vk::Device::Open(window->Native()) : vk::Device::OpenHeadless();
         if (!device) {
             throw Failure(device.error());
@@ -164,7 +165,11 @@ private:
         renderer_->Resize({state.width, state.height});
         renderer_->Present(call);
         Check();
-        return renderer_->LastPresent() == vk::Presentation::Presented && display_.Presented(binder);
+        if (renderer_->LastPresent() != vk::Presentation::Presented || !display_.Presented(binder)) {
+            return false;
+        }
+        ++presented_frames_;
+        return true;
     }
 
     void Check() {
@@ -282,6 +287,7 @@ private:
     const u64 limit_;
     os::service::vi::Display& display_;
     host::Window* window_;
+    u64& presented_frames_;
     u64 next_va_{1ULL << 32};
     u64 upload_id_{std::numeric_limits<u64>::max()};
     u64 next_upload_{arena_.Regions().kernel.End()};
@@ -415,7 +421,7 @@ void Graphics::Serve() {
                         throw std::runtime_error{"NVN window unavailable"};
                     }
                     owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_),
-                                  *display_, windowed ? &window : nullptr);
+                                  *display_, windowed ? &window : nullptr, presented_frames_);
                 }
                 deferred_ = owner->Call(*request_);
             } catch (const std::exception& error) {

@@ -129,6 +129,7 @@ std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service:
     failure_.reset();
     amberlith_ = false;
     snapshot_ = {};
+    presented_frames_ = 0;
     snapshot_.lichii_version = kVersion;
     if (boot.path.empty() || boot.path.contains('\0')) {
         return Fatal{FatalKind::CannotLoad, "Invalid guest path", {}};
@@ -263,6 +264,7 @@ void Guest::Stop() {
 std::optional<Fatal> Guest::Join() {
     if (run_) {
         run_->guest.Join();
+        presented_frames_ += run_->graphics.PresentedFrames();
         const auto elapsed = Clock::now() - run_->started;
         snapshot_.played_ms +=
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());

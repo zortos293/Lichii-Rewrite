@@ -45,7 +45,10 @@ lichii-run --until-exit --windowed --exefs ./exefs
 Real runs start headless unless you specify `--windowed`. This asks the worker to open a
 1280 × 720 game window for an image with an `nvnBootstrapLoader` export. Linux tries Wayland,
 then X11. Windows uses Win32. The guest still needs to open VI and present through NVN.
-The JSON `frames` field counts `FrameStats` events from the fake core, not guest presentations.
+For real runs, `frames` counts guest presentations acknowledged by VI across all launches.
+Two host blits for a single interval-two presentation count as one frame. Headless runs count
+zero. The worker sends the total when it stops, even after a guest error. A killed worker
+cannot send the total. The fake core still counts `FrameStats` events.
 
 A missing export, unavailable display or window closed before guest exit fails the run.
 The worker does not retry headless or export an incomplete report. A journal relaunch opens

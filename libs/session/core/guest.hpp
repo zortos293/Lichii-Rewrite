@@ -37,6 +37,7 @@ public:
     void Stop();
     std::optional<Fatal> Join();
     SessionSnapshot Snapshot() const;
+    u64 PresentedFrames() const { return presented_frames_; }
 
 private:
     std::optional<Fatal> StartNro(std::shared_ptr<os::service::ServiceRegistry> services);
@@ -50,6 +51,7 @@ private:
     bool amberlith_ = false;
     std::unique_ptr<Run> run_;
     SessionSnapshot snapshot_{};
+    u64 presented_frames_{};
     std::optional<Fatal> failure_;
 };
 
