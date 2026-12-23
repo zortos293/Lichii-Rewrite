@@ -1,9 +1,11 @@
 #include "gpu/vk/renderer/descriptors.hpp"
 
 #include "gpu/vk/device/check.hpp"
+#include "gpu/vk/pipeline/spans.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 namespace lichii::gpu::vk {
@@ -178,11 +180,24 @@ Descriptors::~Descriptors() {
 
 void Descriptors::Create(Pipeline pipeline) {
     layout_ = pipeline.layout;
-    std::array<VkDescriptorPoolSize, 2> sizes{};
+    std::array<VkDescriptorPoolSize, 3> sizes{};
     VkDescriptorPoolCreateInfo pool{};
     pool.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool.maxSets = static_cast<u32>(pipeline.sets.size());
     pool.pPoolSizes = sizes.data();
+    if (pipeline.spans) {
+        if (auto gate = pipeline.spans->sample_gate) {
+            const auto slot = plan_.slots.find({gate->set, gate->binding});
+            const auto* uniform =
+                slot == plan_.slots.end() ? nullptr : std::get_if<DescriptorPlan::Uniform>(&slot->second);
+            if (!uniform || gate->offset + sizeof(u32) > uniform->bytes) {
+                throw Error{"conservative sample predicate", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            sample_gate_ = uniform->offset + gate->offset;
+        }
+        status_.Create(sizeof(u32), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        sizes[pool.poolSizeCount++] = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    }
     if (plan_.bytes) {
         uniforms_.Create(plan_.bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         sizes[pool.poolSizeCount++] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -202,6 +217,16 @@ void Descriptors::Create(Pipeline pipeline) {
     info.pSetLayouts = pipeline.sets.data();
     Check(device_.Api().vkAllocateDescriptorSets(device_.Handle(), &info, sets_.data()),
           "draw descriptor sets");
+    if (pipeline.spans) {
+        const VkDescriptorBufferInfo buffer{status_.Handle(), 0, sizeof(u32)};
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = sets_[pipeline::SpanPlan::kStatusSet];
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &buffer;
+        device_.Api().vkUpdateDescriptorSets(device_.Handle(), 1, &write, 0, nullptr);
+    }
     for (const auto& [location, slot] : plan_.slots) {
         if (const auto* uniform = std::get_if<DescriptorPlan::Uniform>(&slot)) {
             const VkDescriptorBufferInfo buffer{uniforms_.Handle(), uniform->offset, uniform->bytes};
@@ -311,11 +336,49 @@ void Descriptors::Bind(Buffers& buffers, VkCommandBuffer commands, std::span<con
         api.vkUpdateDescriptorSets(device_.Handle(), 1, &write, 0, nullptr);
         sample.dirty = false;
     }
+    if (sample_gate_) {
+        u32 value{};
+        std::memcpy(&value, uniforms_.Bytes().data() + *sample_gate_, sizeof(value));
+        if (!value) {
+            throw Error{"conservative implicit-LOD sampling", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+    }
     if (plan_.bytes) {
         uniforms_.Flush();
     }
+    if (status_.Handle()) {
+        std::memset(status_.Bytes().data(), 0, sizeof(u32));
+        status_.Flush();
+    }
     api.vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0,
                                 static_cast<u32>(sets_.size()), sets_.data(), 0, nullptr);
+}
+
+void Descriptors::FinishSpans(VkCommandBuffer commands) {
+    VkMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dep{};
+    dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dep.memoryBarrierCount = 1;
+    dep.pMemoryBarriers = &barrier;
+    device_.Api().vkCmdPipelineBarrier2(commands, &dep);
+    pending_spans_ = true;
+}
+
+void Descriptors::CheckSpans() {
+    if (pending_spans_) {
+        pending_spans_ = false;
+        status_.Invalidate();
+        u32 status{};
+        std::memcpy(&status, status_.Bytes().data(), sizeof(status));
+        if (status) {
+            throw Error{"unsupported conservative primitive", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+    }
 }
 
 } // namespace lichii::gpu::vk

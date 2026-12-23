@@ -158,6 +158,11 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
         const auto* args = std::get_if<Direct>(&call.arguments);
         const auto* indirect = std::get_if<Indirect>(&call.arguments);
+        if (state.raster.conservative &&
+            (!args || !args->count || args->count % 3 || args->instances != 1 || args->first_instance ||
+             state.indices || call.topology != Topology::Triangles)) {
+            throw Error{"conservative direct triangles", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
         if ((!args && !indirect) || (args && !state.indices && args->base_vertex) ||
             state.colors.size() != 1 || !state.colors[0] || state.viewports.size() != 1 ||
             state.colors[0]->image.format != Format::Rgba8Unorm) {
@@ -211,7 +216,7 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         if (args) {
             BindVertexStreams(*device_, *buffers_, commands_, state, *args);
         }
-        if (!stages.descriptors.slots.empty()) {
+        if (pipeline->spans || !stages.descriptors.slots.empty()) {
             if (!descriptors_ || !descriptors_->Matches(*pipeline, stages.descriptors)) {
                 descriptors_ = std::make_unique<Descriptors>(*device_, stages.descriptors);
                 descriptors_->Create(*pipeline);
@@ -259,6 +264,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             sample_queue_ = state.submission.queue;
         }
         api.vkCmdEndRendering(commands_);
+        if (pipeline->spans) {
+            descriptors_->FinishSpans(commands_);
+        }
         if (feedback_) {
             feedback_->Readback(commands_);
         }

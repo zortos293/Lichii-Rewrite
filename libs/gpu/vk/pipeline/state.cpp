@@ -2,6 +2,7 @@
 
 #include "gpu/vk/device/check.hpp"
 #include "gpu/vk/image/format.hpp"
+#include "gpu/vk/pipeline/spans.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -226,7 +227,11 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
             state.restart = true;
         }
     }
-    if (draw.raster.subpixel_bias != SubpixelBias{} || draw.raster.dilation > Dilation::ThreeQuarterPixel) {
+    state.provoking_last = ProvokingLast(caps, draw, topology);
+    if (draw.raster.conservative) {
+        state.spans = Grid(caps, draw, topology, state.provoking_last);
+    } else if (draw.raster.subpixel_bias != SubpixelBias{} ||
+               draw.raster.dilation > Dilation::ThreeQuarterPixel) {
         Unsupported("subpixel precision or dilation");
     }
     VertexInput(state, draw, caps.properties.limits);
@@ -246,8 +251,7 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     if (!SupportedSize(state.line_width, caps.features.wideLines, limits.lineWidthRange)) {
         Unsupported("line width");
     }
-    if (draw.viewports.size() > 1 || raster.conservative ||
-        (raster.depth_clamp && !caps.features.depthClamp) ||
+    if (draw.viewports.size() > 1 || (raster.depth_clamp && !caps.features.depthClamp) ||
         (raster.polygon != PolygonMode::Fill && !caps.features.fillModeNonSolid) ||
         (raster.bias_clamp != 0 && !caps.features.depthBiasClamp) || !std::isfinite(raster.depth_bias) ||
         !std::isfinite(raster.slope_factor) || !std::isfinite(raster.bias_clamp)) {
@@ -258,7 +262,6 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     state.front = raster.clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.discard = raster.discard;
     state.clamp = raster.depth_clamp;
-    state.provoking_last = ProvokingLast(caps, draw, topology);
     state.bias = raster.depth_bias;
     state.bias_clamp = raster.bias_clamp;
     state.slope = raster.slope_factor;

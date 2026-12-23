@@ -2,6 +2,7 @@
 
 #include "gpu/vk/device/check.hpp"
 #include "gpu/vk/pipeline/patch.hpp"
+#include "gpu/vk/pipeline/spans.hpp"
 #include "gpu/vk/pipeline/state.hpp"
 
 #include <algorithm>
@@ -202,7 +203,7 @@ struct Key {
 
 struct Product {
     explicit Product(const Device& owner) : device(owner) {}
-    Pipeline View() const { return {pipeline, layout, sets, stages}; }
+    Pipeline View() const { return {pipeline, layout, sets, stages, spans ? &*spans : nullptr}; }
     ~Product() {
         const auto& api = device.Api();
         api.vkDestroyPipeline(device.Handle(), pipeline, nullptr);
@@ -232,6 +233,14 @@ struct Product {
                 counts.Add(binding);
             }
             counts.CheckStage(limits);
+        }
+        if (key.state.spans) {
+            if (!slots.empty() && slots.rbegin()->first.first >= pipeline::SpanPlan::kStatusSet) {
+                throw Error{"reserved span status set", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            spans = pipeline::InspectSpans(key.first->words, key.fragment->words);
+            slots[{pipeline::SpanPlan::kStatusSet, 0}] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+                                                          VK_SHADER_STAGE_GEOMETRY_BIT, nullptr};
         }
         std::vector<std::vector<VkDescriptorSetLayoutBinding>> groups;
         Counts total;
@@ -273,6 +282,7 @@ struct Product {
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
     VkShaderStageFlags stages{};
+    std::optional<pipeline::SpanPlan> spans;
 };
 
 VkPipelineShaderStageCreateInfo StageInfo(const PipelineShader& shader) {
@@ -338,6 +348,10 @@ struct Pipelines::Cache {
                 {VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, pipeline::ControlShader(points, locations), {}});
         }
         result->MakeLayout(key, control);
+        const auto* geometry =
+            key.state.spans
+                ? Intern(key.first->owner, {VK_SHADER_STAGE_GEOMETRY_BIT, pipeline::SpanShader(device), {}})
+                : nullptr;
         VkPipelineCreationFeedback feedback{};
         VkPipelineCreationFeedbackCreateInfo report{};
         report.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO;
@@ -352,7 +366,11 @@ struct Pipelines::Cache {
             const std::lock_guard lock{mutex};
             ++stats.pipeline_calls;
         }
-        if (key.fragment) {
+        if (geometry) {
+            result->pipeline =
+                pipeline::CreateSpans(device, driver, result->layout, key.state, StageInfo(*key.first),
+                                      StageInfo(*geometry), StageInfo(*key.fragment), report);
+        } else if (key.fragment) {
             std::array<VkPipelineShaderStageCreateInfo, 4> stages;
             std::size_t count{};
             const auto* fragment = key.state.discard ? nullptr : key.fragment;

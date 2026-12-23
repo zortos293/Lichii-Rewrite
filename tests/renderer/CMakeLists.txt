@@ -29,4 +29,21 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(tests/renderer/vertex PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD;VUID-" TIMEOUT 30)
+
+  foreach(stage IN ITEMS vert frag)
+    add_custom_command(OUTPUT "span.${stage}.inc"
+      COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/span.${stage}"
+        --vn "kSpan_${stage}" -o "span.${stage}.inc"
+      DEPENDS "span.${stage}" VERBATIM)
+  endforeach()
+  add_custom_command(OUTPUT depth-write.inc
+    COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/depth-write.frag"
+      --vn kDepthWrite -o depth-write.inc
+    DEPENDS depth-write.frag VERBATIM)
+  lichii_test(conservative SOURCES conservative.test.cpp span.vert.inc span.frag.inc stream.frag.inc depth-write.inc
+    DEPS gpu/vk/renderer os/kernel/memory)
+  target_include_directories(test-tests-renderer-conservative PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(tests/renderer/conservative PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
+    FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD;VUID-" TIMEOUT 30)
 endif()

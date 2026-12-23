@@ -6,12 +6,16 @@
 namespace lichii::gpu::vk {
 
 class PipelineShader;
+namespace pipeline {
+struct SpanPlan;
+}
 
 struct Pipeline {
     VkPipeline handle;
     VkPipelineLayout layout;
     std::span<const VkDescriptorSetLayout> sets;
     VkShaderStageFlags stages{};
+    const pipeline::SpanPlan* spans{};
 };
 
 struct PipelineStats {
