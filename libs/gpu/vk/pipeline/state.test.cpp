@@ -1,0 +1,112 @@
+#include "gpu/vk/pipeline/state.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <limits>
+
+namespace lichii::gpu::vk::pipeline {
+namespace {
+
+Capabilities TestCaps() {
+    Capabilities caps{};
+    auto& limits = caps.properties.limits;
+    limits.maxVertexInputBindings = 8;
+    limits.maxVertexInputAttributes = 16;
+    limits.maxVertexInputAttributeOffset = 2047;
+    limits.maxVertexInputBindingStride = 2048;
+    limits.maxColorAttachments = 4;
+    limits.framebufferColorSampleCounts = limits.framebufferDepthSampleCounts =
+        limits.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
+    caps.features.independentBlend = true;
+    return caps;
+}
+
+TEST_CASE("Only pipeline state distinguishes otherwise identical draws") {
+    auto caps = TestCaps();
+    DrawState draw{};
+    std::array<std::optional<ColorTarget>, 2> colors{};
+    auto& target = colors[1].emplace();
+    target.image.format = Format::Rgba8Unorm;
+    draw.colors = colors;
+    std::array streams{VertexStream{1, {}, 16, {}}, VertexStream{0, {}, 4, 1}};
+    draw.streams = streams;
+    std::array inputs{Attribute{0, 1, 0, Format::Rgba32Float}};
+    draw.attributes = inputs;
+    draw.depth.emplace().format = Format::D24UnormS8Uint;
+    auto& ds = draw.depth_stencil;
+    ds.stencil_test = ds.depth_write = true;
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto base = key();
+    CHECK(base.depth_test == VK_COMPARE_OP_ALWAYS);
+    CHECK(base.colors.at(0).format == VK_FORMAT_UNDEFINED);
+    CHECK(base.colors.at(1).format == VK_FORMAT_R8G8B8A8_UNORM);
+    CHECK(base.streams.at(0).rate == VK_VERTEX_INPUT_RATE_INSTANCE);
+    std::ranges::swap(streams[0], streams[1]);
+    streams[0].buffer.generation++;
+    target.image.storage.offset = 8192;
+    draw.blend_constant[0] = 0.5f;
+    CHECK((key() == base));
+    SECTION("format") {
+        target.image.format = Format::Rgba8Srgb;
+    }
+    SECTION("blend") {
+        target.blend = true;
+    }
+    SECTION("write mask") {
+        target.write_mask = 1;
+    }
+    SECTION("input") {
+        inputs[0].offset = 8;
+    }
+    SECTION("stream") {
+        streams[0].instance_divisor.reset();
+    }
+    SECTION("slope") {
+        draw.raster.slope_factor = 1;
+    }
+    SECTION("depth") {
+        ds.depth_test = Compare::Less;
+    }
+    SECTION("stencil") {
+        ds.back.depth_fail = StencilOp::Invert;
+    }
+    SECTION("multisample") {
+        draw.depth->samples = target.image.samples = 4;
+    }
+    CHECK((key() != base));
+}
+
+TEST_CASE("Unsupported state cannot become a default pipeline") {
+    auto caps = TestCaps();
+    DrawState draw{};
+    auto key = [&] { return Describe(caps, draw, Topology::TriangleStrip); };
+    CHECK_THROWS_AS(Describe(caps, draw, Topology::Quads), Error);
+    draw.indices = IndexBuffer{{}, IndexType::U16, 0xffff};
+    CHECK(key().restart);
+    CHECK_THROWS_AS(Describe(caps, draw, Topology::Triangles), Error);
+    draw.indices->restart = 42;
+    CHECK_THROWS_AS(key(), Error);
+    draw.indices.reset();
+    draw.raster.depth_bias = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(key(), Error);
+    draw.raster = {};
+    draw.raster.conservative = true;
+    CHECK_THROWS_AS(key(), Error);
+    draw.raster = {};
+    draw.depth_stencil.stencil_test = true;
+    CHECK_THROWS_AS(key(), Error);
+    draw.depth_stencil = {};
+    std::array streams{VertexStream{0, {}, 16, 2}};
+    draw.streams = streams;
+    CHECK_THROWS_AS(key(), Error);
+    streams[0].instance_divisor = 1;
+    draw.depth.emplace().format = Format::D16Unorm;
+    std::array<std::optional<ColorTarget>, 1> colors{};
+    colors[0].emplace().image.format = Format::Rgba8Unorm;
+    draw.colors = colors;
+    draw.depth->samples = 4;
+    CHECK_THROWS_AS(key(), Error);
+}
+
+} // namespace
+} // namespace lichii::gpu::vk::pipeline
