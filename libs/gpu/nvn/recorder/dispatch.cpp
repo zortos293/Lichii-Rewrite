@@ -216,6 +216,33 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidState);
         } else if constexpr (fn == CommandBufferEndRecording) {
             return End(buffer);
+        } else if constexpr (fn == CommandBufferBindVertexBuffer) {
+            if (args.index < 0 || args.index >= 16) {
+                return Unsupported(fn);
+            }
+            return Append(buffer,
+                          BindVertexBuffers{static_cast<u32>(args.index), {{args.address, args.size}}, true});
+        } else if constexpr (fn == CommandBufferBindBlendState || fn == CommandBufferBindColorState ||
+                             fn == CommandBufferBindChannelMaskState ||
+                             fn == CommandBufferBindMultisampleState || fn == CommandBufferBindPolygonState ||
+                             fn == CommandBufferBindDepthStencilState ||
+                             fn == CommandBufferBindVertexAttribState ||
+                             fn == CommandBufferBindVertexStreamState ||
+                             fn == CommandBufferBindVertexBuffers) {
+            auto state = [&] {
+                if constexpr (fn == CommandBufferBindVertexBuffers) {
+                    return ReadState(fn, args.ranges.address, args.n, args.first);
+                } else if constexpr (fn == CommandBufferBindVertexAttribState ||
+                                     fn == CommandBufferBindVertexStreamState) {
+                    return ReadState(fn, args.st.address, args.n);
+                } else {
+                    return ReadState(fn, args.st.address);
+                }
+            }();
+            if (!state) {
+                return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
+            }
+            return Append(buffer, std::move(*state));
         } else if constexpr (fn == CommandBufferDrawArrays) {
             return Append(buffer, DrawArrays{static_cast<i32>(args.prim), args.first, args.count});
         } else if constexpr (fn == CommandBufferDrawElementsBaseVertex) {
@@ -443,6 +470,16 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBeginRecording{}, a64::CommandBufferBeginRecording{});
     route(a32::CommandBufferIsRecording{}, a64::CommandBufferIsRecording{});
     route(a32::CommandBufferEndRecording{}, a64::CommandBufferEndRecording{});
+    route(a32::CommandBufferBindBlendState{}, a64::CommandBufferBindBlendState{});
+    route(a32::CommandBufferBindColorState{}, a64::CommandBufferBindColorState{});
+    route(a32::CommandBufferBindChannelMaskState{}, a64::CommandBufferBindChannelMaskState{});
+    route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});
+    route(a32::CommandBufferBindPolygonState{}, a64::CommandBufferBindPolygonState{});
+    route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
+    route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
+    route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
+    route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
+    route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});

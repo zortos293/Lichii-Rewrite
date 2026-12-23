@@ -63,11 +63,24 @@ struct Trace final : Renderer, Mappings {
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
     std::vector<BufferRange> draw_buffers;
+    struct Graphics {
+        ColorTarget color;
+        Raster raster;
+        DepthStencil depth;
+        std::vector<Attribute> attributes;
+        std::vector<VertexStream> streams;
+    };
+    std::vector<Graphics> graphics;
     void Draw(const DrawState& state, const DrawCall&) override {
         REQUIRE(state.colors.size() == 1);
         REQUIRE(state.colors.front());
         REQUIRE(state.viewports.size() == 1);
         draws.emplace_back(state.colors[0]->image.storage, state.viewports[0]);
+        graphics.push_back({*state.colors[0],
+                            state.raster,
+                            state.depth_stencil,
+                            {state.attributes.begin(), state.attributes.end()},
+                            {state.streams.begin(), state.streams.end()}});
         for (const auto& binding : state.bindings.resources) {
             draw_buffers.push_back(std::get<BufferRange>(binding.resource));
         }
@@ -743,8 +756,320 @@ TEST_CASE("A64 blend states copy by value, including advanced factors", "[state]
     m.Call("nvnBlendStateGetBlendEquation", {kFirst, out + 16, out + 20});
     using Answers = std::array<u32, 6>;
     CHECK((m.arena->Read<Answers>(out) == Answers{5, 6, 8, 0x63, 3, 5}));
+    m.Initialize();
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Run(m.Lookup("nvnCommandBufferBindBlendState"), {kCommand, kFirst});
     CHECK(m.error == Error::Unsupported);
+}
+
+TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmission", "[bind-state]") {
+    Machine m;
+    CreateTargets(m);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    constexpr u64 s = kStack - 24;
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnBlendStateSetDefaults", {s});
+    m.Call("nvnBlendStateSetBlendFunc", {s, 5, 6, 8, 0x63});
+    m.Call("nvnBlendStateSetBlendEquation", {s, 3, 5});
+    m.Call("nvnCommandBufferBindBlendState", {kCommand, s});
+    m.Call("nvnColorStateSetDefaults", {s});
+    m.Call("nvnColorStateSetBlendEnable", {s, 0, 1});
+    m.Call("nvnCommandBufferBindColorState", {kCommand, s});
+    m.Call("nvnChannelMaskStateSetDefaults", {s});
+    m.Call("nvnChannelMaskStateSetChannelMask", {s, 0, 1, 0, 0, 1});
+    m.Call("nvnCommandBufferBindChannelMaskState", {kCommand, s});
+    m.Call("nvnMultisampleStateSetDefaults", {s});
+    m.Call("nvnMultisampleStateSetAlphaToCoverageDither", {s, 0});
+    m.Call("nvnMultisampleStateSetAlphaToCoverageEnable", {s, 1});
+    m.Call("nvnCommandBufferBindMultisampleState", {kCommand, s});
+    m.Call("nvnPolygonStateSetDefaults", {s});
+    m.Call("nvnPolygonStateSetCullFace", {s, 2});
+    m.Call("nvnPolygonStateSetFrontFace", {s, 0});
+    m.Call("nvnPolygonStateSetPolygonMode", {s, 1});
+    m.Call("nvnCommandBufferBindPolygonState", {kCommand, s});
+    m.Call("nvnDepthStencilStateSetDefaults", {s});
+    m.Call("nvnDepthStencilStateSetDepthTestEnable", {s, 1});
+    m.Call("nvnDepthStencilStateSetDepthFunc", {s, 7});
+    m.Call("nvnDepthStencilStateSetStencilTestEnable", {s, 1});
+    m.Call("nvnDepthStencilStateSetStencilFunc", {s, 1, 4});
+    m.Call("nvnDepthStencilStateSetStencilOp", {s, 2, 3, 5, 8});
+    m.Call("nvnCommandBufferBindDepthStencilState", {kCommand, s});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    std::memcpy(m.arena->Base() + s, &kFirst, sizeof(kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, s});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnPolygonStateSetDefaults", {s});
+    m.Call("nvnCommandBufferBindPolygonState", {kCommand, s});
+    m.Call("nvnColorStateSetDefaults", {s});
+    m.Call("nvnCommandBufferBindColorState", {kCommand, s});
+    std::memcpy(m.arena->Base() + s, &kSecond, sizeof(kSecond));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, s});
+    m.Call("nvnCommandBufferDrawElementsBaseVertex", {kCommand, 4, 1, 3, kGpu + 8192, 0});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memset(m.arena->Base() + s, 0xff, 24);
+    std::memcpy(m.arena->Base() + kBuilder, &handle, sizeof(handle));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, handle});
+    m.Drain();
+    REQUIRE(m.trace.graphics.size() == 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        const auto& g = m.trace.graphics[i];
+        CHECK(g.color.image.storage.offset == (i % 2) * 4096);
+        CHECK(g.color.blend == (i % 2 == 0));
+        CHECK(g.color.write_mask == 9);
+        CHECK(g.color.color.source == BlendFactor::SrcAlpha);
+        CHECK(g.color.color.destination == BlendFactor::InvSrcAlpha);
+        CHECK(g.color.color.op == BlendOp::ReverseSubtract);
+        CHECK(g.color.alpha.source == BlendFactor::InvDstAlpha);
+        CHECK(g.color.alpha.destination == BlendFactor::ConstantAlpha);
+        CHECK(g.color.alpha.op == BlendOp::Max);
+        CHECK(g.raster.cull == (i % 2 ? Cull::None : Cull::Back));
+        CHECK(g.raster.polygon == (i % 2 ? PolygonMode::Fill : PolygonMode::Line));
+        CHECK(g.raster.clockwise == (i % 2 != 0));
+        CHECK(g.raster.alpha_to_coverage);
+        CHECK(g.depth.depth_test == Compare::GreaterEqual);
+        CHECK(g.depth.depth_write);
+        CHECK(g.depth.stencil_test);
+        CHECK(g.depth.front.compare == Compare::LessEqual);
+        CHECK(g.depth.front.fail == StencilOp::Keep);
+        CHECK(g.depth.back.compare == Compare::Always);
+        CHECK(g.depth.back.fail == StencilOp::Replace);
+        CHECK(g.depth.back.depth_fail == StencilOp::DecrementClamp);
+        CHECK(g.depth.back.pass == StencilOp::DecrementWrap);
+    }
+}
+
+TEST_CASE("A64 vertex arrays replace previous layouts without leaking across queues", "[bind-state]") {
+    Machine m;
+    CreateTargets(m);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    constexpr u64 s = kStack - 64, other = kQueue + 0x2000;
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {other, kBuilder}) == 1);
+    const auto begin = [&] {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, kFirst));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+        m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    };
+    const auto draw = [&] {
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        return m.Call("nvnCommandBufferEndRecording", {kCommand});
+    };
+    const auto submit = [&](u64 queue, u64 list) {
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {queue, 1, kBuilder});
+    };
+    begin();
+    m.Call("nvnVertexAttribStateSetDefaults", {s});
+    m.Call("nvnVertexAttribStateSetDefaults", {s + 4});
+    m.Call("nvnVertexAttribStateSetStreamIndex", {s + 4, 1});
+    m.Call("nvnVertexAttribStateSetFormat", {s + 4, 0x16, 8});
+    m.Call("nvnCommandBufferBindVertexAttribState", {kCommand, 2, s});
+    m.Call("nvnVertexStreamStateSetDefaults", {s});
+    m.Call("nvnVertexStreamStateSetDefaults", {s + 8});
+    m.Call("nvnVertexStreamStateSetStride", {s + 8, 16});
+    m.Call("nvnVertexStreamStateSetDivisor", {s + 8, 3});
+    m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 2, s});
+    REQUIRE(m.arena->Write(s, std::array<u64, 4>{kGpu + 8192, 256, kGpu + 9216, 64}));
+    m.Call("nvnCommandBufferBindVertexBuffers", {kCommand, 0, 2, s});
+    const auto original = draw();
+    std::memset(m.arena->Base() + s, 0xff, 64);
+    begin();
+    REQUIRE(m.arena->Write(kBuilder, original));
+    m.Call("nvnCommandBufferCopyCommands", {kCommand, 1, kBuilder});
+    const auto copy = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, original});
+    submit(kQueue, copy);
+    begin();
+    m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 0, 0});
+    REQUIRE(m.arena->Write(kBuilder, draw()));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error == Error::Unsupported);
+    begin();
+    const auto inherited = draw();
+    submit(kQueue, inherited);
+    begin();
+    m.Call("nvnCommandBufferBindVertexAttribState", {kCommand, 0, 0});
+    m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 0, 0});
+    submit(kQueue, draw());
+    submit(kQueue, copy);
+    m.trace.generation = 11;
+    m.Drain();
+    submit(other, inherited);
+    m.Drain();
+    REQUIRE(m.trace.graphics.size() == 5);
+    for (std::size_t i : {0u, 1u, 3u}) {
+        const auto& g = m.trace.graphics[i];
+        REQUIRE(g.attributes.size() == 1);
+        CHECK(g.attributes[0].location == 1);
+        CHECK(g.attributes[0].stream == 1);
+        CHECK(g.attributes[0].offset == 8);
+        CHECK(g.attributes[0].format == Format::Rg32Float);
+        REQUIRE(g.streams.size() == 1);
+        CHECK(g.streams[0].slot == 1);
+        CHECK(g.streams[0].stride == 16);
+        CHECK(g.streams[0].instance_divisor == 3);
+        CHECK(g.streams[0].buffer == BufferRange{PoolId{1}, 9216, 64, 11});
+    }
+    for (std::size_t i : {2u, 4u}) {
+        CHECK(m.trace.graphics[i].attributes.empty());
+        CHECK(m.trace.graphics[i].streams.empty());
+    }
+}
+
+u64 UpperLeftQueue(Machine& m) {
+    constexpr u64 queue = kQueue + 0x2000;
+    m.Call("nvnDeviceSetWindowOriginMode", {kDevice, 1});
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {queue, kBuilder}) == 1);
+    return queue;
+}
+
+TEST_CASE("Front-face conversion uses the queue's initial origin once per draw", "[bind-state]") {
+    Machine m;
+    CreateTargets(m);
+    const auto upper = UpperLeftQueue(m);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnPolygonStateSetDefaults", {kBuilder});
+    m.Call("nvnPolygonStateSetFrontFace", {kBuilder, 0});
+    m.Call("nvnCommandBufferBindPolygonState", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto first = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 1, 1, 6, 4});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto next = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    for (auto queue : {kQueue, upper}) {
+        m.Call("nvnDeviceSetWindowOriginMode", {kDevice, queue == kQueue});
+        REQUIRE(m.arena->Write(kBuilder, first));
+        m.Call("nvnQueueSubmitCommands", {queue, 1, kBuilder});
+        m.Call("nvnDeviceSetWindowOriginMode", {kDevice, queue == upper});
+        REQUIRE(m.arena->Write(kBuilder, next));
+        m.Call("nvnQueueSubmitCommands", {queue, 1, kBuilder});
+        m.Drain();
+    }
+    const auto& draws = m.trace.graphics;
+    REQUIRE(draws.size() == 6);
+    constexpr std::array expected{true, false, false, false, true, true};
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        CAPTURE(i);
+        CHECK(draws[i].raster.clockwise == expected[i]);
+    }
+}
+
+TEST_CASE("Amberlith's draw-path routines bind the scene and instance layouts", "[.amberlith]") {
+    Machine m;
+    constexpr u64 image = 0x400000, path = kCommand - 0x61b0;
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x3a2000);
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    REQUIRE(m.arena);
+    REQUIRE(m.arena->Map(image, 0x400000, T::Code, P::ReadExecute, code).Ok());
+    m.Start(cpu::CodeImage{image, 0x1fd000, {}});
+    m.Initialize();
+    const auto queue = UpperLeftQueue(m);
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    const auto entry = [&](u64 at, u64 address) { REQUIRE(m.arena->Write<u64>(path + at, address)); };
+    entry(0xcb8, m.Lookup("nvnVertexStreamStateSetDivisor"));
+    u64 offset = 0xfe8;
+    for (auto name :
+         {"nvnBlendStateSetDefaults", "nvnChannelMaskStateSetDefaults", "nvnColorStateSetDefaults",
+          "nvnDepthStencilStateSetDefaults", "nvnDepthStencilStateSetDepthTestEnable",
+          "nvnDepthStencilStateSetDepthWriteEnable", "nvnDepthStencilStateSetDepthFunc",
+          "nvnMultisampleStateSetDefaults", "nvnPolygonStateSetDefaults", "nvnPolygonStateSetCullFace",
+          "nvnPolygonStateSetFrontFace", "nvnVertexAttribStateSetDefaults", "nvnVertexAttribStateSetFormat",
+          "nvnVertexAttribStateSetStreamIndex", "nvnVertexStreamStateSetDefaults",
+          "nvnVertexStreamStateSetStride"}) {
+        entry(offset, m.Lookup(name));
+        offset += 8;
+    }
+    entry(0x1070, m.Lookup("nvnCommandBufferBindVertexAttribState"));
+    entry(0x1078, m.Lookup("nvnCommandBufferBindVertexStreamState"));
+    entry(0x1098, kCaller + 4);
+    offset = 0x10a8;
+    for (auto name : {"nvnCommandBufferBindBlendState", "nvnCommandBufferBindChannelMaskState",
+                      "nvnCommandBufferBindColorState", "nvnCommandBufferBindDepthStencilState",
+                      "nvnCommandBufferBindMultisampleState", "nvnCommandBufferBindPolygonState"}) {
+        entry(offset, m.Lookup(name));
+        offset += 8;
+    }
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    cpu::Registers regs{};
+    regs.pc = image + 0x160d0;
+    regs.sp = kStack - 0x70;
+    regs.x[19] = path;
+    regs.x[20] = kCommand;
+    m.calls.clear();
+    m.RunRegisters(regs);
+    REQUIRE_FALSE(m.error);
+    CHECK(regs.x[30] == image + 0x161a0);
+    CHECK(std::ranges::count(m.calls, Function::CommandBufferBindDepthStencilState) == 1);
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, kGpu + 256, 1080});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 1, kGpu + 2048, 256});
+    for (u64 instanced : {0u, 1u, 0u}) {
+        m.Run(image + 0x15c00, {path, instanced});
+        REQUIRE_FALSE(m.error);
+        if (instanced) {
+            m.Run(image + 0x15b60, {path, 1, 1});
+            REQUIRE_FALSE(m.error);
+        }
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 6});
+    }
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memset(m.arena->Base() + kStack - 128, 0xff, 128);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    const ImageView color{{PoolId{1}, 4096, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    m.inputs.color = Pinned<ColorTarget>{{color}, std::make_shared<int>()};
+    m.inputs.viewport = Viewport{0, 0, 8, 8, 0, 1, {}};
+    std::memcpy(m.arena->Base() + kBuilder, &handle, sizeof(handle));
+    m.Call("nvnQueueSubmitCommands", {queue, 1, kBuilder});
+    m.trace.generation = 17;
+    m.Drain();
+    REQUIRE(m.trace.graphics.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& g = m.trace.graphics[i];
+        CHECK_FALSE(g.color.blend);
+        CHECK(g.color.write_mask == 15);
+        CHECK_FALSE(g.raster.clockwise);
+        CHECK(g.raster.cull == Cull::None);
+        CHECK(g.raster.polygon == PolygonMode::Fill);
+        CHECK(g.depth.depth_write == (i != 0));
+        CHECK(g.depth.depth_test == (i ? std::optional{Compare::Less} : std::nullopt));
+        REQUIRE(g.attributes.size() == (i == 1 ? 5 : 3));
+        constexpr std::array formats{Format::Rgb32Float, Format::Rg32Float, Format::Rgba32Float,
+                                     Format::Rgba32Float, Format::Rgba32Float};
+        constexpr std::array offsets{0u, 12u, 20u, 0u, 16u};
+        for (std::size_t j = 0; j < g.attributes.size(); ++j) {
+            CHECK(g.attributes[j].location == j);
+            CHECK(g.attributes[j].format == formats[j]);
+            CHECK(g.attributes[j].offset == offsets[j]);
+            CHECK(g.attributes[j].stream == (j >= 3 ? 1 : 0));
+        }
+        REQUIRE(g.streams.size() == (i == 1 ? 2 : 1));
+        CHECK(g.streams[0].slot == 0);
+        CHECK(g.streams[0].stride == 36);
+        CHECK_FALSE(g.streams[0].instance_divisor);
+        CHECK(g.streams[0].buffer == BufferRange{PoolId{1}, 256, 1080, 17});
+        if (i == 1) {
+            CHECK(g.streams[1].slot == 1);
+            CHECK(g.streams[1].stride == 32);
+            CHECK(g.streams[1].instance_divisor == 1);
+            CHECK(g.streams[1].buffer == BufferRange{PoolId{1}, 2048, 256, 17});
+        }
+    }
 }
 
 TEST_CASE("A64 channel masks use byte outputs and color enables are per target", "[state]") {
@@ -2837,6 +3162,43 @@ TEST_CASE("Persistent buffer bindings follow virtual pages only on subsequent su
         CHECK_FALSE(m.arena->Unmap(kReadStorage, page).Ok());
         m.Call("nvnQueueFinalize", {kQueue});
         CHECK(m.arena->Unmap(kReadStorage, page).Ok());
+    }
+    SECTION("A vertex binding follows remaps without changing queued draw snapshots") {
+        REQUIRE(m.arena->Map(other, page, T::Normal, P::ReadWrite).Ok());
+        pool(a, kReadStorage, 0x10a);
+        pool(b, other, 0x10a);
+        pool(virt, 0, 0x221);
+        map(a);
+        m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+        const auto address = m.Call("nvnMemoryPoolGetBufferAddress", {virt});
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, kFirst));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+        m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+        m.Call("nvnVertexAttribStateSetDefaults", {kBuilder});
+        m.Call("nvnVertexAttribStateSetFormat", {kBuilder, 0x22, 0});
+        m.Call("nvnCommandBufferBindVertexAttribState", {kCommand, 1, kBuilder});
+        m.Call("nvnVertexStreamStateSetDefaults", {kBuilder});
+        m.Call("nvnVertexStreamStateSetStride", {kBuilder, 12});
+        m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 1, kBuilder});
+        m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, address + 256, 36});
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        draw();
+        REQUIRE_FALSE(m.error);
+        map(b);
+        draw();
+        REQUIRE_FALSE(m.error);
+        map(0);
+        draw();
+        REQUIRE(m.error == Error::Unsupported);
+        m.Drain();
+        REQUIRE(m.trace.graphics.size() == 2);
+        REQUIRE(m.trace.graphics[0].streams.size() == 1);
+        REQUIRE(m.trace.graphics[1].streams.size() == 1);
+        CHECK(m.trace.graphics[0].streams[0].buffer == BufferRange{PoolId{2}, 256, 36, 1});
+        CHECK(m.trace.graphics[1].streams[0].buffer == BufferRange{PoolId{3}, 256, 36, 1});
     }
 }
 

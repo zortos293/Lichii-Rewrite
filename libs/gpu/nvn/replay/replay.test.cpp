@@ -164,6 +164,26 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Depth and stencil writes advance the attachment generation but read-only draws do not") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    constexpr u64 defaults = 0x88888c40a;
+    const auto draw = [&](u64 bits) {
+        REQUIRE(f.memory.Write(f.kData, bits));
+        f.Cmd("BindDepthStencilState", f.kData);
+        f.Cmd("DrawArrays", 4, 0, 3);
+    };
+    draw(defaults | 1);
+    draw((defaults & ~u64{2}) | 0x41);
+    draw((defaults & ~u64{2}) | 0x40 | (u64{2} << 35));
+    f.Send(kA, {f.End()}, {.graphics = kGraphics, .depth = Pinned<ImageView>{kDepth, f.resources.pool}});
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.renderer.draws.size() == 3);
+    REQUIRE(f.resources.writes.size() == 2);
+    CHECK(f.resources.writes[0] == kDepth.storage);
+    CHECK(f.resources.writes[1].generation == 1);
+}
+
 TEST_CASE("A future fence blocks only its queue and never retires on renderer submission") {
     Fixture f;
     f.Cmd("BeginRecording");

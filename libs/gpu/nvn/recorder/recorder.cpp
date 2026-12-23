@@ -70,6 +70,33 @@ Cost Count(const BindTexture& bind) {
 Cost Count(const BindBuffer& bind) {
     return bind.stage == kCompute ? Cost{0, 0x18} : Cost{20};
 }
+Cost Count(const BindBlend&) {
+    return {40};
+}
+Cost Count(const BindColor&) {
+    return {12};
+}
+Cost Count(const BindChannelMask&) {
+    return {20};
+}
+Cost Count(const BindMultisample&) {
+    return {40};
+}
+Cost Count(const BindPolygon&) {
+    return {20};
+}
+Cost Count(const BindDepthStencil&) {
+    return {8};
+}
+Cost Count(const BindAttributes&) {
+    return {68};
+}
+Cost Count(const BindStreams& bind) {
+    return {64 + 4 * bind.streams.size()};
+}
+Cost Count(const BindVertexBuffers& bind) {
+    return {bind.single ? 24 : 16 + 16 * bind.ranges.size()};
+}
 Cost Count(const UpdateUniform& update) {
     return {36 + ((update.data.size() + 3) & ~u64{3})};
 }
@@ -342,8 +369,17 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
     commands.reserve(it->second.records.size());
     for (const auto& record : it->second.records) {
         if (const auto* spill = std::get_if<Command>(&record)) {
-            if (const auto* update = std::get_if<UpdateUniform>(spill);
-                update && !budget.Charge(0, update->data.size())) {
+            std::size_t bytes{};
+            if (const auto* update = std::get_if<UpdateUniform>(spill)) {
+                bytes = update->data.size();
+            } else if (const auto* bind = std::get_if<BindAttributes>(spill)) {
+                bytes = bind->attributes.size() * sizeof(Attribute);
+            } else if (const auto* streams = std::get_if<BindStreams>(spill)) {
+                bytes = streams->streams.size() * sizeof(StreamLayout);
+            } else if (const auto* buffers = std::get_if<BindVertexBuffers>(spill)) {
+                bytes = buffers->ranges.size() * sizeof(VertexRange);
+            }
+            if (!budget.Charge(0, bytes)) {
                 return std::unexpected(Error::LimitExceeded);
             }
             commands.push_back(*spill);

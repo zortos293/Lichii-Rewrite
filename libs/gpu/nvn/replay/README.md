@@ -41,7 +41,8 @@ texture handle after submission. Rejected batches publish no bindings, fence or 
 Each batch allows 262,144 root, command and descriptor visits combined and 64 MiB of inline
 updates. The bounded `Snapshot` overload charges the list before reserving its command vector
 and each update before copying its bytes. Repeated calls charge the same costs even on a
-snapshot cache hit. These are host work limits, not NVN memory charges.
+snapshot cache hit. Vertex array storage uses the same byte budget, and each draw charges
+its active attributes against the work limit. These are host limits, not NVN memory charges.
 
 ## Supply resources
 
@@ -64,7 +65,7 @@ snapshot cache hit. These are host work limits, not NVN memory charges.
   physical range in that batch. A later remap cannot redirect submitted work.
   Zero-sized buffer binds remove a slot. A missing required binding fails submission.
 - `Generation` queries the pinned range by pool identity, not by guest address. `Written` records
-  a copy, clear or shader storage write in replay order. Advance generations for overlapping
+  a copy, clear, attachment or shader storage write in replay order. Advance generations for overlapping
   ranges only. This is not a notice of GPU completion. Mapping, CPU coherence and landing GPU
   writes remain the memory tracker's responsibility.
 
@@ -75,8 +76,20 @@ renderer. They exercise direct arrays, indexed base-vertex draws, compute dispat
 clear, barriers, combined textures, uniform and storage buffers, inline uniform updates and
 nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `All`.
 
-The [guest adapter](../guest/README.md) owns the queue and sync ABI. Replay has no guest CPU wait, event
-polling, present, program switch, vertex layout or general graphics state recording.
+The [guest adapter](../guest/README.md) owns the queue and sync ABI. Replay does not switch programs.
+Each draw takes the [bound state](../recorder/README.md#draw-state) at that point on its queue.
+Blend equations, enable and write mask update independently of the target image. Clear masks
+are separate. [Queue creation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L199-L204)
+captures the device's window origin. A lower-left queue [reverses winding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L9341-L9347)
+in each prepared draw, including the initial counterclockwise state. Neither viewport updates
+nor later device mode changes alter this rule. Standalone replay fixtures default to upper left.
+
+Active vertex attributes keep their original locations, even across holes.
+Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
+Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer
+receives the generation at issue. This handoff does not enable [Vulkan draws](../../vk/renderer/draw.cpp)
+with vertex buffers, indices or depth attachments.
+
 Replay applies recorded row strides in queue order, including nested lists.
 Each copy keeps the pitch active at that point. A rejected submission leaves the
 previous queue state intact. RGBA8 buffer ranges end at the last copied texel,
