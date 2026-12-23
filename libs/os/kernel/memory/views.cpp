@@ -10,8 +10,9 @@ namespace lichii::os::memory {
 using namespace result::svc;
 namespace {
 
-bool CanPlace(const Layout& layout, Region view) {
-    return !view.Overlaps(layout.alias) && !view.Overlaps(layout.heap) && !view.Overlaps(layout.kernel);
+bool CanPlace(const Layout& layout, Region view, Type type) {
+    return !view.Overlaps(layout.alias) && !view.Overlaps(layout.heap) &&
+           (type == Type::Shared || !view.Overlaps(layout.kernel));
 }
 
 Region HostFootprint(Region view, u64 page) {
@@ -72,7 +73,7 @@ Result Tables::View(Region dst, Region src, bool executable, bool map) {
     }
     Type type = Type::AliasCode;
     if (executable) {
-        if (!CanPlace(layout, dst)) {
+        if (!CanPlace(layout, dst, type)) {
             return kInvalidCurrentMemory;
         }
     } else if (layout.alias.Contains(dst)) {
@@ -173,7 +174,7 @@ Result Tables::Attach(Region r, Ref<Section> section, Type type, Permission perm
     }
     const auto footprint = HostFootprint(r, host_page);
     const bool partial = footprint.size != r.size;
-    if (!CanPlace(layout, footprint) || r.address % host_page ||
+    if (!CanPlace(layout, footprint, type) || r.address % host_page ||
         (partial && (kind != Kind::Shared || permission != Permission::Read))) {
         return kInvalidMemoryRegion;
     }

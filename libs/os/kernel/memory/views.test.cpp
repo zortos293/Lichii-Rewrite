@@ -351,5 +351,41 @@ TEST_CASE("A checked read-only shared page on a 16 KiB host exposes only the 4 K
     CHECK(arena->Read<u8>(tail - 1) == 42);
 }
 
+TEST_CASE("Shared views can use free ASLR pages beside thread locals") {
+    auto arena = Arena::Create(39, {.direct_cpu = true});
+    REQUIRE(arena);
+    const auto layout = arena->Regions();
+    const u64 tls = layout.kernel.address;
+    constexpr u64 local_size = 64 * 1024;
+    constexpr u64 size = 17 * kMiB;
+    REQUIRE(arena->Map(tls, local_size, T::ThreadLocal, P::ReadWrite).Ok());
+    REQUIRE(arena->Write<u32>(tls, 42));
+    auto section = CreateShared(size, P::Read);
+    REQUIRE(section);
+    section->Bytes().back() = 17;
+
+    for (const u64 start : {layout.alias.address - kGuard, layout.heap.End() - kGuard}) {
+        CHECK(arena->MapShared(section, start, size, P::Read) == kInvalidMemoryRegion);
+    }
+    CHECK(arena->MapShared(section, tls, size, P::Read) == kInvalidCurrentMemory);
+    for (const u64 start :
+         {tls + local_size + kGuard, layout.kernel.End() - kGuard, layout.kernel.End() + kGuard}) {
+        const auto free = arena->Query(start - kPage);
+        REQUIRE(free.type == T::Free);
+        REQUIRE(free.address + free.size >= start + size + kPage);
+        REQUIRE(arena->MapShared(section, start, size, P::Read).Ok());
+        CHECK(arena->Query(start).type == T::Shared);
+        CHECK(arena->Read<u8>(start + size - 1) == 17);
+        CHECK_FALSE(arena->Write<u8>(start, 1));
+        CHECK(arena->MapShared(section, start, size, P::Read) == kInvalidCurrentMemory);
+        REQUIRE(arena->UnmapShared(*section, start, size).Ok());
+        CHECK(arena->Query(start).address == free.address);
+        CHECK(arena->Query(start).size == free.size);
+        CHECK_FALSE(arena->Read<u8>(start));
+    }
+    CHECK(arena->Query(tls).type == T::ThreadLocal);
+    CHECK(arena->Read<u32>(tls) == 42);
+}
+
 } // namespace
 } // namespace lichii::os::memory
