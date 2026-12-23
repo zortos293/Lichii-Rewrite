@@ -29,6 +29,9 @@ public:
     const Quirks& Policy() const { return quirks; }
     VkDevice Handle() const { return device; }
     VkPhysicalDevice Physical() const { return physical; }
+    const VolkInstanceTable& Loader() const { return loader; }
+    VkQueue GraphicsQueue() const { return graphics; }
+    u32 GraphicsFamily() const { return families.graphics; }
     const VolkDeviceTable& Api() const { return api; }
     VkExtent2D Extent() const { return extent; }
 

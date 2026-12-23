@@ -1,1 +1,1 @@
-lichii_library(DEPS base os/kernel)
+lichii_library(SOURCES scheduler.cpp DEPS base os/kernel os/kernel/memory host/thread)
