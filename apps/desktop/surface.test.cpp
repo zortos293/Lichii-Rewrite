@@ -13,6 +13,37 @@ class SurfaceTest : public QObject {
 private slots:
     static void initMain() { QQuickWindow::setGraphicsApi(QSGRendererInterface::Software); }
 
+    void PresentAfterRomFsReads() {
+        QStandardPaths::setTestModeEnabled(true);
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const auto fixture = QCoreApplication::applicationDirPath() + "/fixture/";
+        for (const auto& name : {"main.npdm", "rtld", "subsdk3"}) {
+            QVERIFY(QFile::copy(fixture + name, folder.filePath(name)));
+        }
+        QVERIFY(QFile::copy(fixture + "present", folder.filePath("main")));
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{"folder", QUrl::fromLocalFile(folder.path())},
+                                     {"exefs", true},
+                                     {"romfs", QUrl::fromLocalFile(fixture + "plain data.romfs")}});
+        engine.loadFromModule("Lichii.Desktop", "Main");
+        auto* library = qobject_cast<QQuickWindow*>(engine.rootObjects().value(0));
+        QVERIFY(library && QTest::qWaitForWindowExposed(library));
+        auto* display = library->findChild<QWindow*>("display");
+        QVERIFY(display && !display->isVisible());
+        QTRY_VERIFY(!library->property("scanning").toBool());
+        QVERIFY(QMetaObject::invokeMethod(library, "launch"));
+        QVERIFY(QTest::qWaitForWindowExposed(display));
+        QTRY_COMPARE_WITH_TIMEOUT(library->property("phase").toString(), "running", 15000);
+        const auto center = display->mapToGlobal(QPoint(display->width() / 2, display->height() / 2));
+        QTRY_COMPARE_WITH_TIMEOUT(
+            display->screen()->grabWindow(0, center.x(), center.y(), 1, 1).toImage().pixelColor(0, 0),
+            QColor(Qt::red), 15000);
+        QVERIFY(!display->close());
+        QTRY_COMPARE(library->property("status").toString(), "Homebrew stopped");
+        QVERIFY(!display->isVisible());
+    }
+
     void PresentStopAndRelaunch() {
         QStandardPaths::setTestModeEnabled(true);
         QTemporaryDir folder;

@@ -18,7 +18,6 @@ inline constexpr auto kReal = R"({"core":"real"})";
 inline constexpr auto kFakeExit = R"({"method":"fake.exit"})";
 inline constexpr u32 kCard = 2;
 inline constexpr u32 kSimulation = 3;
-inline constexpr u32 kRomFs = 4;
 inline constexpr std::string_view kModePrefix = R"({"method":"session.sd","mode_hex":")";
 inline constexpr auto kReport = R"({"file":"report.jsonl"})";
 inline constexpr auto kRelaunch = R"({"event":"amberlith.relaunch"})";

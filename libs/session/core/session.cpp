@@ -28,19 +28,22 @@ struct ConfiguredBoot {
     settings::Store overrides;
     GuestOptions options;
     std::optional<std::filesystem::path> romfs;
+    std::optional<Audio> desktop_audio;
 
     bool Supports(std::string_view key) const {
-        return options.input == GuestInput::ExeFs ? key == "core.memory" : homebrew::Supports(key);
+        return desktop_audio ? homebrew::Supports(key) : key == "core.memory";
     }
 
-    void Prepare(std::optional<Audio>& audio, bool verify) {
+    void Prepare(bool verify) {
         const auto values = overrides.Values();
         constexpr std::array<u32, settings::kMemoryNames.size()> sizes{4, 4, 6, 8, 10, 12};
         options.memory_gb = sizes[std::to_underlying(values.Get<settings::Core>().memory)];
-        if (audio) {
-            options.input = verify ? GuestInput::Amberlith : GuestInput::Nro;
-            audio->Set(values.Get<settings::Audio>());
-            audio->Initialize();
+        if (verify) {
+            options.input = GuestInput::Amberlith;
+        }
+        if (desktop_audio) {
+            desktop_audio->Set(values.Get<settings::Audio>());
+            desktop_audio->Initialize();
         }
     }
 
@@ -159,10 +162,11 @@ private:
     bool Apply(TouchInput) { return false; }
 
     bool Apply(const DebugRequest& request) {
-        if (request.json == homebrew::kDesktop && state_ == SessionState::Idle && pulse_ && !guest_ &&
-            !fake_exit_) {
-            configured_.emplace();
-            desktop_audio_.emplace();
+        const bool desktop_exefs = request.json == homebrew::kDesktopExeFs;
+        if ((request.json == homebrew::kDesktop || (desktop_exefs && !card_)) &&
+            state_ == SessionState::Idle && pulse_ && !guest_ && !fake_exit_) {
+            configured_.emplace().options.input = desktop_exefs ? GuestInput::ExeFs : GuestInput::Nro;
+            configured_->desktop_audio.emplace();
             guest_.emplace(surface_);
             events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
         } else if (request.json == headless::kSelectExeFs && state_ == SessionState::Idle && !guest_ &&
@@ -176,12 +180,13 @@ private:
                 guest_.emplace();
             }
             events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
-        } else if (request.id == headless::kRomFs && state_ == SessionState::Idle && configured_ &&
+        } else if (request.id == homebrew::kRomFs && state_ == SessionState::Idle && configured_ &&
                    configured_->options.input == GuestInput::ExeFs && !configured_->romfs) {
             configured_->romfs = headless::RomFsPath(request.json);
             return configured_->romfs.has_value();
         } else if (request.id == headless::kCard && request.json.starts_with(headless::kModePrefix) &&
-                   state_ == SessionState::Idle && !card_ && (!configured_ || desktop_audio_)) {
+                   state_ == SessionState::Idle && !card_ &&
+                   (!configured_ || configured_->options.input == GuestInput::Nro)) {
             card_ = headless::Card::Prepare(request.json);
             return card_ != nullptr;
         } else if (guest_) {
@@ -214,10 +219,10 @@ private:
             }
         }
         if (configured_ && boot) {
-            configured_->Prepare(desktop_audio_, card_ != nullptr);
+            configured_->Prepare(card_ != nullptr);
         }
-        if (desktop_audio_) {
-            desktop_audio_->Start(*services);
+        if (configured_ && configured_->desktop_audio) {
+            configured_->desktop_audio->Start(*services);
             if (!card_) {
                 controllers_.emplace(*services);
             }
@@ -265,7 +270,7 @@ public:
                         StopGame();
                     } else {
                         events_.emplace_back(Progress{ProgressStage::Loading, 1, 1});
-                        if (desktop_audio_) {
+                        if (configured_ && configured_->desktop_audio) {
                             events_.emplace_back(guest_->Snapshot());
                         }
                         Transition(SessionState::Running);
@@ -285,8 +290,8 @@ public:
                     controllers_.reset();
                     lock.lock();
                 }
-                if (desktop_audio_) {
-                    desktop_audio_->Stop();
+                if (configured_ && configured_->desktop_audio) {
+                    configured_->desktop_audio->Stop();
                 }
                 if (completed && card_ && !closing_) {
                     if (auto report = card_->Report(guest_->IsAmberlith())) {
@@ -353,7 +358,6 @@ private:
     Pulse pulse_;
     Fake fake_;
     std::optional<ConfiguredBoot> configured_;
-    std::optional<Audio> desktop_audio_;
     std::optional<Controllers> controllers_;
     std::optional<Guest> guest_;
     std::unique_ptr<headless::Card> card_;

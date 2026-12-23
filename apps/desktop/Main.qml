@@ -15,6 +15,8 @@ Window {
     title: Application.name
 
     property url folder
+    property bool exefs: false
+    property url romfs
     property bool fake: false
     property string report: ""
     property int attempt: 1
@@ -66,14 +68,21 @@ Window {
     }
 
     function browse() {
-        if (scanning)
+        if (scanning || busy)
             return
         scanning = true
         games = []
         problem = ""
         status = ""
         search.clear()
-        desktop.scan(folder, fake)
+        desktop.scan(folder, fake, exefs, romfs)
+    }
+
+    function selectFolder(path: url, application: bool) {
+        folder = path
+        exefs = application
+        romfs = ""
+        browse()
     }
 
     onClosing: close => {
@@ -165,8 +174,22 @@ Window {
     FolderDialog {
         id: picker
         title: window.fake ? "Choose a folder of synthetic .bin files" : "Choose a folder of .nro files"
+        onAccepted: window.selectFolder(selectedFolder, false)
+    }
+
+    FolderDialog {
+        id: applicationPicker
+        title: "Choose one plain ExeFS directory"
+        options: FolderDialog.DontResolveSymlinks
+        onAccepted: window.selectFolder(selectedFolder, true)
+    }
+
+    FileDialog {
+        id: dataPicker
+        title: "Choose a plain RomFS file to mount read-only"
+        options: FileDialog.DontResolveSymlinks
         onAccepted: {
-            window.folder = selectedFolder
+            window.romfs = selectedFile
             window.browse()
         }
     }
@@ -176,7 +199,7 @@ Window {
         onActivated: {
             if (preferences.visible)
                 preferences.find()
-            else if (!window.busy)
+            else if (!window.busy && !window.exefs)
                 search.forceActiveFocus()
         }
     }
@@ -242,7 +265,8 @@ Window {
             }
             Text {
                 text: window.fake ? "Fake core   /   No game emulation"
-                    : window.report ? "Amberlith   /   OS checks" : "Homebrew   /   NRO"
+                    : window.report ? "Amberlith   /   OS checks"
+                    : window.exefs ? "Homebrew   /   ExeFS" : "Homebrew   /   NRO"
                 color: "#c5c2ce"
                 font.pixelSize: 14
             }
@@ -310,14 +334,32 @@ Window {
                         Layout.fillWidth: true
                     }
                     ActionButton {
+                        visible: window.fake || !!window.report
                         text: "Open folder"
                         enabled: !window.busy && !window.scanning
                         onClicked: picker.open()
                     }
                 }
+                RowLayout {
+                    visible: !window.fake && !window.report
+                    enabled: !window.busy && !window.scanning
+                    spacing: 8
+                    ActionButton {
+                        text: "NRO folder"
+                        Layout.fillWidth: true
+                        onClicked: picker.open()
+                    }
+                    ActionButton {
+                        objectName: "openExeFs"
+                        text: "Open ExeFS"
+                        Layout.fillWidth: true
+                        onClicked: applicationPicker.open()
+                    }
+                }
                 SearchBox {
                     id: search
                     objectName: "search"
+                    visible: !window.exefs
                     enabled: !window.busy
                     Layout.fillWidth: true
                     placeholderText: "Search library     Ctrl+F"
@@ -397,7 +439,8 @@ Window {
                     color: "#ccc9d6"
                     font.pixelSize: 17
                     text: window.scanning ? "Reading folder…" : window.scanError || (window.games.length
-                        ? "No matching files" : window.fake ? "Choose a folder with synthetic .bin files." : "Choose a folder with .nro files.")
+                        ? "No matching files" : window.fake ? "Choose a folder with synthetic .bin files."
+                        : window.report ? "Choose a folder with .nro files." : "Choose an NRO folder or open one plain ExeFS directory.")
                 }
                 ColumnLayout {
                     visible: !!window.game
@@ -410,7 +453,8 @@ Window {
                         Layout.fillHeight: true
                     }
                     Text {
-                        text: (window.fake ? "TEST FILE    /    BIN" : "NRO") + "    /    " + (window.game?.size ?? "")
+                        text: (window.exefs ? "EXEFS    /    DIRECTORY"
+                            : (window.fake ? "TEST FILE    /    BIN" : "NRO") + "    /    " + (window.game?.size ?? ""))
                             + (window.buildId && !/^0+$/.test(window.buildId) ? "    /    BUILD " + window.buildId.slice(0, 8) : "")
                         font.pixelSize: 12
                         font.letterSpacing: 1.5
@@ -433,6 +477,31 @@ Window {
                         elide: Text.ElideMiddle
                         color: "#aaa9ba"
                         font.pixelSize: 14
+                    }
+                    RowLayout {
+                        visible: window.exefs
+                        spacing: 12
+                        Text {
+                            Layout.fillWidth: true
+                            text: window.game?.romfs ? `Read-only RomFS: ${window.game.romfs}` : "No RomFS attached"
+                            textFormat: Text.PlainText
+                            elide: Text.ElideMiddle
+                            color: "#ccc9d6"
+                            font.pixelSize: 14
+                        }
+                        ActionButton {
+                            objectName: "romfsAction"
+                            text: window.game?.romfs ? "Remove RomFS" : "Attach RomFS"
+                            enabled: !window.busy && !window.scanning
+                            onClicked: {
+                                if (window.game?.romfs) {
+                                    window.romfs = ""
+                                    window.browse()
+                                } else {
+                                    dataPicker.open()
+                                }
+                            }
+                        }
                     }
                     Text {
                         Layout.fillWidth: true
