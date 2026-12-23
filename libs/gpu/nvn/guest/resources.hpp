@@ -34,7 +34,7 @@ public:
     [[nodiscard]] bool Open(const Pool& pool);
     void Close(PoolId id);
     [[nodiscard]] bool Empty() const { return pools_.empty(); }
-    [[nodiscard]] std::optional<u64> Address(PoolId id) const;
+    [[nodiscard]] std::optional<u64> Address(PoolId id) const override;
     [[nodiscard]] bool MapVirtual(PoolId id, u64 offset, u64 size, const Pool* physical, u64 source);
     [[nodiscard]] std::optional<Pinned<ShaderRange>> Shader(u64 address, u64 size);
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;

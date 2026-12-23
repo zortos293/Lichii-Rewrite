@@ -2212,6 +2212,177 @@ void MakeDescriptorStorage(Machine& m) {
 
 using Words = std::array<u32, 8>;
 
+TEST_CASE("A64 array binds refuse bad slots, counts and active coverage without charging a prefix",
+          "[multi-bind]") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (auto name : {"nvnCommandBufferBindUniformBuffers", "nvnCommandBufferBindUniformBuffersDeferred",
+                      "nvnCommandBufferBindTextures", "nvnCommandBufferBindTexturesDeferred"}) {
+        const auto call = m.Lookup(name);
+        const u64 last = std::string_view{name}.contains("Uniform") ? 13 : 31;
+        for (auto first : std::array<u64, 3>{last, 0x7fffffff, 0xffffffff}) {
+            m.Run(call, {kCommand, 1, first, 2, kBuilder});
+            CHECK(m.error == Error::Unsupported);
+        }
+        m.Run(call, {kCommand, 0, 0, 0xffffffff, kBuilder});
+        CHECK(m.error == Error::Unsupported);
+    }
+    m.Call("nvnMultisampleStateSetDefaults", {kBuilder});
+    m.Call("nvnMultisampleStateSetCoverageModulationMode", {kBuilder, 2});
+    m.Run(m.Lookup("nvnCommandBufferBindMultisampleState"), {kCommand, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("A64 scratch ranges retain their pool identity and deferred arrays need readable guest memory",
+          "[multi-bind]") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    const auto submit = m.Lookup("nvnQueueSubmitCommands");
+    const auto scratch = m.Lookup("nvnCommandBufferSetShaderScratchMemory");
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (auto offset : {1ull, 0x10000ull, ~0xfffull}) {
+        m.Run(scratch, {kCommand, kPool, offset, 4096});
+        CHECK(m.error == Error::InvalidMemory);
+    }
+    m.Run(scratch, {kCommand, kPool, 0xf000, 4096});
+    REQUIRE_FALSE(m.error);
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kName + 512, list));
+    m.Run(submit, {kQueue, 1, kName + 512});
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Run(submit, {kQueue, 1, kName + 512});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(scratch, {kCommand, kPool, 0, 4096});
+    REQUIRE_FALSE(m.error);
+    REQUIRE(m.arena->Write(kName + 512, m.Call("nvnCommandBufferEndRecording", {kCommand})));
+    m.Run(submit, {kQueue, 1, kName + 512});
+    REQUIRE_FALSE(m.error);
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Drain();
+    REQUIRE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    for (auto name : {"nvnCommandBufferBindUniformBuffersDeferred", "nvnCommandBufferBindTexturesDeferred"}) {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        m.Call(name, {kCommand, 1, 0, 2, kStorage - 8});
+        REQUIRE(m.arena->Write(kName + 512, m.Call("nvnCommandBufferEndRecording", {kCommand})));
+        m.Run(submit, {kQueue, 1, kName + 512});
+        CHECK(m.error == Error::InvalidMemory);
+    }
+}
+
+TEST_CASE("Amberlith binds the same scene inputs singly, in arrays and from deferred guest addresses",
+          "[.amberlith][multi-bind]") {
+    constexpr u64 image = 0x400000, path = kCommand - 0x61b0;
+    constexpr u64 pool = path + 0x6530, textures = path + 0x63d0, samplers = path + 0x63f0;
+    constexpr u64 handles = path + 0x76d0, ranges = path + 0x7718;
+    Machine m;
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x3a2000);
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    REQUIRE(m.arena->Map(image, 0x400000, T::Code, P::ReadExecute, code).Ok());
+    m.Start(cpu::CodeImage{image, 0x1fd000, {}});
+    m.Initialize();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {textures, pool, 0x4000, 512}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {samplers, pool, 0x8000, 512}) == 1);
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 8});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    for (u64 i : {0u, 1u}) {
+        m.Call("nvnTextureBuilderSetStorage", {kBuilder, pool, i * 4096});
+        REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+        m.Call("nvnTexturePoolRegisterTexture", {textures, 256 + i, kFirst, 0});
+        m.Call("nvnTextureFinalize", {kFirst});
+    }
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    m.Call("nvnSamplerPoolRegisterSamplerBuilder", {samplers, 256, kBuilder});
+    const auto first = m.Call("nvnDeviceGetTextureHandle", {kDevice, 256, 256});
+    const auto second = m.Call("nvnDeviceGetTextureHandle", {kDevice, 257, 256});
+    const auto entry = [&](u64 offset, std::string_view name) {
+        REQUIRE(m.arena->Write(path + offset, m.Lookup(name)));
+    };
+    entry(0x270, "nvnCommandBufferBeginRecording");
+    REQUIRE(m.arena->Write(path + 0x2a0, kCaller + 4));
+    entry(0x1088, "nvnCommandBufferBindUniformBuffer");
+    entry(0x1090, "nvnCommandBufferBindTexture");
+    entry(0x1168, "nvnCommandBufferBindUniformBuffers");
+    entry(0x1170, "nvnCommandBufferBindUniformBuffersDeferred");
+    entry(0x1178, "nvnCommandBufferBindTextures");
+    entry(0x1180, "nvnCommandBufferBindTexturesDeferred");
+    entry(0x1190, "nvnCommandBufferBindCoverageModulationTable");
+    entry(0x1198, "nvnCommandBufferSetShaderScratchMemory");
+    REQUIRE(m.arena->Write<u64>(path + 0x7b20, 0x3000));
+    REQUIRE(m.arena->Write<u32>(path + 0x7710, 1));
+    constexpr std::array layout{Descriptor{{ResourceKind::Uniform, 0, 0}, 0, 0},
+                                Descriptor{{ResourceKind::Uniform, 1, 0}, 1, 0},
+                                Descriptor{{ResourceKind::Texture, 1, 1}, 1, 34}};
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}, layout};
+    const ImageView color{{PoolId{1}, 0xc000, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    m.inputs.color = Pinned<ColorTarget>{{color}, std::make_shared<int>()};
+    m.inputs.viewport = Viewport{0, 0, 8, 8, 0, 1, {}};
+    const auto submit = [&](u64 list) {
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    };
+    for (u32 mode : {0u, 1u, 2u}) {
+        CAPTURE(mode);
+        REQUIRE(m.arena->Write(path + 0x28, mode));
+        REQUIRE(m.arena->Write(handles, first));
+        m.Run(image + 0x16010, {path});
+        REQUIRE_FALSE(m.error);
+        for (u64 stage : {0u, 1u}) {
+            REQUIRE(m.arena->Write(kBuilder + 8, kGpu + 0x2000 + 256 * stage));
+            m.Run(image + 0x15f10, {path, stage, 0, kBuilder, 16 + 16 * stage});
+            REQUIRE_FALSE(m.error);
+        }
+        m.Run(image + 0x162d0, {path, 1, 1, 0});
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnCommandBufferSetTexturePool", {kCommand, textures});
+        m.Call("nvnCommandBufferSetSamplerPool", {kCommand, samplers});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write<u64>(kStack - 16, 0));
+        if (mode != 2) {
+            REQUIRE(m.arena->Write(handles, second));
+        }
+        submit(list);
+        if (mode == 2) {
+            CHECK(m.arena->Read<u32>(path + 0x7b18) == 2);
+            REQUIRE(m.arena->Write(ranges + 16, kGpu + 0x2200));
+            REQUIRE(m.arena->Write(handles, second));
+            submit(list);
+            REQUIRE(m.arena->Write<u64>(ranges, 0));
+            REQUIRE(m.arena->Write<u64>(handles, 0));
+        }
+    }
+    m.Drain();
+    REQUIRE(m.trace.sampled.size() == 4);
+    REQUIRE(m.trace.draw_buffers.size() == 8);
+    for (u32 i = 0; i < 4; ++i) {
+        CHECK(m.trace.sampled[i].image.storage.offset == (i == 3 ? 4096 : 0));
+        CHECK(m.trace.draw_buffers[i * 2] == BufferRange{PoolId{1}, 0x2000, 16, 1});
+        CHECK(m.trace.draw_buffers[i * 2 + 1] == BufferRange{PoolId{1}, i == 3 ? 0x2200u : 0x2100u, 32, 1});
+    }
+}
+
 TEST_CASE("A64 descriptor handles check each ID before packing the two fields", "[handles]") {
     Machine m;
     MakeDescriptorStorage(m);
