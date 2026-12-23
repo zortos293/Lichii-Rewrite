@@ -94,9 +94,15 @@ respectively, in sixteenths of a pixel. The grid uses the larger of the two samp
 Getters validate every output range before writing any result. Channel booleans take
 one byte, enums four and the A64 vertex attribute offset eight. The `[state]` tests
 use synthetic A64 calls to check [defaults and updates](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2597-L3057)
-against packed words as well as getter results. They do not bind state to command
-buffers. Those commands still report `Unsupported`; setting a field does not change
-`DrawState` or render anything.
+against packed words as well as getter results. The [recorder](../recorder/README.md#draw-state)
+copies the active fields on a bind, not on a setter. The `[bind-state]` tests use synthetic
+A64 calls and inspect draws at a tracing renderer.
+
+With the [pinned public NRO](../../../../tests/amberlith/README.md), the optional guest test
+runs [Amberlith's fixed-state block, depth helper and vertex layouts](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/drawpath_nvn.c#L420-L546)
+at offsets `0x160d0`, `0x15b60` and `0x15c00`. It supplies the procedure table and exits
+the block at the first texture-pool call. The surrounding command buffer, vertex buffers,
+program, target and draws are fixtures. This does not run or judge the complete scene.
 
 ## Samplers
 

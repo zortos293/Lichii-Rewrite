@@ -581,7 +581,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             if (!memory_.Write(args.q.address, id)) {
                 return std::unexpected(Error::InvalidMemory);
             }
-            if (!replay_.Open(id, SyncpointId{next_queue_++})) {
+            if (!replay_.Open(id, SyncpointId{next_queue_++}, device_.upper_left)) {
                 return std::unexpected(Error::InvalidState);
             }
             queues_.emplace(args.q.address, Queue{id});

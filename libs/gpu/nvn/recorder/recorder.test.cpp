@@ -64,6 +64,61 @@ struct Fixture {
     }
 };
 
+TEST_CASE("State binds preflight whole objects and arrays before charging Switch command bytes") {
+    Fixture<> f;
+    f.Init();
+    constexpr auto end = f.kBase + 0x4000;
+    f.Cmd("BeginRecording");
+    const auto reject = [&](std::string_view name, u64 a, u64 b = 0, u64 c = 0) {
+        CAPTURE(name, a, b, c);
+        const auto result =
+            f.recorder.Invoke("nvnCommandBuffer" + std::string{name}, Frame<u64>{{f.kBuffer, a, b, c}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidMemory);
+    };
+    for (auto [name, size] : {std::pair{"BindBlendState", 8u},
+                              {"BindColorState", 4u},
+                              {"BindChannelMaskState", 4u},
+                              {"BindMultisampleState", 24u},
+                              {"BindPolygonState", 4u},
+                              {"BindDepthStencilState", 8u}}) {
+        reject(name, end - size + 1);
+    }
+    reject("BindVertexAttribState", 2, end - 7);
+    reject("BindVertexStreamState", 2, end - 15);
+    reject("BindVertexBuffers", 0, 2, end - 31);
+    reject("BindVertexAttribState", 1, ~u64{1});
+    f.Counts(0, 16);
+    REQUIRE(f.memory.Write(f.kData, 0x480481040410ULL));
+    f.Cmd("BindBlendState", f.kData);
+    REQUIRE(f.memory.Write(f.kData, 0x8300u));
+    f.Cmd("BindColorState", f.kData);
+    f.Cmd("BindChannelMaskState", end - 4);
+    REQUIRE(f.memory.Write(end - 24, 0x1000000000001ULL));
+    f.Cmd("BindMultisampleState", end - 24);
+    f.Cmd("BindPolygonState", end - 4);
+    REQUIRE(f.memory.Write(end - 8, 0x88888c40aULL));
+    f.Cmd("BindDepthStencilState", end - 8);
+    f.Counts(140, 16);
+    f.Cmd("BindVertexAttribState", 32, f.kData + 128);
+    f.Cmd("BindVertexStreamState", 16, f.kData + 128);
+    f.Cmd("BindVertexBuffer", 15, 0, 0);
+    f.Cmd("BindVertexBuffers", 12, 4, f.kData + 128);
+    f.Counts(440, 16);
+    f.Cmd("BindVertexAttribState", 0);
+    f.Cmd("BindVertexStreamState", 0);
+    const Handle handle{f.Cmd("EndRecording")};
+    SnapshotBudget short_budget{12, 207};
+    const auto short_list = f.recorder.Snapshot(handle, short_budget);
+    REQUIRE_FALSE(short_list);
+    CHECK(short_list.error() == Error::LimitExceeded);
+    SnapshotBudget budget{12, 208};
+    const auto list = f.recorder.Snapshot(handle, budget);
+    REQUIRE(list);
+    CHECK(list->size() == 12);
+    f.Counts(572, 56);
+}
+
 template <class Word>
 void ExerciseBindings() {
     Fixture<Word> f;

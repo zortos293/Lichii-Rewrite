@@ -64,7 +64,7 @@ public:
     Replay(const Replay&) = delete;
     Replay& operator=(const Replay&) = delete;
 
-    [[nodiscard]] bool Open(QueueId queue, SyncpointId point);
+    [[nodiscard]] bool Open(QueueId queue, SyncpointId point, bool upper_left = true);
     [[nodiscard]] bool Close(QueueId queue);
     [[nodiscard]] std::expected<Submission, ReplayError>
     Submit(QueueId queue, const Recorder& recorder, std::span<const Handle> handles, Inputs inputs = {});
