@@ -127,6 +127,76 @@ std::optional<Pinned<ShaderRange>> MappedResources::Shader(u64 address, u64 size
     return Pinned<ShaderRange>{{it->second.pool, pin->value}, std::move(pin->owner)};
 }
 
+bool MappedResources::Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value) {
+    const auto base = Address(pool);
+    const bool sampler = std::holds_alternative<SamplerDescription>(value);
+    if (!base || (sampler && !next_sampler_)) {
+        return false;
+    }
+    auto& mapping = pools_.at(*base);
+    const auto slice = mapping.pool.Slice(static_cast<i64>(offset), sizeof(words));
+    if (!slice || !memory_.Write(slice->address, words)) {
+        return false;
+    }
+    if (std::holds_alternative<std::monostate>(value)) {
+        mapping.descriptors.erase(offset);
+    } else {
+        mapping.descriptors.insert_or_assign(
+            offset, Registration{words, value, SamplerId{sampler ? next_sampler_++ : 0}});
+    }
+    return true;
+}
+
+std::optional<Pinned<const MappedResources::Registration*>>
+MappedResources::Slot(const DescriptorRange& range, u32 id) {
+    const auto base = Address(range.pool);
+    if (!base || id >= range.count) {
+        return {};
+    }
+    const auto& mapping = pools_.at(*base);
+    const u64 offset = range.offset + id * sizeof(DescriptorWords);
+    const auto it = mapping.descriptors.find(offset);
+    if (it == mapping.descriptors.end() ||
+        memory_.Read<DescriptorWords>(mapping.pool.description.storage.address + offset) !=
+            it->second.words) {
+        return {};
+    }
+    auto pin = Pin(mapping, offset, sizeof(DescriptorWords));
+    if (!pin) {
+        return {};
+    }
+    return Pinned<const Registration*>{&it->second, std::move(pin->owner)};
+}
+
+std::optional<Pinned<SampledImage>> MappedResources::Texture(u64 handle, const DescriptorPools& pools) {
+    if (!ValidTextureHandle(handle) || !pools.textures || !pools.samplers) {
+        return {};
+    }
+    const auto texture = Slot(*pools.textures, static_cast<u32>(handle & 0xfffff));
+    const auto sampler = Slot(*pools.samplers, static_cast<u32>(handle >> 20));
+    if (!texture || !sampler) {
+        return {};
+    }
+    const auto* image = std::get_if<ImageView>(&texture->value->resource);
+    const auto* description = std::get_if<SamplerDescription>(&sampler->value->resource);
+    if (!image || !description) {
+        return {};
+    }
+    const auto& storage = image->storage;
+    const auto base = Address(storage.pool);
+    if (!base) {
+        return {};
+    }
+    auto pin = Pin(pools_.at(*base), storage.offset, storage.size);
+    if (!pin) {
+        return {};
+    }
+    SampledImage sampled{*image, sampler->value->sampler, *description};
+    sampled.image.storage = pin->value;
+    auto owners = std::array{texture->owner, sampler->owner, std::move(pin->owner)};
+    return Pinned<SampledImage>{sampled, std::make_shared<decltype(owners)>(std::move(owners))};
+}
+
 bool MappedResources::IsVirtual(u64 address, u64 size) const {
     const auto it = Find(address, size);
     return it != pools_.end() && it->second.pool.Virtual();
