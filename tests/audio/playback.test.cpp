@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <thread>
 
 #include "host/audio/driver.test.hpp"
@@ -27,6 +28,7 @@ struct Capture {
     std::vector<i16> Read() const {
         std::ifstream file{path, std::ios::binary};
         REQUIRE(file);
+        REQUIRE(std::filesystem::file_size(path) > 0);
         std::vector<i16> samples;
         std::array<i16, 2> frame;
         while (file.read(reinterpret_cast<char*>(frame.data()), sizeof(frame))) {
@@ -77,11 +79,11 @@ TEST_CASE("guest audout reaches the SDL disk driver in stereo order across outpu
     session::Audio audio;
     REQUIRE(audio.Initialize());
     Client first{dsp::Clock::Realtime};
-    REQUIRE(audio.Start(first.registry));
+    REQUIRE(std::async(std::launch::async, [&] { return audio.Start(first.registry); }).get());
     const auto samples = Play(first, 1000);
     REQUIRE(Await([&] { return audio.Statistics().submitted >= 5; }));
     CHECK(audio.Statistics().errors == 0);
-    audio.Stop();
+    std::async(std::launch::async, [&] { audio.Stop(); }).get();
     audio.Stop();
     CHECK(std::ranges::equal(disk.Read(), samples));
 
@@ -93,7 +95,9 @@ TEST_CASE("guest audout reaches the SDL disk driver in stereo order across outpu
     REQUIRE(audio.Start(second.registry));
     settings.volume = 50;
     audio.Set(settings);
-    Play(first, 3000);
+    for (int i = 0; i < 4; ++i) {
+        Play(first, 3000);
+    }
     auto half = Play(second, 5000);
     REQUIRE(Await([&] { return audio.Statistics().submitted >= 5; }));
     audio.Stop();
@@ -125,6 +129,11 @@ TEST_CASE("guest releases buffers on its own clock without host playback") {
     auto settings = settings::SettingValues<settings::Audio>{}.Get<settings::Audio>();
     SECTION("null engine") {
         settings.engine = settings::AudioEngine::Null;
+        audio.Set(settings);
+        REQUIRE_FALSE(audio.Initialize());
+    }
+    SECTION("unavailable engine") {
+        settings.engine = settings::AudioEngine::Cubeb;
         audio.Set(settings);
         REQUIRE_FALSE(audio.Initialize());
     }
