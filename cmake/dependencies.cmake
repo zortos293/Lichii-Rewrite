@@ -61,6 +61,10 @@ macro(lichii_dependency name)
     endif()
   endforeach()
 
+  if(ANDROID AND "${name}" STREQUAL "zstd")
+    list(APPEND _lists OPTIONS "ANDROID_PLATFORM_LEVEL ${LICHII_ANDROID_API}")
+  endif()
+
   string(REPLACE "/" "-" _archive "${name}-${_version}.tar.gz")
   set(_archive "${LICHII_ARCHIVES}/${_archive}")
   lichii_download("${_url}" "${_archive}" "SHA512=${_hash}")

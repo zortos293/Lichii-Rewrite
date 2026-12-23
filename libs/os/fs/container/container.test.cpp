@@ -112,7 +112,7 @@ TEST_CASE("Solid NCZ and NCZBLOCK with a short stored block reconstruct the enti
     for (bool blocks : {false, true}) {
         auto image = MakeNcz(archive, blocks);
         std::ranges::fill(output, 0);
-        REQUIRE(NczSize(image) == archive.size());
+        REQUIRE((NczSize(image) == archive.size()));
         auto decoded = DecodeNcz(image, output);
         REQUIRE(decoded);
         CHECK(output == archive);
@@ -132,7 +132,7 @@ TEST_CASE("NCZ rejects protected records before decoding and bounds both tables"
     for (std::size_t at : {0x404U, 0x4020U, 0x4028U}) {
         auto image = plain;
         image[at] = 3;
-        CHECK(DecodeNcz(image, output) == std::unexpected(ContainerError::ProtectedOrOpaque));
+        CHECK((DecodeNcz(image, output) == std::unexpected(ContainerError::ProtectedOrOpaque)));
         CHECK(std::ranges::all_of(output, [](auto byte) { return byte == 77; }));
     }
     for (std::size_t at : {0x4008U, 0x4010U, 0x4018U, 0x405bU, 0x405cU, 0x4060U, 0x4068U, 0x406cU}) {
@@ -143,7 +143,7 @@ TEST_CASE("NCZ rejects protected records before decoding and bounds both tables"
     }
     auto image = plain;
     image[0x4070] ^= 1;
-    CHECK(DecodeNcz(image, output) == std::unexpected(ContainerError::Compression));
+    CHECK((DecodeNcz(image, output) == std::unexpected(ContainerError::Compression)));
 }
 
 constexpr std::size_t kToc = 128;
@@ -266,11 +266,11 @@ TEST_CASE("NUP v1 reads raw, empty and Zstandard members and preserves package T
     CHECK(std::ranges::equal(text, std::string_view{"abc"}));
     REQUIRE(nup->files.at(2).Extract({}));
     image[kBlob] ^= 1;
-    CHECK(raw.Extract(text) == std::unexpected(ContainerError::Integrity));
+    CHECK((raw.Extract(text) == std::unexpected(ContainerError::Integrity)));
     image[kBlob + 16] ^= 1;
-    CHECK(file.Extract(output) == std::unexpected(ContainerError::Compression));
+    CHECK((file.Extract(output) == std::unexpected(ContainerError::Compression)));
     image[kPool] ^= 1;
-    CHECK(OpenNup(image) == std::unexpected(ContainerError::Integrity));
+    CHECK((OpenNup(image) == std::unexpected(ContainerError::Integrity)));
 }
 
 TEST_CASE("A valid TOC digest is not enough to accept invalid NUP records") {
@@ -310,7 +310,7 @@ TEST_CASE("NUP rejects ambiguous trees, overlapping records and oversized decode
     bad = plain;
     Put(bad, kFile + 8, ~u64{0}, 8);
     Seal(bad);
-    CHECK(OpenNup(bad) == std::unexpected(ContainerError::Unsupported));
+    CHECK((OpenNup(bad) == std::unexpected(ContainerError::Unsupported)));
     bad = plain;
     Text(bad, kPool, "a/b/c");
     Seal(bad);
@@ -404,13 +404,13 @@ TEST_CASE("An unsigned XCI exposes its HFS0 partition, archive and nested PFS0 b
     REQUIRE(files->size() == 1);
     CHECK(std::ranges::equal(files->front().data, payload));
     image.back() ^= 1;
-    CHECK(OpenXci(image) == std::unexpected(ContainerError::Integrity));
+    CHECK((OpenXci(image) == std::unexpected(ContainerError::Integrity)));
     image.pop_back();
     CHECK_FALSE(OpenXci(image));
     Put(image, 0x130, ~u64{0}, 8);
     CHECK_FALSE(OpenXci(image));
     image[0] = 1;
-    CHECK(OpenXci(image) == std::unexpected(ContainerError::ProtectedOrOpaque));
+    CHECK((OpenXci(image) == std::unexpected(ContainerError::ProtectedOrOpaque)));
 }
 
 TEST_CASE("NCA rejects opaque, signed, protected, corrupt and overlapping layouts") {
@@ -418,11 +418,11 @@ TEST_CASE("NCA rejects opaque, signed, protected, corrupt and overlapping layout
     for (auto pos : {0, 0x200, 0x230, 0x300, 0x404}) {
         auto image = plain;
         image.at(static_cast<std::size_t>(pos)) ^= 1;
-        CHECK(OpenNca(image) == std::unexpected(ContainerError::ProtectedOrOpaque));
+        CHECK((OpenNca(image) == std::unexpected(ContainerError::ProtectedOrOpaque)));
     }
     auto image = plain;
     image[0x280] ^= 1;
-    CHECK(OpenNca(image) == std::unexpected(ContainerError::Integrity));
+    CHECK((OpenNca(image) == std::unexpected(ContainerError::Integrity)));
     image = plain;
     Put(image, 0x250, 32);
     Put(image, 0x254, 33);
@@ -449,7 +449,7 @@ TEST_CASE("A plain NCA preserves section slots across gaps") {
     CHECK(parsed->sections[1].type == FileSystem::RomFs);
     CHECK(std::ranges::equal(parsed->sections[1].data, Bytes{image}.last(512)));
     image[0xa04] = 3;
-    CHECK(OpenNca(image) == std::unexpected(ContainerError::ProtectedOrOpaque));
+    CHECK((OpenNca(image) == std::unexpected(ContainerError::ProtectedOrOpaque)));
 }
 
 struct Tree {
@@ -519,8 +519,8 @@ TEST_CASE("BKTR rejects wrong indices, non-increasing mappings and physical over
     tree.table.pop_back();
     CHECK_FALSE(OpenBktr(tree.header, tree.table, tree.base, tree.patch));
     Put(tree.header, 8, ~u32{0});
-    CHECK(OpenBktr(tree.header, tree.table, tree.base, tree.patch) ==
-          std::unexpected(ContainerError::Unsupported));
+    CHECK((OpenBktr(tree.header, tree.table, tree.base, tree.patch) ==
+           std::unexpected(ContainerError::Unsupported)));
 }
 
 } // namespace
