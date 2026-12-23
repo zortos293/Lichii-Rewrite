@@ -251,6 +251,41 @@ TEST_CASE("Both NVN ABIs decode checked registers, stack arguments and floating 
     ExerciseBindings<u64>();
 }
 
+TEST_CASE("Both A32 instanced draws require the final stack word and write only their own bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    const u32 stack[]{0x1234, 0x56, 0xfffffffe, 7, 3};
+    Frame<u32> frame{{f.kBuffer, 4, 1, 6}};
+    const auto call = [&](std::string_view name, std::span<const u32> words) {
+        frame.stack = std::as_bytes(words);
+        auto short_frame = frame;
+        short_frame.stack = frame.stack.first(frame.stack.size() - 1);
+        const auto result = f.recorder.Invoke(name, short_frame);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::ShortStack);
+        f.Run(name, frame);
+    };
+    call("nvnCommandBufferDrawArraysInstanced", std::span{stack}.last(2));
+    f.Counts(32, 16);
+    REQUIRE(f.memory.Write(f.kCommands + 76, 0xbadbad00u));
+    call("nvnCommandBufferDrawElementsInstanced", stack);
+    f.Counts(76, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    const auto& arrays = std::get<DrawArraysInstanced>(list->front());
+    CHECK(arrays.draw.first == 1);
+    CHECK(arrays.base_instance == 7);
+    CHECK(arrays.instances == 3);
+    const auto& indexed = std::get<DrawElementsInstanced>(list->back());
+    CHECK(indexed.draw.index_buffer == 0x5600001234);
+    CHECK(indexed.draw.base_vertex == -2);
+    CHECK(indexed.base_instance == 7);
+    CHECK(indexed.instances == 3);
+    CHECK(f.memory.Read<u32>(f.kCommands + 76) == 0xbadbad00u);
+}
+
 TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 command bytes") {
     Fixture<u32> f;
     f.Init();

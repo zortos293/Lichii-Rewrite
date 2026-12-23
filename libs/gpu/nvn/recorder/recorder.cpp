@@ -28,6 +28,12 @@ Cost Count(const DrawElements&) {
 Cost Count(const DrawElementsBaseVertex&) {
     return {48};
 }
+Cost Count(const DrawArraysInstanced&) {
+    return {32};
+}
+Cost Count(const DrawElementsInstanced&) {
+    return {44};
+}
 Cost Count(const DispatchCompute&) {
     return {40, 0x10};
 }
@@ -336,6 +342,12 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
         if (auto* draw = std::get_if<DrawElementsBaseVertex>(&command)) {
             return store(Function::CommandBufferDrawElementsBaseVertex, *draw);
         }
+        if (auto* draw = std::get_if<DrawArraysInstanced>(&command)) {
+            return store(Function::CommandBufferDrawArraysInstanced, *draw);
+        }
+        if (auto* draw = std::get_if<DrawElementsInstanced>(&command)) {
+            return store(Function::CommandBufferDrawElementsInstanced, *draw);
+        }
         if (auto* dispatch = std::get_if<DispatchCompute>(&command)) {
             return store(Function::CommandBufferDispatchCompute, *dispatch);
         }
@@ -440,6 +452,12 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
             break;
         case Function::CommandBufferDrawElementsBaseVertex:
             commands.emplace_back(payload(DrawElementsBaseVertex{}));
+            break;
+        case Function::CommandBufferDrawArraysInstanced:
+            commands.emplace_back(payload(DrawArraysInstanced{}));
+            break;
+        case Function::CommandBufferDrawElementsInstanced:
+            commands.emplace_back(payload(DrawElementsInstanced{}));
             break;
         case Function::CommandBufferDispatchCompute:
             commands.emplace_back(payload(DispatchCompute{}));
