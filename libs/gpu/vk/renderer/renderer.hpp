@@ -3,7 +3,7 @@
 #include "base/assert.hpp"
 #include "gpu/renderer.hpp"
 #include "gpu/vk/buffer/buffers.hpp"
-#include "gpu/vk/pipeline/pipeline.hpp"
+#include "gpu/vk/renderer/descriptors.hpp"
 
 #include <deque>
 #include <set>
@@ -80,6 +80,7 @@ private:
         const PipelineShader* fragment;
         u32 push_bytes;
         std::vector<ShaderHash> hashes;
+        DescriptorPlan descriptors{};
     };
     const Stages& Lookup(const Bindings& bindings, bool graphics) const;
     void Bind(Pipeline pipeline, const Bindings& bindings, VkPipelineBindPoint point);
@@ -89,6 +90,7 @@ private:
     std::unique_ptr<Buffers> buffers_;
     std::unique_ptr<Pipelines> pipelines_;
     std::map<ProgramKey, Stages> programs_;
+    std::unique_ptr<Descriptors> descriptors_;
     CheckedMapping mapping_;
     VkCommandPool pool_{};
     VkCommandBuffer commands_{};

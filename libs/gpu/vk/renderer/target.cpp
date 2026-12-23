@@ -27,14 +27,46 @@ VkDeviceMemory Allocate(Device& device, VkMemoryRequirements requirements, VkMem
 
 } // namespace
 
-Target::~Target() {
+HostBuffer::~HostBuffer() {
     const auto& api = device_.Api();
     const auto handle = device_.Handle();
     if (!bytes_.empty()) {
         api.vkUnmapMemory(handle, mapped_.memory);
     }
-    api.vkDestroyBuffer(handle, staging_, nullptr);
+    api.vkDestroyBuffer(handle, buffer_, nullptr);
     api.vkFreeMemory(handle, mapped_.memory, nullptr);
+}
+
+void HostBuffer::Create(u64 size, VkBufferUsageFlags usage) {
+    const auto& api = device_.Api();
+    const auto handle = device_.Handle();
+    VkBufferCreateInfo buffer{};
+    buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer.size = size;
+    buffer.usage = usage;
+    buffer_ = CreateHandle<VkBuffer>("create staging", api.vkCreateBuffer, handle, &buffer, nullptr);
+    VkMemoryRequirements requirements{};
+    api.vkGetBufferMemoryRequirements(handle, buffer_, &requirements);
+    mapped_.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    mapped_.memory = Allocate(device_, requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    mapped_.size = VK_WHOLE_SIZE;
+    Check(api.vkBindBufferMemory(handle, buffer_, mapped_.memory, 0), "bind staging");
+    void* data{};
+    Check(api.vkMapMemory(handle, mapped_.memory, 0, VK_WHOLE_SIZE, 0, &data), "map staging");
+    bytes_ = {static_cast<std::byte*>(data), size};
+}
+
+void HostBuffer::Flush() const {
+    Check(device_.Api().vkFlushMappedMemoryRanges(device_.Handle(), 1, &mapped_), "flush staging");
+}
+
+void HostBuffer::Invalidate() const {
+    Check(device_.Api().vkInvalidateMappedMemoryRanges(device_.Handle(), 1, &mapped_), "read staging");
+}
+
+Target::~Target() {
+    const auto& api = device_.Api();
+    const auto handle = device_.Handle();
     api.vkDestroyImageView(handle, view_, nullptr);
     api.vkDestroyImage(handle, image_, nullptr);
     api.vkFreeMemory(handle, memory_, nullptr);
@@ -78,7 +110,8 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
     Check(api.vkBindImageMemory(handle, image_, memory_, 0), "bind target");
     copy_.imageSubresource = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy_.imageExtent = info.extent;
-    if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+    if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                 VK_IMAGE_USAGE_SAMPLED_BIT)) {
         VkImageViewCreateInfo view{};
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = image_;
@@ -88,19 +121,8 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
         view_ =
             CreateHandle<VkImageView>("create target view", api.vkCreateImageView, handle, &view, nullptr);
     }
-    VkBufferCreateInfo buffer{};
-    buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    buffer.size = plan->StagingBytes();
-    buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    staging_ = CreateHandle<VkBuffer>("create staging", api.vkCreateBuffer, handle, &buffer, nullptr);
-    api.vkGetBufferMemoryRequirements(handle, staging_, &requirements);
-    mapped_.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
-    mapped_.memory = Allocate(device_, requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    mapped_.size = VK_WHOLE_SIZE;
-    Check(api.vkBindBufferMemory(handle, staging_, mapped_.memory, 0), "bind staging");
-    void* data{};
-    Check(api.vkMapMemory(handle, mapped_.memory, 0, VK_WHOLE_SIZE, 0, &data), "map staging");
-    bytes_ = {static_cast<std::byte*>(data), buffer.size};
+    staging_.Create(plan->StagingBytes(),
+                    VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 }
 
 void Target::Transition(VkCommandBuffer commands, VkImageLayout layout) {
@@ -133,7 +155,7 @@ void Target::Transition(VkCommandBuffer commands, VkImageLayout layout) {
 
 void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
                     std::optional<BufferRows> source) {
-    if (!transfer_->Upload(buffers.View(storage_), bytes_)) {
+    if (!transfer_->Upload(buffers.View(storage_), staging_.Bytes())) {
         throw Error{"stage target", VK_ERROR_UNKNOWN};
     }
     if (source) {
@@ -142,12 +164,12 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
         const auto first_row = u64{source->z} * copy_.imageExtent.height + u64(region.y);
         for (u32 y = 0; y < region.height; ++y) {
             const auto offset = ((first_row + y) * copy_.imageExtent.width + u64(region.x)) * 4;
-            std::ranges::copy(input.subspan(y * source->pitch, row), bytes_.data() + offset);
+            std::ranges::copy(input.subspan(y * source->pitch, row), staging_.Bytes().data() + offset);
         }
     }
-    Check(device_.Api().vkFlushMappedMemoryRanges(device_.Handle(), 1, &mapped_), "flush staging");
+    staging_.Flush();
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    device_.Api().vkCmdCopyBufferToImage(commands, staging_, image_, layout_, 1, &copy_);
+    device_.Api().vkCmdCopyBufferToImage(commands, staging_.Handle(), image_, layout_, 1, &copy_);
 }
 
 VkRenderingAttachmentInfo Target::Attachment(VkCommandBuffer commands, VkImageLayout layout) {
@@ -218,7 +240,7 @@ void Target::Readback(VkCommandBuffer commands, Rect region, BufferRows destinat
 
 void Target::Readback(VkCommandBuffer commands) {
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_, 1, &copy_);
+    device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_.Handle(), 1, &copy_);
     VkMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
@@ -237,13 +259,14 @@ void Target::Commit(Buffers& buffers) {
     if (!write_) {
         return;
     }
-    Check(device_.Api().vkInvalidateMappedMemoryRanges(device_.Handle(), 1, &mapped_), "read target");
+    staging_.Invalidate();
+    const auto bytes = staging_.Bytes();
     if (destination_) {
         const auto& [buffer, pitch, mirror_y, z] = *destination_;
         const auto row = u64{copy_.imageExtent.width} * 4;
         const auto height = copy_.imageExtent.height;
         if (!mirror_y && pitch == row) {
-            if (!buffers.Write(buffer, bytes_.first(buffer.size))) {
+            if (!buffers.Write(buffer, bytes.first(buffer.size))) {
                 throw Error{"land texture copy", VK_ERROR_UNKNOWN};
             }
             return;
@@ -254,7 +277,7 @@ void Target::Commit(Buffers& buffers) {
         for (u32 y = 0; y < height; ++y) {
             const auto source = mirror_y ? height - 1 - y : y;
             const auto range = buffers.Resolve(buffer.pool, buffer.offset + y * pitch, row);
-            if (!range || !buffers.Write(*range, bytes_.subspan(source * row, row))) {
+            if (!range || !buffers.Write(*range, bytes.subspan(source * row, row))) {
                 throw Error{"land texture copy", VK_ERROR_UNKNOWN};
             }
         }
@@ -262,7 +285,7 @@ void Target::Commit(Buffers& buffers) {
     }
     const auto original = buffers.View(storage_);
     std::vector<std::byte> output(original.begin(), original.end());
-    if (!transfer_->Download(bytes_, output) || !buffers.Write(storage_, output)) {
+    if (!transfer_->Download(bytes, output) || !buffers.Write(storage_, output)) {
         throw Error{"land render target", VK_ERROR_UNKNOWN};
     }
 }

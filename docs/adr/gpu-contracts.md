@@ -103,6 +103,20 @@ key names that specialization and push range for the renderer's lifetime. Reuse 
 and hashes on draws, not on another registration. A refusal leaves existing registrations
 unchanged and does not reserve a new key. It is not permission to draw the previous program.
 
+The Vulkan graphics path accepts regular uniform buffers and single, float-sampled 2D
+textures at distinct `(set, binding)` pairs. Both stages may use the same bank number.
+Supply one element-zero `Binding` at each translated location, in any order. For uniforms,
+provide at least `UniformBuffer::bytes` in a current `BufferRange` or a byte span. Resolve
+each texture handle before drawing. Use its recorded constant bank and byte offset for a
+bindless handle, not the order in which textures were bound. Supply the resulting
+`SampledImage` with an explicit sampler description.
+
+Registration refuses storage-backed uniforms, storage buffers and images, auxiliary
+resources, split samplers, descriptor arrays, array textures, shadow, multisample and
+integer sampling. The draw requires single-level, single-layer RGBA8 UNORM views.
+Non-core border colors require enabled typed custom borders and available sampler slots.
+Compute remains descriptor-free.
+
 ScarletNX shares image types between bindings. The adapter rebuilds storage image and pointer
 types by shape **and format** and checks the remaining formatless reads and writes separately.
 This lets two images use different formats even if both store unsigned integers. A missing

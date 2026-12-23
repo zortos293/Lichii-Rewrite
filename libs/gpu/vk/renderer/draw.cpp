@@ -38,8 +38,10 @@ std::expected<void, std::string> VulkanRenderer::RegisterGraphics(Program progra
     if (programs_.contains(program.key)) {
         return std::unexpected("program key already registered");
     }
-    if (!vertex.resources.empty() || !fragment.resources.empty()) {
-        return std::unexpected("graphics descriptors unsupported");
+    DescriptorPlan plan;
+    const auto& limits = Caps().properties.limits;
+    if (!plan.Add(vertex, limits) || !plan.Add(fragment, limits)) {
+        return std::unexpected("unsupported graphics descriptor layout");
     }
     if (push_bytes > 128 || push_bytes % sizeof(u32)) {
         return std::unexpected("invalid graphics push constant range");
@@ -54,8 +56,9 @@ std::expected<void, std::string> VulkanRenderer::RegisterGraphics(Program progra
         return std::unexpected(
             std::format("fragment: {} ({})", fs.error().operation, int(fs.error().result)));
     }
-    programs_.emplace(program.key,
-                      Stages{*vs, *fs, push_bytes, {program.shaders.begin(), program.shaders.end()}});
+    programs_.emplace(
+        program.key,
+        Stages{*vs, *fs, push_bytes, {program.shaders.begin(), program.shaders.end()}, std::move(plan)});
     return {};
 }
 
@@ -79,7 +82,8 @@ std::expected<void, Error> VulkanRenderer::RegisterCompute(Program program, cons
 const VulkanRenderer::Stages& VulkanRenderer::Lookup(const Bindings& bindings, bool graphics) const {
     const auto it = programs_.find(bindings.program.key);
     if (it == programs_.end() || (it->second.fragment != nullptr) != graphics ||
-        !bindings.resources.empty() || it->second.push_bytes != bindings.push_constants.size() ||
+        bindings.resources.size() != it->second.descriptors.slots.size() ||
+        it->second.push_bytes != bindings.push_constants.size() ||
         !std::ranges::equal(it->second.hashes, bindings.program.shaders) ||
         std::ranges::any_of(it->second.hashes, [&](ShaderHash hash) { return rejected_.contains(hash); })) {
         throw Error{"program or bindings unavailable", VK_ERROR_FEATURE_NOT_PRESENT};
@@ -131,6 +135,13 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         BindVertexStreams(*device_, *buffers_, commands_, state, *args);
+        if (!stages.descriptors.slots.empty()) {
+            if (!descriptors_ || !descriptors_->Matches(*pipeline, stages.descriptors)) {
+                descriptors_ = std::make_unique<Descriptors>(*device_, stages.descriptors);
+                descriptors_->Create(*pipeline);
+            }
+            descriptors_->Bind(*buffers_, commands_, state.bindings.resources);
+        }
         if (state.depth) {
             depth_target_ = std::make_unique<Target>(*device_);
             depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);

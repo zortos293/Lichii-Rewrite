@@ -12,6 +12,26 @@ struct BufferRows {
     u32 z;
 };
 
+class HostBuffer {
+public:
+    explicit HostBuffer(Device& device) : device_{device} {}
+    HostBuffer(const HostBuffer&) = delete;
+    HostBuffer& operator=(const HostBuffer&) = delete;
+    ~HostBuffer();
+
+    void Create(u64 size, VkBufferUsageFlags usage);
+    void Flush() const;
+    void Invalidate() const;
+    VkBuffer Handle() const { return buffer_; }
+    std::span<std::byte> Bytes() const { return bytes_; }
+
+private:
+    Device& device_;
+    VkBuffer buffer_{};
+    VkMappedMemoryRange mapped_{};
+    std::span<std::byte> bytes_;
+};
+
 class Target {
 public:
     explicit Target(Device& device) : device_{device} {}
@@ -31,6 +51,7 @@ public:
     void Commit(Buffers& buffers);
 
     VkImage Image() const { return image_; }
+    VkImageView View() const { return view_; }
     VkImageSubresourceRange Range() const { return {copy_.imageSubresource.aspectMask, 0, 1, 0, 1}; }
 
 private:
@@ -44,9 +65,7 @@ private:
     VkImageView view_{};
     VkImageLayout layout_{};
     VkDeviceMemory memory_{};
-    VkBuffer staging_{};
-    VkMappedMemoryRange mapped_{};
-    std::span<std::byte> bytes_;
+    HostBuffer staging_{device_};
     std::optional<BufferRows> destination_;
     bool write_{};
 };
