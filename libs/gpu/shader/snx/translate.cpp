@@ -71,8 +71,23 @@ constexpr std::array kStages{ST_VS, ST_TCS, ST_TES, ST_GS, ST_FS, ST_CS, ST_TS, 
 constexpr u32 kMaxwellHeader = 80;
 
 std::optional<Refusal> Validate(const TranslateRequest& request) {
-    if (request.facts.feedback) {
-        return Refusal{"transform feedback", 0, "vertex output capture unavailable"};
+    if (const auto& layout = request.facts.feedback) {
+        if (request.stage != Stage::Vertex || request.isa != GuestIsa::Maxwell ||
+            !request.caps.max_feedback_stride) {
+            return Refusal{"transform feedback", 0, "vertex output capture unavailable"};
+        }
+        if (layout->slots.empty() || layout->slots.size() > 128 ||
+            layout->stride < layout->slots.size() * sizeof(u32) || layout->stride % sizeof(u32) ||
+            layout->stride > request.caps.max_feedback_stride ||
+            layout->stride > std::numeric_limits<u16>::max()) {
+            return Refusal{"transform feedback", 0, "invalid vertex output layout or stride"};
+        }
+        std::array<bool, 160> used{};
+        for (auto slot : layout->slots) {
+            if (slot < 28 || slot >= used.size() || std::exchange(used[slot], true)) {
+                return Refusal{"transform feedback", 0, "unsupported or repeated output word"};
+            }
+        }
     }
     const bool ampere = request.isa == GuestIsa::Ampere;
     const auto bytes = request.code.size();
@@ -169,6 +184,11 @@ Module Emit(const TranslateRequest& request, ShaderInfo& info, std::size_t& size
     info.tex_int_mask = facts.integer_textures;
     info.tex_sint_mask = facts.signed_textures;
     info.clip_enable = facts.clip_mask;
+    if (const auto& layout = facts.feedback) {
+        info.xfb.stride[0] = static_cast<u16>(layout->stride);
+        info.xfb.count[0] = static_cast<u8>(layout->slots.size());
+        std::ranges::copy(layout->slots, info.xfb.layout[0]);
+    }
     const auto flush = std::to_underlying(caps.flush);
     const bool warp = caps.lanes == Lanes::Warp32;
     if (request.isa == GuestIsa::Ampere) {
@@ -316,7 +336,10 @@ std::expected<Translated, Refusal> Translate(const TranslateRequest& request) {
     if (request.stage == Stage::Compute && request.caps.lanes == Lanes::Warp32) {
         OrderWarpAccesses(output.spirv);
     }
-    auto descriptors = Descriptors(output.spirv);
+    auto [descriptors, captured] = Reflect(output.spirv);
+    if (request.facts.feedback && captured != request.facts.feedback->slots.size()) {
+        return std::unexpected(Refusal{"transform feedback", 0, "missing captured vertex outputs"});
+    }
     for (auto& [variable, descriptor] : descriptors) {
         auto resource = Describe(descriptor, *info, request);
         if (!resource) {

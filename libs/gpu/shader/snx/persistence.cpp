@@ -88,14 +88,20 @@ struct Archive {
 
     void Field(ConstantLocation& location) { (*this)(location.bank, location.byte_offset); }
 
-    void Field(std::optional<u32>& word) {
-        bool present = word.has_value();
+    template <typename T>
+    void Field(std::optional<T>& value) {
+        bool present = value.has_value();
         Field(present);
         if (present) {
             if (loading)
-                word.emplace();
-            Field(*word);
+                value.emplace();
+            Field(*value);
         }
+    }
+
+    void Field(FeedbackLayout& layout) {
+        Field(layout.stride);
+        Array(layout.slots, 128);
     }
 
     void Field(UniformBuffer& b) { (*this)(b.bank, b.bytes, b.storage_descriptor); }
@@ -130,12 +136,13 @@ struct Archive {
                 f.signed_targets, f.integer_textures, f.signed_textures, f.clip_mask);
         for (auto& format : f.storage_formats)
             Field(format);
+        Field(f.feedback);
     }
 
     void Field(HostCaps& c) {
         (*this)(c.lanes, c.flush, c.preserve_float32, c.preserve_float64, c.float16, c.float64, c.quad,
                 c.draw_parameters, c.output_layer, c.geometry, c.tessellation, c.storage_read_without_format,
-                c.storage_write_without_format, c.uniform_buffers);
+                c.storage_write_without_format, c.uniform_buffers, c.max_feedback_stride);
     }
 
     void Field(Translated& module) {

@@ -99,4 +99,33 @@ TEST_CASE("Only usable typed custom borders count towards the sampler limit") {
     CHECK_FALSE(caps.custom_border_colors.customBorderColorWithoutFormat);
 }
 
+TEST_CASE("One feedback stream respects the smallest buffer, stream and stride limits") {
+    Capabilities caps;
+    auto& limits = caps.feedback;
+    CHECK(caps.FeedbackStride() == 0);
+    limits.maxTransformFeedbackBuffers = 1;
+    limits.maxTransformFeedbackStreams = 1;
+    limits.maxTransformFeedbackBufferSize = 4096;
+    limits.maxTransformFeedbackStreamDataSize = 512;
+    limits.maxTransformFeedbackBufferDataSize = 512;
+    limits.maxTransformFeedbackBufferDataStride = 512;
+    SECTION("stream") {
+        limits.maxTransformFeedbackStreamDataSize = 36;
+    }
+    SECTION("buffer") {
+        limits.maxTransformFeedbackBufferDataSize = 36;
+    }
+    SECTION("stride") {
+        limits.maxTransformFeedbackBufferDataStride = 36;
+    }
+    SECTION("storage") {
+        limits.maxTransformFeedbackBufferSize = 39;
+    }
+    CHECK(caps.ShaderCaps(VK_SHADER_STAGE_VERTEX_BIT).max_feedback_stride == 36);
+    CHECK(caps.ShaderCaps(VK_SHADER_STAGE_FRAGMENT_BIT).max_feedback_stride == 0);
+    CHECK(caps.ShaderCaps(VK_SHADER_STAGE_COMPUTE_BIT).max_feedback_stride == 0);
+    limits.maxTransformFeedbackStreams = 0;
+    CHECK(caps.FeedbackStride() == 0);
+}
+
 } // namespace lichii::gpu::vk

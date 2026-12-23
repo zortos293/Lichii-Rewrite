@@ -46,4 +46,16 @@ TEST_CASE("Lavapipe creates a sampler with a typed custom border") {
     device.Api().vkDestroySampler(device.Handle(), sampler, nullptr);
 }
 
+TEST_CASE("Lavapipe exposes vertex feedback without requiring a surface") {
+    const auto opened = Device::OpenHeadless();
+    REQUIRE(opened);
+    const auto& device = **opened;
+    CHECK(device.Caps().ShaderCaps(VK_SHADER_STAGE_VERTEX_BIT).max_feedback_stride >= 36);
+    CHECK(device.Caps().feedback.maxTransformFeedbackBufferSize >= 1024);
+    CHECK(device.Api().vkCmdBindTransformFeedbackBuffersEXT != nullptr);
+    CHECK(device.Api().vkCmdBeginTransformFeedbackEXT != nullptr);
+    CHECK(device.Api().vkCmdEndTransformFeedbackEXT != nullptr);
+    CHECK(device.Caps().v13.pNext == nullptr);
+}
+
 } // namespace lichii::gpu::vk
