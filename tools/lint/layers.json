@@ -19,6 +19,7 @@
     "cpu/a32": ["cpu", "cpu/core", "cpu/snx"],
     "cpu/debug": ["cpu", "cpu/core"],
     "os": ["os/*", "cpu", "cpu/fault", "gpu", "host", "settings"],
+    "os/kernel/sched": ["os/*", "cpu", "cpu/fault", "gpu", "host", "host/thread", "settings"],
     "gpu": ["gpu/draw_state"],
     "gpu/draw_state": [],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
@@ -34,6 +35,10 @@
     "apps/desktop": ["apps/desktop/*", "session", "session/transport", "settings", "online"]
   },
   "externals": {
+    "Windows thread runtime": {
+      "headers": "^process\\.h$",
+      "allowed": ["host/thread"]
+    },
     "toml++": {
       "headers": "^toml\\+\\+/",
       "allowed": ["settings"]
