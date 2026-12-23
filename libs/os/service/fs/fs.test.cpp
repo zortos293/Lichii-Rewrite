@@ -9,6 +9,7 @@
 #include "os/fs/vfs/romfs.hpp"
 #include "os/kernel/kernel.results.hpp"
 #include "os/service/fs/fs.results.hpp"
+#include "os/service/time/register.hpp"
 
 namespace lichii::os::service::fs::test {
 namespace {
@@ -29,6 +30,91 @@ struct Root {
 
 Request Save(u8 user, u64 program = 0, bool read_only = false) {
     return Request(read_only ? 53 : 51, 18).Arg(0, 1u).Arg(2, program).Arg(4, user).Arg(10, 1u);
+}
+
+TEST_CASE("Temporary storage survives remounts but not a new launch on the same SD") {
+    const Mounts mounts{.sd = vfs::Volume::Card()};
+    const auto temporary = [](u32 command = 51) { return Request(command, 18).Arg(0, 3u).Arg(10, 4u); };
+    {
+        Client client(mounts, 0);
+        const auto temp = client.Object(client.proxy, temporary());
+        client.Create(temp, "/marker", 1);
+        const auto file = client.Open(temp, "/marker", 2);
+        client.buffer[0] = 71;
+        client.Write(file, 0, 1);
+        client.Close(file);
+        client.Send(temp, Request(10));
+        client.Close(temp);
+        client.Close(client.proxy);
+
+        const auto proxy = client.Service("fsp-srv");
+        client.Send(proxy, Request(1, 2).Pid());
+        const auto reopened = client.Object(proxy, temporary());
+        const auto view = client.Object(proxy, temporary(53));
+        client.Send(view, Request(7).Path("/marker"));
+        client.Send(view, Request(1).Path("/marker"), kWriteUnpermitted);
+        client.Send(view, Request(10), kWriteUnpermitted);
+        const auto reader = client.Open(reopened, "/marker", 1);
+        client.buffer[0] = 0;
+        REQUIRE(client.Read(reader, 0, 1) == 1);
+        CHECK(client.buffer[0] == 71);
+        const auto sd = client.Object(proxy, Request(18));
+        client.Send(sd, Request(7).Path("/marker"), kPathNotFound);
+        client.Create(sd, "/promise", 1);
+        client.Send(reopened, Request(7).Path("/promise"), kPathNotFound);
+    }
+    Client next(mounts, 0);
+    const auto temp = next.Object(next.proxy, temporary());
+    next.Send(temp, Request(7).Path("/marker"), kPathNotFound);
+    next.Send(next.Object(next.proxy, Request(18)), Request(7).Path("/promise"));
+    next.Send(next.proxy, temporary().Arg(0, 1u), kUnsupportedOperation);
+    next.Send(next.proxy, temporary().Arg(10, 1u), kUnsupportedOperation);
+    next.Send(next.proxy, temporary().Arg(10, 0x10004u), kUnsupportedOperation);
+    next.Send(next.proxy, temporary().Arg(2, 42u), kTargetNotFound);
+    next.Send(next.proxy, temporary().Arg(4, 1u), kTargetNotFound);
+}
+
+TEST_CASE("SD timestamps track creation, modification and access on the registered guest clock") {
+    using namespace std::chrono_literals;
+    auto ticks = 10s;
+    const auto card = vfs::Volume::Card();
+    REQUIRE(card->Create("/seed", vfs::Kind::File).Ok());
+    Client client({.sd = card});
+    time::Register(client.registry, [&] { return ticks; });
+    const auto clock = client.Object(client.Service("time:u"), Request(0));
+    const auto before = client.process->Handles().Count();
+    const auto proxy = client.Service("fsp-srv");
+    client.Send(proxy, Request(1, 2).Pid());
+    const auto sd = client.Object(proxy, Request(18));
+    client.Close(proxy);
+    REQUIRE(client.process->Handles().Count() == before + 1);
+    const i64 start = client.Number(clock, Request(0));
+    REQUIRE(start > 0);
+    const auto stamp = [&](std::string_view path) {
+        const auto words = client.Send(sd, Request(14).Path(path));
+        REQUIRE(words[1] == 16);
+        std::array<i64, 4> times{};
+        std::memcpy(times.data(), &words[8], sizeof(times));
+        return times;
+    };
+    CHECK(stamp("/seed") == std::array<i64, 4>{});
+    client.Create(sd, "/stamp", 1);
+    const auto file = client.Open(sd, "/stamp", 3);
+    ticks += 15s;
+    client.Write(file, 0, 1);
+    ticks += 5s;
+    CHECK(stamp("/stamp") == std::array<i64, 4>{start, start + 15, start, 1});
+    REQUIRE(client.Read(file, 0, 1) == 1);
+    ticks += 8s;
+    client.Send(file, Request(3, 2).Arg(0, i64{3}));
+    ticks += 20s;
+    client.Send(file, Request(1, 6).Map(1, true).Arg(2, i64{3}).Arg(4, i64{1}),
+                kFileExtensionWithoutOpenModeAllowAppend);
+    client.Close(file);
+    client.Send(sd, Request(5).Path("/stamp").Path("/renamed"));
+    client.Send(sd, Request(14).Path("/stamp"), kPathNotFound);
+    CHECK(stamp("/renamed") == std::array<i64, 4>{start, start + 28, start + 20, 1});
+    CHECK(client.process->Handles().Count() == before + 1);
 }
 
 TEST_CASE("Amberlith mode probe and IPC startup both mount SD in fresh fsp-srv domains") {

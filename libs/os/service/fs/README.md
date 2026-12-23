@@ -23,6 +23,10 @@ os::service::fs::Register(registry, {
   The Amberlith runner should seed only `/amberlith/mode` and export only
   `/amberlith/runs/21c75b5/report.jsonl` to its dedicated host root. Neither a file flush
   nor a card commit copies any paths to the host.
+- **Temporary storage:** commands 51 and 53 accept temporary space (3), temporary type
+  (4), a zero UID and the current program. Each program gets a separate in-memory
+  volume with the SD limits. Closing every mount or committing does not clear it.
+  Create a fresh registry for each launch, even when reusing the SD card.
 - **Game data:** pass a shared, immutable vector of *plain* RomFS bytes for commands
   200 and 201. For a small NUP selected by the loader, include `os/fs/vfs/romfs.hpp`,
   check that `package.romfs` exists and use `os::fs::vfs::BuildRomFs(nup, *package.romfs)`.
@@ -37,6 +41,18 @@ os::service::fs::Register(registry, {
   (or program zero for current). They share a single working tree. The read-only
   interface cannot mutate or commit. Opening creates an empty working tree if the
   snapshot is absent. The last mount or file closing discards uncommitted changes.
+
+## File timestamps
+
+`IFileSystem::GetFileTimeStampRaw` (14) returns creation, modification and access times
+in POSIX seconds, followed by a validity byte. Creation sets all three. A nonempty write
+or a change in size updates modification time. Reading file data updates access time.
+Renaming an entry keeps its times. The service samples the registered `time:u` user
+clock before taking the volume lock. It does not open a guest handle.
+
+Timestamps live in the working tree. Entries seeded without a clock or restored from
+the version 1 save format have no creation time. Command 14 returns zeroes with
+`is_valid` clear for those entries. Missing paths return `PathNotFound`.
 
 ## Save publication and recovery
 
@@ -74,4 +90,7 @@ Unserved commands use `@todo` so the IPC runtime names and counts them and retur
 
 Sources: [Lichii filesystem layouts](https://github.com/zortos293/lichii/tree/ce9a6ca748bb841702f7b91dbaad85fc187c6cb6/src/core/file_sys),
 [ScarletNX IPC tests](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/tests/ipc_message.c),
-[Amberlith startup](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/hooks.c).
+[Amberlith startup](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/hooks.c),
+[Amberlith service cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_service.c),
+[libnx temporary storage request](https://github.com/switchbrew/libnx/blob/7644c9b26099aa2d2145bc72a21ee24190e92085/nx/source/services/fs.c#L759-L769),
+[libnx timestamp layout](https://github.com/switchbrew/libnx/blob/7644c9b26099aa2d2145bc72a21ee24190e92085/nx/include/switch/services/fs.h#L137-L143).
