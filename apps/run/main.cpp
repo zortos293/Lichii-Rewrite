@@ -20,12 +20,15 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::string_view kUsage =
-    "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--sdmc DIR]]\n"
+    "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--windowed] [--sdmc "
+    "DIR]]\n"
     "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
-    "       lichii-run --until-exit --exefs DIR [--romfs FILE] [--set KEY=VALUE] [--in-process]\n"
+    "       lichii-run --until-exit [--windowed] --exefs DIR [--romfs FILE] [--set KEY=VALUE] "
+    "[--in-process]\n"
     "                  [--timeout-ms N] [--result FILE]\n"
     "       lichii-run --version\n"
     "Use --until-exit for plain NRO or ExeFS execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
+    "Use --windowed for NVN presentation. The default is headless.\n"
     "Exit codes: 0 completed, 1 failed, 2 bad arguments, 3 crashed, 4 timed out.";
 
 enum class Simulation { None, Crash, Hang, Exit };
@@ -39,6 +42,7 @@ struct Options {
     std::optional<u32> frames;
     u32 timeout_ms = 10000;
     bool local = false;
+    bool windowed = false;
     bool exefs = false;
     Simulation simulation = Simulation::None;
 
@@ -59,6 +63,8 @@ std::optional<Options> Parse(std::span<char*> args) {
             options.local = true;
         } else if (arg == "--until-exit" && !until_exit) {
             until_exit = true;
+        } else if (arg == "--windowed" && !options.windowed) {
+            options.windowed = true;
         } else if (arg == "--fake-crash" && options.simulation == Simulation::None) {
             options.simulation = Simulation::Crash;
         } else if (arg == "--fake-hang" && options.simulation == Simulation::None) {
@@ -99,6 +105,7 @@ std::optional<Options> Parse(std::span<char*> args) {
         }
     }
     if (options.file.empty() || (until_exit && options.frames) ||
+        (options.windowed && (!until_exit || !options.RunGuest())) ||
         (!options.exefs && !options.romfs.empty()) ||
         (options.exefs && (!until_exit || options.simulation != Simulation::None || !options.sdmc.empty())) ||
         (!until_exit && (options.simulation == Simulation::Exit || !options.sdmc.empty()))) {
@@ -200,6 +207,10 @@ int Run(const Options& options, Result& result) {
     const auto method = options.exefs        ? headless::kSelectExeFs
                         : options.RunGuest() ? headless::kSelectGuest
                                              : headless::kIdentify;
+    if (options.windowed && !send(SetSurface{LX_SURFACE_OWN_WINDOW, 1280, 720, 1, 0})) {
+        std::println(stderr, "The worker refused a presentation window");
+        return 1;
+    }
     bool failed = !send(DebugRequest{headless::kRequest, method});
     bool booted = false;
     bool fatal_error = false;
@@ -235,6 +246,9 @@ int Run(const Options& options, Result& result) {
             }
         } else if (const auto* fatal = std::get_if<Fatal>(&event)) {
             std::println(stderr, "{}", fatal->message);
+            if (options.windowed && !fatal->details.empty()) {
+                std::println(stderr, "{}", fatal->details);
+            }
             fatal_error = true;
         } else if (auto* reply = std::get_if<DebugReply>(&event)) {
             if (!result.real || options.sdmc.empty() || reply->id != headless::kCard || !report.empty()) {

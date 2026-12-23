@@ -8,13 +8,14 @@ pixels. An empty display field means the system did not report a value.
 |---|---|
 | `LX_SURFACE_NONE` | `std::monostate`, no connection or window |
 | `LX_SURFACE_X11` | `XcbSurface`, a child of the supplied XID on the default display |
-| `LX_SURFACE_OWN_WINDOW` | `WaylandSurface` on Linux, `Win32Surface` on Windows |
+| `LX_SURFACE_OWN_WINDOW` | `WaylandSurface` on Linux with `XcbSurface` fallback, `Win32Surface` on Windows |
 | `LX_SURFACE_WIN32` | `Win32Surface`, an independent top-level window positioned at the supplied HWND |
 | `LX_SURFACE_ANDROID` | `AndroidSurface`, a retained `ANativeWindow*` in this process |
 
 The Windows frontend is neither parent nor owner. Both relationships can
 [attach the input queues](https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683).
-On X11 the frontend handles its own close request. The game sees surface loss when the parent disappears.
+On X11 an owned window handles `WM_DELETE_WINDOW` as `CloseRequested`. For an embedded child,
+the frontend handles close and the game sees surface loss when the parent disappears.
 On Android the activity sends new sizes and scales, and detaches the surface before it goes away.
 An Android pointer is valid only for a local call. It cannot travel over the session socket.
 

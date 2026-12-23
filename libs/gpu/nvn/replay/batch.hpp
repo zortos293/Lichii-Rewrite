@@ -7,10 +7,19 @@ namespace lichii::gpu::nvn::detail {
 using Lease = std::shared_ptr<const void>;
 using BoundResource = Pinned<std::variant<BufferRange, SampledImage>>;
 struct QueueState {
+    bool initial_upper_left{};
     std::map<Slot, std::variant<BoundResource, BindBuffer>> slots;
     std::optional<SetRenderTargets> targets;
     std::optional<Viewport> viewport;
     u32 row_stride{};
+    std::optional<BindBlend> equations;
+    std::optional<bool> blend;
+    std::optional<u8> write_mask;
+    Raster raster{};
+    DepthStencil depth_stencil{};
+    std::vector<Attribute> attributes;
+    std::vector<StreamLayout> streams;
+    std::array<std::variant<std::monostate, VertexRange, Pinned<BufferRange>>, 16> vertex_buffers;
 };
 
 struct Rendering {
@@ -25,6 +34,10 @@ struct Draw {
     std::optional<IndexBuffer> indices;
     std::vector<Binding> bindings;
     Rendering state;
+    Raster raster{};
+    DepthStencil depth_stencil{};
+    std::vector<Attribute> attributes{};
+    std::vector<VertexStream> streams{};
 };
 
 struct Clear {

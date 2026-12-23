@@ -122,6 +122,11 @@ class Comparator(unittest.TestCase):
             else:
                 self.assertEqual(len(driver.launch(command, root, "os")), len(simulated("os")))
 
+    def test_windowed_launcher(self):
+        command = [sys.executable, Path(__file__).resolve(), "windowed"]
+        self.assertEqual(len(driver.launch(command, self.root, "nvn", windowed=True)),
+                         len(simulated("nvn")))
+
     def test_relaunches_must_match_guest_crash_records(self):
         for problem in ("unrecorded", "excessive", "invalid", "missing-count"):
             root = self.root / problem
@@ -132,15 +137,19 @@ class Comparator(unittest.TestCase):
 
 
 def simulate_launcher():
-    if sys.argv[2:] != ["--until-exit", "--sdmc", "sdmc", "--timeout-ms", "900000",
+    windowed = sys.argv[1] == "windowed"
+    group = "nvn" if windowed else "os"
+    flags = ["--windowed"] if windowed else []
+    if sys.argv[2:] != ["--until-exit", *flags, "--sdmc", "sdmc", "--timeout-ms", "900000",
                         "--result", "session.json", "amberlith.nro"]:
         sys.exit("unexpected launcher arguments")
     card = Path("sdmc/amberlith")
-    if (card / "mode").read_bytes() != b"quick notime cpu fs kernel service\n":
+    mode = b"quick notime cpu nvn\n" if windowed else b"quick notime cpu fs kernel service\n"
+    if (card / "mode").read_bytes() != mode:
         sys.exit("expected plain IPC mode without hooks")
     session = {"exit_code": 0, "relaunches": 0}
     if sys.argv[1] != "missing":
-        session["core"] = sys.argv[1]
+        session["core"] = "real" if windowed else sys.argv[1]
     if sys.argv[1] in ("unrecorded", "excessive", "invalid", "missing-count"):
         session["core"] = "real"
         if sys.argv[1] == "missing-count":
@@ -150,7 +159,7 @@ def simulate_launcher():
     Path("session.json").write_text(json.dumps(session))
     run = card / "runs/21c75b5"
     run.mkdir(parents=True)
-    write(run / "report.jsonl", report("os", simulated("os")))
+    write(run / "report.jsonl", report(group, simulated(group)))
 
 
 if __name__ == "__main__":

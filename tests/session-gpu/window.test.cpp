@@ -48,7 +48,7 @@ struct Screen {
     }
 };
 
-std::optional<Fatal> Run(u8 mode, Screen* screen) {
+std::optional<Fatal> Run(u8 mode, Screen* screen, WindowPolicy policy = WindowPolicy::Optional) {
     std::ifstream input{"window.nro", std::ios::binary};
     std::string bytes{std::istreambuf_iterator<char>{input}, {}};
     REQUIRE(bytes.size() == 0x40000);
@@ -56,7 +56,7 @@ std::optional<Fatal> Run(u8 mode, Screen* screen) {
     std::ofstream{"display.nro", std::ios::binary} << bytes;
     auto services = std::make_shared<os::service::ServiceRegistry>();
     os::service::InstallFamilies(*services);
-    Guest guest{screen ? LxSurface{LX_SURFACE_X11, kWidth, kHeight, 1, screen->parent} : LxSurface{}};
+    Guest guest{screen ? LxSurface{LX_SURFACE_X11, kWidth, kHeight, 1, screen->parent} : LxSurface{}, policy};
     REQUIRE_FALSE(guest.Start({"display.nro", 0, {}}, services));
     if (mode == 4 || mode == 5) {
         const auto deadline = Clock::now() + 10s;
@@ -102,6 +102,14 @@ TEST_CASE("A reopened VI layer cannot satisfy an old NVN acquisition") {
 TEST_CASE("Losing the X11 parent stops a guest waiting for refresh without further NVN calls") {
     Screen screen;
     REQUIRE_FALSE(Run(4, &screen));
+}
+
+TEST_CASE("An interrupted windowed run cannot report a normal guest exit") {
+    Screen screen;
+    const auto fatal = Run(4, &screen, WindowPolicy::RequireIfRequested);
+    REQUIRE(fatal);
+    CHECK(fatal->kind == FatalKind::EmulatorError);
+    CHECK(fatal->message.contains("window closed"));
 }
 
 TEST_CASE("Parent loss interrupts VI refresh waits before the first NVN call") {

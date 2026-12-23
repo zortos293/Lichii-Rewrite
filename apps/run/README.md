@@ -35,6 +35,23 @@ set to `real`. The launcher does not retry on the fake backend.
 report. `--fake-hang` and `--fake-crash` also select the fake backend and act after the first
 synthetic frame.
 
+### NVN presentation
+
+```sh
+lichii-run --until-exit --windowed example.nro
+lichii-run --until-exit --windowed --exefs ./exefs
+```
+
+Real runs start headless unless you specify `--windowed`. This asks the worker to open a
+1280 × 720 game window for an image with an `nvnBootstrapLoader` export. Linux tries Wayland,
+then X11. Windows uses Win32. The guest still needs to open VI and present through NVN.
+The JSON `frames` field counts `FrameStats` events from the fake core, not guest presentations.
+
+A missing export, unavailable display or window closed before guest exit fails the run.
+The worker does not retry headless or export an incomplete report. A journal relaunch opens
+a new window under the original deadline. `--windowed` does not enable desktop audio, input
+or settings, and cannot be combined with `--frames` or a fake core.
+
 ### Plain ExeFS
 
 ```sh

@@ -28,33 +28,63 @@ public:
         if (surface.handle > UINT32_MAX || surface.width > UINT16_MAX || surface.height > UINT16_MAX) {
             return std::unexpected(WindowError::InvalidSurface);
         }
-        parent_ = static_cast<xcb_window_t>(surface.handle);
-        connection_ = xcb_connect(nullptr, nullptr);
+        int screen = 0;
+        connection_ = xcb_connect(nullptr, &screen);
         if (xcb_connection_has_error(connection_)) {
             return std::unexpected(WindowError::Unavailable);
         }
-        const auto geometry =
-            Reply(xcb_get_geometry_reply(connection_, xcb_get_geometry(connection_, parent_), nullptr));
-        if (!geometry) {
-            return std::unexpected(WindowError::InvalidSurface);
-        }
-        root_ = geometry->root;
-        parent_width_ = geometry->width;
-        parent_height_ = geometry->height;
-        client_state_ = Atom("WM_STATE");
         wm_state_ = Atom("_NET_WM_STATE");
         fullscreen_ = Atom("_NET_WM_STATE_FULLSCREEN");
-        if (!TrackClient()) {
-            return std::unexpected(WindowError::InvalidSurface);
-        }
         window_ = xcb_generate_id(connection_);
-        const u32 attributes[]{geometry->depth == 32 ? 0xff000000u : 0u,
-                               XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE};
+        u32 background = 0;
+        if (surface.kind == LX_SURFACE_X11) {
+            parent_ = static_cast<xcb_window_t>(surface.handle);
+            const auto geometry =
+                Reply(xcb_get_geometry_reply(connection_, xcb_get_geometry(connection_, parent_), nullptr));
+            if (!geometry) {
+                return std::unexpected(WindowError::InvalidSurface);
+            }
+            root_ = geometry->root;
+            parent_width_ = geometry->width;
+            parent_height_ = geometry->height;
+            background = geometry->depth == 32 ? 0xff000000u : 0u;
+            client_state_ = Atom("WM_STATE");
+            if (!TrackClient()) {
+                return std::unexpected(WindowError::InvalidSurface);
+            }
+        } else {
+            auto screens = xcb_setup_roots_iterator(xcb_get_setup(connection_));
+            while (screens.rem && screen-- > 0) {
+                xcb_screen_next(&screens);
+            }
+            if (!screens.rem) {
+                return std::unexpected(WindowError::Unavailable);
+            }
+            root_ = screens.data->root;
+            client_ = window_;
+        }
+        const u32 attributes[]{background, XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE |
+                                               XCB_EVENT_MASK_PROPERTY_CHANGE};
         if (!Checked(xcb_create_window_checked(
-                connection_, XCB_COPY_FROM_PARENT, window_, parent_, 0, 0, static_cast<u16>(surface.width),
-                static_cast<u16>(surface.height), 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT,
-                XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, attributes)) ||
-            !Checked(xcb_map_window_checked(connection_, window_))) {
+                connection_, XCB_COPY_FROM_PARENT, window_, parent_ ? parent_ : root_, 0, 0,
+                static_cast<u16>(surface.width), static_cast<u16>(surface.height), 0,
+                XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK,
+                attributes))) {
+            return std::unexpected(WindowError::Unavailable);
+        }
+        if (!parent_) {
+            protocols_ = Atom("WM_PROTOCOLS");
+            delete_window_ = Atom("WM_DELETE_WINDOW");
+            if (!protocols_ || !delete_window_ ||
+                !Checked(xcb_change_property_checked(connection_, XCB_PROP_MODE_REPLACE, window_, protocols_,
+                                                     XCB_ATOM_ATOM, 32, 1, &delete_window_))) {
+                return std::unexpected(WindowError::Unavailable);
+            }
+            constexpr std::string_view kTitle = "Lichii";
+            xcb_change_property(connection_, XCB_PROP_MODE_REPLACE, window_, XCB_ATOM_WM_NAME,
+                                XCB_ATOM_STRING, 8, kTitle.size(), kTitle.data());
+        }
+        if (!Checked(xcb_map_window_checked(connection_, window_))) {
             return std::unexpected(WindowError::Unavailable);
         }
         native = XcbSurface{connection_, window_};
@@ -63,8 +93,8 @@ public:
         state.scale = surface.scale;
         const auto focus =
             Reply(xcb_get_input_focus_reply(connection_, xcb_get_input_focus(connection_), nullptr));
-        state.focused =
-            focus && (focus->focus == client_ || focus->focus == parent_ || focus->focus == window_);
+        state.focused = focus && (focus->focus == client_ || (parent_ && focus->focus == parent_) ||
+                                  focus->focus == window_);
         const auto* extension = xcb_get_extension_data(connection_, &xcb_randr_id);
         if (extension && extension->present) {
             const auto version = Reply(xcb_randr_query_version_reply(
@@ -120,6 +150,14 @@ public:
         while (auto event = Reply(xcb_poll_for_event(connection_))) {
             const int type = event->response_type & 0x7f;
             switch (type) {
+            case XCB_CLIENT_MESSAGE: {
+                const auto& message = *reinterpret_cast<xcb_client_message_event_t*>(event.get());
+                if (!parent_ && message.window == window_ && message.type == protocols_ &&
+                    message.format == 32 && message.data.data32[0] == delete_window_) {
+                    close_requested = true;
+                }
+                break;
+            }
             case XCB_DESTROY_NOTIFY: {
                 const auto destroyed = reinterpret_cast<xcb_destroy_notify_event_t*>(event.get())->window;
                 if (destroyed == window_ || destroyed == parent_) {
@@ -167,7 +205,7 @@ public:
                 display_changed |= type == randr_event_ || type == randr_event_ + XCB_RANDR_NOTIFY;
             }
         }
-        lost = xcb_connection_has_error(connection_) != 0 || (hierarchy_changed && !TrackClient());
+        lost = xcb_connection_has_error(connection_) != 0 || (parent_ && hierarchy_changed && !TrackClient());
         if (display_changed && randr_event_ && !lost) {
             state.display = QueryDisplay();
         }
@@ -289,6 +327,8 @@ private:
     std::vector<xcb_window_t> ancestors_;
     xcb_window_t client_{};
     xcb_atom_t client_state_{};
+    xcb_atom_t protocols_{};
+    xcb_atom_t delete_window_{};
     u16 parent_width_{};
     u16 parent_height_{};
     xcb_window_t window_{};

@@ -108,6 +108,43 @@ struct BindBuffer {
     u64 address, size;
     bool storage;
 };
+struct BindBlend {
+    BlendEquation color, alpha;
+};
+struct BindColor {
+    bool blend;
+};
+struct BindChannelMask {
+    u8 mask;
+};
+struct BindMultisample {
+    bool alpha_to_coverage;
+};
+struct BindPolygon {
+    PolygonMode polygon;
+    Cull cull;
+    bool clockwise;
+};
+struct BindDepthStencil {
+    DepthStencil state;
+};
+struct BindAttributes {
+    std::vector<Attribute> attributes;
+};
+struct StreamLayout {
+    u32 stride, divisor;
+};
+struct BindStreams {
+    std::vector<StreamLayout> streams;
+};
+struct VertexRange {
+    u64 address, size;
+};
+struct BindVertexBuffers {
+    u32 first;
+    std::vector<VertexRange> ranges;
+    bool single;
+};
 struct UpdateUniform {
     u64 destination;
     std::vector<std::byte> data;
@@ -118,7 +155,9 @@ struct Call {
 using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindTexture,
                  BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand>;
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
+                 BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
+                 BindAttributes, BindStreams, BindVertexBuffers>;
 
 enum class Error {
     UnknownFunction,
@@ -216,6 +255,7 @@ private:
     Result Execute(const Binding& args);
     template <class Word>
     Result Dispatch(Function fn, const Frame<Word>& frame, u64* x0);
+    std::expected<Command, Error> ReadState(Function fn, u64 address, i32 count = 1, i32 first = 0) const;
     Result AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size);
     Result AddControl(Buffer& buffer, GuestRange range);
     bool Release(Handle handle);
