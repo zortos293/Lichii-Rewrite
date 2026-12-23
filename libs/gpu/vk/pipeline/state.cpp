@@ -196,6 +196,9 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     VertexInput(state, draw, caps.properties.limits);
     Attachments(state, draw, caps);
     const auto& raster = draw.raster;
+    if (raster.provoking_vertex == ProvokingVertex::Last) {
+        Unsupported("last provoking vertex");
+    }
     if (draw.viewports.size() > 1 || raster.conservative || raster.point_size != 1 ||
         (raster.depth_clamp && !caps.features.depthClamp) ||
         (raster.polygon != PolygonMode::Fill && !caps.features.fillModeNonSolid) ||

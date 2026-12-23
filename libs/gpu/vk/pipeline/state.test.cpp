@@ -104,6 +104,18 @@ TEST_CASE("Vertex layouts select pipelines independently of pool ranges and view
     CHECK((key() != base));
 }
 
+TEST_CASE("An explicit last provoking vertex cannot fall back to first") {
+    const auto caps = TestCaps();
+    DrawState draw{};
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    CHECK(draw.raster.provoking_vertex == ProvokingVertex::First);
+    const auto first = key();
+    draw.raster.provoking_vertex = ProvokingVertex::PreferLast;
+    CHECK((key() == first));
+    draw.raster.provoking_vertex = ProvokingVertex::Last;
+    CHECK_THROWS_AS(key(), Error);
+}
+
 TEST_CASE("Byte indices require enabled support, not a different graphics pipeline") {
     auto caps = TestCaps();
     DrawState draw{};
