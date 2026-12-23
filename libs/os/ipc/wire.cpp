@@ -91,11 +91,11 @@ bool WriteReply(std::span<u8> message, Protocol protocol, u16 type, u32 token, R
                                                                : kCmifHeader;
     const std::size_t raw = AlignUp(reply.raw.size(), 4);
     const std::size_t size = headers + raw + 4 * object_ids.size();
-    if (start + size > std::min(message.size(), kServerMessageSize)) {
-        return false;
-    }
     // CMIF counts the 16 bytes that it keeps for its alignment.
     const std::size_t words = (size + (protocol == Protocol::Tipc ? 0 : 16)) / 4;
+    if (handles_end + 4 * words > std::min(message.size(), kServerMessageSize)) {
+        return false;
+    }
 
     std::array<u8, kServerMessageSize> built{};
     PutWord(built, 0, protocol == Protocol::Tipc ? type : 0);

@@ -650,7 +650,7 @@ class Parser:
         handles = command.copies_out + command.moves_out
 
         def headers(count: int) -> int:
-            return align_up(8 + (4 + 4 * count if count else 0), 16) + 16
+            return 8 + (4 + 4 * count if count else 0) + 16 + 16
 
         plain = headers(handles + command.objects_out) + command.raw_out
         domain = headers(handles) + 16 + command.raw_out + 4 * command.objects_out

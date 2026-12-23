@@ -4,6 +4,7 @@ import difflib
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -45,6 +46,19 @@ class LayoutTest(unittest.TestCase):
     def test_124_svcs_both_abis(self):
         self.compare("svc", 124, RECORDED, ["hos.svc"])
         self.compare("svc", 124, ROOT / "libs", ["os/svc/hos.svc"])
+
+    def test_domain_reply_capacity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            file = root / "capacity.swipc"
+            for size in (200, 201, 208):
+                file.write_text(f"interface test::I {{ [0] Get() -> bytes<{size}> raw; }}\n")
+                result = layout("ipc", root, [file.name])
+                if size == 200:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("the reply takes", result.stderr)
 
     def test_bad_definitions(self):
         root = HERE / "refused"

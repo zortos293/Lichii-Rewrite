@@ -84,5 +84,26 @@ TEST_CASE("reply builders count words, drop error outputs and never partly write
     CHECK(words == Words{0, 8, 0, 0, 0x4F434653, 0, reply.result.raw, 88});
 }
 
+TEST_CASE("CMIF capacity includes all declared data words, even after the payload") {
+    Words words{};
+    const auto bytes = BytesOf(words);
+    const std::array<u8, 216> raw{};
+    REQUIRE(WriteCmifReply(bytes, 0, {kSuccess, raw}));
+    REQUIRE(ReadMessage(bytes));
+    CHECK_FALSE(WriteCmifReply(bytes.first(255), 0, {kSuccess, raw}));
+
+    const auto data = std::span{raw};
+    REQUIRE(WriteDomainReply(bytes, 0, {kSuccess, data.first(200)}, {}));
+    REQUIRE(ReadMessage(bytes));
+    const auto previous = words;
+    CHECK_FALSE(WriteDomainReply(bytes, 0, {kSuccess, data.first(208)}, {}));
+    CHECK(words == previous);
+
+    const std::array<u32, 1> copy{7};
+    REQUIRE(WriteDomainReply(bytes, 0, {kSuccess, data.first(192), copy}, {}));
+    REQUIRE(ReadMessage(bytes));
+    CHECK_FALSE(WriteDomainReply(bytes, 0, {kSuccess, data.first(193), copy}, {}));
+}
+
 } // namespace
 } // namespace lichii::os::ipc
