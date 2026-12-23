@@ -44,6 +44,10 @@
     "apps/desktop": ["apps/desktop/*", "session", "session/transport", "settings", "online"]
   },
   "externals": {
+    "Opus": {
+      "headers": "^opus\\.h$",
+      "allowed": ["os/audio"]
+    },
     "Windows thread runtime": {
       "headers": "^process\\.h$",
       "allowed": ["host/thread"]
