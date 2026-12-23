@@ -6,6 +6,22 @@
 
 namespace lichii::gpu::vk {
 
+TimestampClock::TimestampClock(u32 valid_bits, f32 period)
+    : mask_{std::numeric_limits<u64>::max() >> (64 - valid_bits)}, period_{period} {}
+
+std::optional<u64> TimestampClock::Read(u64 tick, Time submitted, Time completed) {
+    if (last_submission_) {
+        const std::chrono::duration<double, std::nano> bound = completed - *last_submission_;
+        if (bound.count() >= (static_cast<double>(mask_) + 1) * period_) {
+            return {};
+        }
+        elapsed_ += (tick - last_tick_) & mask_;
+    }
+    last_submission_ = submitted;
+    last_tick_ = tick;
+    return static_cast<u64>(static_cast<double>(elapsed_) * period_);
+}
+
 void VulkanRenderer::CreateQueries() {
     const auto create = [&](VkQueryType type) {
         VkQueryPoolCreateInfo info{};
@@ -25,7 +41,7 @@ void VulkanRenderer::CreateQueries() {
     families(device_->Physical(), &count, properties.data());
     const auto bits = properties[device_->GraphicsFamily()].timestampValidBits;
     if (bits) {
-        timestamp_mask_ = std::numeric_limits<u64>::max() >> (64 - bits);
+        clock_.emplace(bits, Caps().properties.limits.timestampPeriod);
         timestamps_ = create(VK_QUERY_TYPE_TIMESTAMP);
     }
 }
@@ -61,15 +77,10 @@ std::optional<u64> VulkanRenderer::TimestampNanoseconds() {
         const auto& api = device_->Api();
         api.vkCmdResetQueryPool(commands_, timestamps_, 0, 1);
         api.vkCmdWriteTimestamp2(commands_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, timestamps_, 0);
+        const auto submitted = std::chrono::steady_clock::now();
         Send(commands_);
         Drain();
-        const auto tick = QueryResult(timestamps_);
-        if (last_tick_) {
-            elapsed_ticks_ += (tick - *last_tick_) & timestamp_mask_;
-        }
-        last_tick_ = tick;
-        result =
-            static_cast<u64>(static_cast<double>(elapsed_ticks_) * Caps().properties.limits.timestampPeriod);
+        result = clock_->Read(QueryResult(timestamps_), submitted, std::chrono::steady_clock::now());
     });
     return result;
 }

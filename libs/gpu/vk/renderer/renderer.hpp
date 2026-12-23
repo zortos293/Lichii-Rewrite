@@ -5,6 +5,7 @@
 #include "gpu/vk/buffer/buffers.hpp"
 #include "gpu/vk/renderer/descriptors.hpp"
 
+#include <chrono>
 #include <deque>
 #include <set>
 #include <thread>
@@ -13,6 +14,19 @@ namespace lichii::gpu::vk {
 
 class Target;
 class HostBuffer;
+
+class TimestampClock {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+    TimestampClock(u32 valid_bits, f32 period);
+    [[nodiscard]] std::optional<u64> Read(u64 tick, Time submitted, Time completed);
+
+private:
+    u64 mask_;
+    double period_;
+    u64 elapsed_{}, last_tick_{};
+    std::optional<Time> last_submission_;
+};
 
 class VulkanRenderer final : public Renderer, public memory::MappingObserver {
 public:
@@ -106,8 +120,7 @@ private:
     VkQueryPool occlusion_{}, timestamps_{};
     std::optional<QueueId> sample_queue_;
     std::map<QueueId, u64> samples_;
-    u64 timestamp_mask_{}, elapsed_ticks_{};
-    std::optional<u64> last_tick_;
+    std::optional<TimestampClock> clock_;
     std::unique_ptr<Target> target_, depth_target_, copy_source_;
     std::unique_ptr<HostBuffer> quad_indices_;
     std::map<SyncpointId, u64> signals_;

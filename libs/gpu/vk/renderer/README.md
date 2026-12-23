@@ -48,9 +48,11 @@ precise queries can draw but cannot supply sample counts.
 
 Clock reads submit a timestamp on the graphics queue after prior work drains. The
 first reading sets the origin. Subsequent readings use differences modulo the queue's
-`timestampValidBits` and `timestampPeriod` in nanoseconds per tick. The renderer
-cannot measure whole wraps between readings on narrow hardware clocks. Zero valid
-bits means no clock. Each read waits for a fence; it is not a free host timer.
+`timestampValidBits` and `timestampPeriod` in nanoseconds per tick. If the interval
+from the previous submission to this fence could include a whole counter period,
+the clock refuses the ambiguous reading and all later ones. The steady clock only
+bounds this interval; all reported times come from GPU ticks. Zero valid bits
+means no clock. Each read waits for a fence.
 
 Registration accepts whole words from 0 through 128 bytes. It does not reflect SPIR-V.
 Supply the same number of bytes on every draw. The pinned translator's
