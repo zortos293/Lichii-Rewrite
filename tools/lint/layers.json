@@ -19,6 +19,7 @@
     "cpu/a32": ["cpu", "cpu/core", "cpu/snx"],
     "cpu/debug": ["cpu", "cpu/core"],
     "os": ["os/*", "cpu", "cpu/fault", "gpu", "host", "settings"],
+    "os/fs/vfs": ["os/*", "host/persistence"],
     "os/kernel/sched": ["os/*", "cpu", "cpu/fault", "gpu", "host", "host/thread", "settings"],
     "gpu": ["gpu/draw_state"],
     "gpu/draw_state": [],
