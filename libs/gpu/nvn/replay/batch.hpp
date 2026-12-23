@@ -8,7 +8,7 @@ using Lease = std::shared_ptr<const void>;
 using BoundResource = Pinned<std::variant<BufferRange, SampledImage>>;
 struct QueueState {
     std::map<Slot, std::variant<BoundResource, BindBuffer>> slots;
-    std::optional<Pinned<ImageView>> color;
+    std::optional<SetRenderTargets> targets;
     std::optional<Viewport> viewport;
     u32 row_stride{};
 };

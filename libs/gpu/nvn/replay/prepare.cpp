@@ -50,6 +50,18 @@ void SetClip(std::optional<Viewport>& viewport, Rect rect) {
     viewport->scissor = rect;
 }
 
+void SetTargets(Rendering& state, const SetRenderTargets& targets) {
+    state.color = ColorTarget{targets.color.value};
+    state.color_owner = targets.color.owner;
+    if (targets.depth) {
+        state.depth = targets.depth->value;
+        state.depth_owner = targets.depth->owner;
+    } else {
+        state.depth.reset();
+        state.depth_owner.reset();
+    }
+}
+
 struct Builder {
     const Inputs& inputs;
     Resources& resources;
@@ -204,11 +216,8 @@ struct Builder {
     }
 
     Status Record(const SetRenderTargets& targets) {
-        queue.color = targets.color;
-        state.color = ColorTarget{targets.color.value};
-        state.color_owner = targets.color.owner;
-        state.depth.reset();
-        state.depth_owner.reset();
+        queue.targets = targets;
+        SetTargets(state, targets);
         return {};
     }
 
@@ -484,6 +493,9 @@ std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& 
     if (!save(batch.programs->graphics, inputs.graphics) || !save(batch.programs->compute, inputs.compute)) {
         return std::unexpected(InvalidCommand);
     }
+    if (queue.targets) {
+        SetTargets(builder.state, *queue.targets);
+    }
     if (inputs.depth) {
         if (!inputs.depth->owner) {
             return std::unexpected(MissingResource);
@@ -497,9 +509,6 @@ std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& 
         }
         builder.state.color = inputs.color->value;
         builder.state.color_owner = inputs.color->owner;
-    } else if (queue.color) {
-        builder.state.color = ColorTarget{queue.color->value};
-        builder.state.color_owner = queue.color->owner;
     }
     builder.state.viewport = inputs.viewport ? inputs.viewport : queue.viewport;
     auto result = builder.Expand(handles);

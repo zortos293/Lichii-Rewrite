@@ -78,7 +78,7 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
     Check(api.vkBindImageMemory(handle, image_, memory_, 0), "bind target");
     copy_.imageSubresource = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     copy_.imageExtent = info.extent;
-    if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
+    if (usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
         VkImageViewCreateInfo view{};
         view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view.image = image_;
@@ -150,15 +150,22 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
     device_.Api().vkCmdCopyBufferToImage(commands, staging_, image_, layout_, 1, &copy_);
 }
 
-void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear) {
-    Transition(commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    VkRenderingAttachmentInfo color{};
-    color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    color.imageView = view_;
-    color.imageLayout = layout_;
-    color.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+VkRenderingAttachmentInfo Target::Attachment(VkCommandBuffer commands, VkImageLayout layout) {
+    Transition(commands, layout);
+    VkRenderingAttachmentInfo attachment{};
+    attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    attachment.imageView = view_;
+    attachment.imageLayout = layout_;
+    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    return attachment;
+}
+
+void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear,
+                        Target* depth) {
+    auto color = Attachment(commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     if (clear) {
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         std::ranges::copy(*clear, color.clearValue.color.float32);
     }
     VkRenderingInfo rendering{};
@@ -167,6 +174,11 @@ void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const std::arra
     rendering.layerCount = 1;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachments = &color;
+    VkRenderingAttachmentInfo depth_info{};
+    if (depth) {
+        depth_info = depth->Attachment(commands, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        rendering.pDepthAttachment = &depth_info;
+    }
     device_.Api().vkCmdBeginRendering(commands, &rendering);
 }
 

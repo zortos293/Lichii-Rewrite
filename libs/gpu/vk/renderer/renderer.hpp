@@ -94,7 +94,7 @@ private:
     VkCommandBuffer commands_{};
     VkFence fence_{};
     bool pending_{};
-    std::unique_ptr<Target> target_, copy_source_;
+    std::unique_ptr<Target> target_, depth_target_, copy_source_;
     std::map<SyncpointId, u64> signals_;
     std::deque<Submission> issued_;
     std::map<QueueId, SubmissionId> completed_;

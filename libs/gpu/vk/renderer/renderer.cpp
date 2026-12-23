@@ -84,6 +84,10 @@ void VulkanRenderer::Drain() {
         if (target_) {
             target_->Commit(*buffers_);
             target_.reset();
+            if (depth_target_) {
+                depth_target_->Commit(*buffers_);
+                depth_target_.reset();
+            }
             copy_source_.reset();
         }
     }

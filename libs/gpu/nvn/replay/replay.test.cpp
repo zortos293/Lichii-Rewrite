@@ -53,6 +53,7 @@ struct Backing final : Resources {
 struct Trace final : Renderer {
     std::vector<std::string> events;
     std::vector<Direct> draws;
+    std::vector<std::optional<ImageView>> depths;
     std::vector<Topology> topologies;
     std::vector<std::optional<IndexBuffer>> indices;
     std::vector<std::vector<Binding>> bindings;
@@ -70,6 +71,7 @@ struct Trace final : Renderer {
         const auto shaders = state.bindings.program.shaders;
         hashes.assign(shaders.begin(), shaders.end());
         draws.push_back(std::get<Direct>(call.arguments));
+        depths.push_back(state.depth);
         topologies.push_back(call.topology);
         indices.push_back(state.indices);
         bindings.emplace_back(state.bindings.resources.begin(), state.bindings.resources.end());
@@ -129,12 +131,12 @@ struct Fixture {
     static constexpr u64 kCb = 0x1100, kPool = 0x1300, kBuilder = 0x1400, kData = 0x1500, kCommands = 0x3000;
     std::array<std::byte, 0x4000> bytes{};
     Memory memory{0x1000, bytes};
-    Recorder recorder{memory};
+    Recorder recorder;
     Trace renderer;
     Backing resources;
     Replay replay{renderer, resources};
 
-    Fixture() {
+    explicit Fixture(ImageResolver image = {}) : recorder{memory, {}, std::move(image)} {
         REQUIRE(replay.Open(kA, kPointA));
         REQUIRE(replay.Open(kB, kPointB));
         Run("nvnMemoryPoolBuilderSetDefaults", {{kBuilder}});
@@ -168,6 +170,63 @@ struct Fixture {
         return *submitted;
     }
 };
+
+TEST_CASE("Recorded D32F follows its color slot until rebind and stays pinned through retirement") {
+    constexpr ImageView color{{PoolId{7}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    ImageView depth{{PoolId{8}, 0, 256, 0}, Format::D32Float, {8, 8}, Linear{32}};
+    auto owner = std::make_shared<int>();
+    std::weak_ptr<int> live = owner;
+    Fixture f{[&](u64 texture, u64 view) -> std::expected<Pinned<ImageView>, Error> {
+        if (texture == 1 && !view) {
+            return Pinned<ImageView>{color, std::make_shared<int>()};
+        }
+        if (texture == 2 && view == 3) {
+            return Pinned<ImageView>{depth, owner};
+        }
+        return std::unexpected(Error::InvalidObject);
+    }};
+    REQUIRE(f.memory.Write(f.kData, u64{1}));
+    f.Cmd("BeginRecording");
+    SECTION("Unsupported combinations consume no command bytes") {
+        const auto reject = [&](u64 texture, u64 view, Error error) {
+            auto result = f.recorder.Invoke("nvnCommandBufferSetRenderTargets",
+                                            Frame<u64>{{f.kCb, 1, f.kData, 0, texture, view}});
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == error);
+        };
+        reject(0, 3, Error::Unsupported);
+        reject(1, 0, Error::Unsupported);
+        reject(2, 4, Error::InvalidObject);
+        depth.extent.width++;
+        reject(2, 3, Error::Unsupported);
+        depth.extent = color.extent;
+        depth.storage = color.storage;
+        reject(2, 3, Error::Unsupported);
+        CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
+    }
+    SECTION("A later color-only bind detaches depth") {
+        f.Cmd("SetRenderTargets", 1, f.kData, 0, 2, 3);
+        const auto bind = f.End();
+        owner.reset();
+        const auto first = f.Send(kA, {bind});
+        f.Release(bind);
+        f.Cmd("BeginRecording");
+        f.Cmd("DrawArrays", 4, 0, 3);
+        f.Cmd("SetRenderTargets", 1, f.kData);
+        f.Cmd("DrawArrays", 4, 0, 3);
+        const auto draws = f.End();
+        const auto second = f.Send(kA, {draws}, {.graphics = kGraphics});
+        f.Release(draws);
+        REQUIRE(f.replay.Pump() == 2);
+        REQUIRE(f.renderer.depths.size() == 2);
+        CHECK(f.renderer.depths[0] == depth);
+        CHECK_FALSE(f.renderer.depths[1]);
+        REQUIRE(f.replay.Complete(first));
+        CHECK_FALSE(live.expired());
+        REQUIRE(f.replay.Complete(second));
+        CHECK(live.expired());
+    }
+}
 
 TEST_CASE("A future fence blocks only its queue and never retires on renderer submission") {
     Fixture f;

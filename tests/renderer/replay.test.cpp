@@ -363,18 +363,19 @@ TEST_CASE("A Maxwell compute dispatch retires on the same queue as graphics") {
     f.Retire(sent);
 }
 
-void RegisterTriangle(Renderer& renderer, Program program, u32 push_bytes) {
+void RegisterTriangle(Renderer& renderer, Program program, u32 push_bytes, f32 z = -1, f32 green = 0) {
     shader::ShaderCache cache;
     constexpr std::array<u32, 20> vertex_header{0x481};
     std::array<u32, 20> fragment_header{0x1481};
     fragment_header[18] = 15;
-    constexpr std::array<u64, 18> vertex{kSchedule,          0xefd87f802fc7ff00, 0x3848000001f70001,
-                                         0x0400000000270002, kSchedule,          0x3848000001e70202,
-                                         0x044bf80000070101, 0x044bf80000070202, kSchedule,
-                                         Mov(3, -1),         Mov(4, 1),          Position(0, 1),
-                                         kSchedule,          Position(1, 2),     Position(2, 3),
-                                         Position(3, 4),     kSchedule,          kExit};
-    constexpr std::array fragment{kSchedule, Mov(0, 1), Mov(1, 0), Mov(2, 0), kSchedule, Mov(3, 1), kExit};
+    const std::array<u64, 18> vertex{kSchedule,          0xefd87f802fc7ff00, 0x3848000001f70001,
+                                     0x0400000000270002, kSchedule,          0x3848000001e70202,
+                                     0x044bf80000070101, 0x044bf80000070202, kSchedule,
+                                     Mov(3, z),          Mov(4, 1),          Position(0, 1),
+                                     kSchedule,          Position(1, 2),     Position(2, 3),
+                                     Position(3, 4),     kSchedule,          kExit};
+    const std::array fragment{kSchedule, Mov(0, 1 - green), Mov(1, green), Mov(2, 0),
+                              kSchedule, Mov(3, 1),         kExit};
     const auto& vs = Specialize(renderer, cache, shader::Stage::Vertex, vertex, vertex_header);
     const auto& fs = Specialize(renderer, cache, shader::Stage::Fragment, fragment, fragment_header);
     REQUIRE(renderer.RegisterGraphics(program, vs, fs, push_bytes));
@@ -439,6 +440,60 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
     while (!OnScreen(f)) {
         REQUIRE(std::chrono::steady_clock::now() < end);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
+    Fixture f;
+    constexpr u64 depth_offset = kTarget + kHeight * kPitch;
+    const auto depth = [&] {
+        const auto range = f.gpu->Resolve(kPool, depth_offset, kHeight * kPitch);
+        REQUIRE(range);
+        return ImageView{*range, Format::D32Float, {kWidth, kHeight}, Linear{kPitch}};
+    };
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    const Program near{ProgramKey{1}, {}}, far{ProgramKey{2}, {}};
+    RegisterTriangle(*f.gpu, near, sizeof(push), 0.25f);
+    RegisterTriangle(*f.gpu, far, sizeof(push), 0.75f, 1);
+    for (bool write : {true, false}) {
+        CAPTURE(write);
+        const Submission submission{kProducer, SubmissionId{write ? 1u : 2u}};
+        f.gpu->Clear({.submission = submission, .depth = depth()}, {ClearDepthStencil{1, {}}});
+        const auto draw = [&](Program shader, bool enable, Rect scissor) {
+            const auto image = f.Image(Format::Rgba8Unorm);
+            const std::optional<ColorTarget> color{ColorTarget{image.value}};
+            const Viewport viewport{0, 0, kWidth, kHeight, 0, 1, scissor};
+            DrawState state{.submission = submission,
+                            .bindings = {shader, {}, std::as_bytes(std::span{push})},
+                            .colors = {&color, 1},
+                            .depth = depth(),
+                            .viewports = {&viewport, 1}};
+            state.depth_stencil.depth_test = Compare::Less;
+            state.depth_stencil.depth_write = enable;
+            f.gpu->Draw(state, {Topology::Triangles, Direct{3}});
+            if (const auto error = f.gpu->Failure()) {
+                FAIL(error->operation << ": " << error->result);
+            }
+        };
+        const auto generation = depth().storage.generation;
+        draw(near, write, {2, 0, kWidth - 2, kHeight});
+        CHECK((depth().storage.generation != generation) == write);
+        draw(far, true, {0, 0, kWidth, kHeight});
+        f.gpu->Submit(submission);
+        REQUIRE(f.gpu->NextCompletion());
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kPitch / 4; ++x) {
+                CAPTURE(x, y);
+                const auto offset = y * kPitch + x * 4;
+                const bool inside = (2 * x + 1) * kHeight + (2 * y + 1) * kWidth < 2 * kWidth * kHeight;
+                const bool red = write && Red(x, y);
+                const auto rgba = red ? 0xff0000ffu : inside ? 0xff00ff00u : 0u;
+                const auto z = red ? 0.25f : inside ? 0.75f : x < kWidth ? 1.f : 0.f;
+                REQUIRE(f.arena->Read<u32>(kBase + kTarget + offset) == rgba);
+                REQUIRE(f.arena->Read<f32>(kBase + depth_offset + offset) == z);
+            }
+        }
     }
 }
 
