@@ -785,6 +785,36 @@ TEST_CASE("Depth bounds use stored D32F after earlier writes and count only pass
     CHECK(std::ranges::count(f.writes, depth_offset, &BufferRange::offset) == 1);
 }
 
+TEST_CASE("Packed depth bounds fail submission without poisoning the next D24S8 draw") {
+    Fixture f;
+    const Program program{ProgramKey{1}, {}};
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    RegisterTriangle(*f.gpu, program, sizeof(push), 0.5f);
+    const auto color = f.Image(Format::Rgba8Unorm);
+    const nvn::Inputs inputs{.graphics =
+                                 nvn::Pipeline{program, {}, std::as_bytes(std::span{push}), sizeof(push)},
+                             .depth = f.Image(Format::D24UnormS8Uint, kTarget + kHeight * kPitch),
+                             .color = nvn::Pinned<ColorTarget>{{color.value}, color.owner},
+                             .viewport = Viewport{0, 0, kWidth, kHeight, 0, 1, {}}};
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetDepthBounds", {{kCb, 1}, {0.25f, 0.75f}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    const std::array lists{nvn::Handle{f.Invoke("nvnCommandBufferEndRecording", {{kCb}})}};
+    const auto rejected = f.replay->Submit(kProducer, f.recorder, lists, inputs);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error() == nvn::ReplayError::InvalidCommand);
+    CHECK(f.replay->Pump() == 0);
+    CHECK_FALSE(f.gpu->Failure());
+
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    const auto sent = f.Send(inputs);
+    REQUIRE(f.replay->Pump() == 1);
+    f.Retire(sent);
+    CHECK(f.arena->Read<u32>(kBase + kTarget) == 0xff0000ffu);
+}
+
 TEST_CASE("The depth bounds fallback rejects writes, stencil and multisampling") {
     Fixture f;
     if (f.device->Caps().features.depthBounds) {

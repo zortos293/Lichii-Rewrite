@@ -210,6 +210,9 @@ The depth range changes only the viewport's two depth endpoints. Depth bounds
 persist independently of depth/stencil binds. A color-only draw ignores bounds
 without resetting them. With a depth target and bounds enabled, `DrawTexture`
 cannot use a blit because it would bypass the stored depth test.
+Replay rejects draws combining depth bounds with D24S8 before submission.
+The renderer interface does not advertise native depth bounds, and its D32F
+fallback needs a private stencil plane. A guest stencil plane cannot substitute.
 
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.

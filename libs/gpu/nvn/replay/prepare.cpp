@@ -717,6 +717,10 @@ struct Builder {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
         if (const auto& depth = draw.state.depth) {
+            if (queue.depth_bounds && depth->format == Format::D24UnormS8Uint) {
+                Unimplemented("nvnCommandBufferDraw D24S8 depth bounds");
+                return std::unexpected(InvalidCommand);
+            }
             draw.depth_stencil = queue.depth_stencil;
             queue.front.Apply(draw.depth_stencil.front);
             queue.back.Apply(draw.depth_stencil.back);
