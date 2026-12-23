@@ -223,6 +223,145 @@ TEST_CASE("NRO maps final executable pages and enters a synthetic A64 program") 
     Run(*program, 42, 0x88);
 }
 
+TEST_CASE("ExeFS resolves a single defined function across NSO modules before mapping text") {
+    constexpr u64 ro = 0x100 + kUnit;
+    constexpr u64 symbol = ro + 24;
+    const auto module = [](u32 info) {
+        auto file = Nso();
+        Put(file, 0x90, 96);
+        Put(file, 0x94, 7);
+        Put(file, 0x98, 0);
+        Put(file, 0x9c, 48);
+        Text(file, ro + 97, "route");
+        Put(file, symbol, 1);
+        Put(file, symbol + 4, info);
+        Put(file, symbol + 8, 4);
+        Put(file, symbol + 16, 4);
+        return file;
+    };
+    auto rtld = Nso();
+    auto main = module(0x12);
+    auto provider = module(0x10012);
+    auto last = Nso();
+    const auto npdm = Npdm();
+    constexpr std::array<u32, 3> thunks{0xd4200000, kSvc, 0xd65f03c0};
+    Options options{.redirect = NroRedirect{"route", thunks, 4}};
+    const auto load = [&] {
+        const std::array files{fs::container::File{"main", main}, fs::container::File{"main.npdm", npdm},
+                               fs::container::File{"sdk", last}, fs::container::File{"rtld", rtld},
+                               fs::container::File{"subsdk3", provider}};
+        return LoadExeFs(files, options);
+    };
+    SECTION("The RX thunk follows the last module including BSS and leaves the import intact") {
+        for (u64 page : {4096u, 16384u, 65536u}) {
+            options.memory.minimum_host_page = page;
+            auto program = load();
+            REQUIRE(program);
+            REQUIRE(program->images.size() == 5);
+            const auto base = program->registers.pc;
+            const auto entry = base + 8 * kUnit + 4;
+            const auto target = program->thunk_base + 4;
+            CHECK(program->thunk_base == base + 16 * kUnit);
+            CHECK(program->images.back().address == program->thunk_base);
+            CHECK(program->images.back().size == program->arena->HostPage());
+            CHECK(program->arena->Query(target).permission == MemoryPermission::ReadExecute);
+            CHECK(program->arena->Read<u32>(target) == kSvc);
+            CHECK(program->arena->Read<u32>(base + 4 * kUnit + 4) == kSvc);
+            CHECK(program->arena->Read<u32>(entry) == (0x14000000 | ((target - entry) / 4)));
+            CHECK(provider == module(0x10012));
+        }
+    }
+    SECTION("RO export tables are decoded and verified before use") {
+        picosha2::hash256(Bytes{provider}.subspan(ro, kUnit), provider.data() + 0xc0, provider.data() + 0xe0);
+        Buffer encoded(kUnit);
+        const int stored = LZ4_compress_default(reinterpret_cast<const char*>(provider.data() + ro),
+                                                reinterpret_cast<char*>(encoded.data()), kUnit, kUnit);
+        REQUIRE(stored > 0);
+        std::copy_n(encoded.begin(), stored, provider.data() + ro);
+        Put(provider, 0xc, 0x12);
+        Put(provider, 0x64, static_cast<u32>(stored));
+        const auto program = load();
+        REQUIRE(program);
+        CHECK(program->thunk_base != 0);
+        provider[0xc0] ^= 1;
+        CHECK((load() == std::unexpected(Error::Integrity)));
+    }
+    SECTION("The forward branch cannot reach past a large later module") {
+        Put(last, 0x3c, 1u << 27);
+        CHECK((load() == std::unexpected(Error::Patch)));
+    }
+    SECTION("A reachable branch still needs room for the thunk within the mapping budget") {
+        Put(rtld, 0x34, (512u << 20) - 14 * kUnit);
+        CHECK((load() == std::unexpected(Error::Patch)));
+    }
+    SECTION("The thunk entry must be an instruction in the supplied image") {
+        options.redirect->entry_offset = thunks.size() * 4;
+        CHECK((load() == std::unexpected(Error::Patch)));
+    }
+    SECTION("Missing, ambiguous or malformed definitions do not install a route") {
+        SECTION("A duplicate in another module") {
+            last = provider;
+        }
+        SECTION("A duplicate in the same table") {
+            Put(provider, 0x9c, 72);
+            std::memcpy(provider.data() + symbol + 24, provider.data() + symbol, 24);
+        }
+        SECTION("Undefined only") {
+            provider = main;
+        }
+        SECTION("Local symbol") {
+            Put(provider, symbol + 4, 0x10002);
+        }
+        SECTION("Hidden symbol") {
+            Put(provider, symbol + 4, 0x10212);
+        }
+        SECTION("Reserved section") {
+            Put(provider, symbol + 4, 0xfff10012);
+        }
+        SECTION("Unaligned code") {
+            Put(provider, symbol + 8, 5);
+        }
+        SECTION("Function extends into executable padding") {
+            options.memory.minimum_host_page = kUnit;
+            Put(provider, 0x18, kUnit - 4);
+            Put(provider, symbol + 16, kUnit - 4);
+        }
+        SECTION("Symbol table extends into data") {
+            Put(provider, 0x98, kUnit - 24);
+        }
+        SECTION("Truncated final symbol") {
+            Put(provider, 0x9c, 49);
+        }
+        SECTION("String lacks a terminator in its table") {
+            Put(provider, 0x94, 6);
+        }
+        SECTION("An invalid string index makes the table unusable") {
+            Put(provider, 0x9c, 72);
+            Put(provider, symbol + 24, 7);
+        }
+        SECTION("A definition cannot replace the process entry") {
+            rtld = provider;
+            Put(rtld, symbol + 8, 0);
+            provider = main;
+        }
+        SECTION("Overlapping table ranges") {
+            Put(provider, 0x94, 7);
+            Put(provider, 0x90, 8);
+            Text(provider, ro + 9, "route");
+        }
+        SECTION("A later definition cannot mask ambiguity in an earlier module") {
+            rtld = provider;
+            Put(rtld, 0x9c, 72);
+            std::memcpy(rtld.data() + symbol + 24, rtld.data() + symbol, 24);
+        }
+        auto program = load();
+        REQUIRE(program);
+        REQUIRE(program->images.size() == 4);
+        CHECK(program->thunk_base == 0);
+        CHECK(program->arena->Read<u32>(program->images[2].address + 4) == kSvc);
+    }
+}
+
 TEST_CASE("Original title and build ID select a patch before CPU creation") {
     for (bool ounce : {false, true}) {
         auto file = Nso();

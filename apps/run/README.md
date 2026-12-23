@@ -53,7 +53,6 @@ uses the metadata's program ID, priority, core, address space and stack. The onl
 is `core.memory`, a TOML string (`auto`, `gib4`, `gib6`, `gib8`, `gib10` or `gib12`). Once loaded,
 the JSON includes `title_id` as 16 hexadecimal digits and the full hexadecimal `build_ids` with
 `main` first, then the other modules in load order. No ExeFS fault triggers a journal restart.
-This route does not redirect an NSO's NVN bootstrap.
 
 ### Plain application data
 
