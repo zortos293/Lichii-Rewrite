@@ -174,12 +174,20 @@ Outcome Guest::WindowCall(const Binding& args, Frame<u64>& frame) {
             return std::unexpected(Error::InvalidMemory);
         }
     } else {
-        if (!window_ || args.w.address != window_->address ||
-            memory_.Read<u64>(args.w.address) != window_->serial) {
+        const auto address = [&] {
+            if constexpr (fn == WindowSetDebugLabel) {
+                return args.o.address;
+            } else {
+                return args.w.address;
+            }
+        }();
+        if (!window_ || address != window_->address || memory_.Read<u64>(address) != window_->serial) {
             return std::unexpected(Error::InvalidObject);
         }
         auto& window = *window_;
-        if constexpr (fn == WindowFinalize) {
+        if constexpr (fn == WindowSetDebugLabel) {
+            return {};
+        } else if constexpr (fn == WindowFinalize) {
             if (window.pending) {
                 return std::unexpected(Error::InvalidState);
             }
@@ -286,6 +294,8 @@ Outcome Guest::InvokeWindow(Function fn, Frame<u64>& frame) {
         return route(a64::WindowInitialize{});
     case WindowFinalize:
         return route(a64::WindowFinalize{});
+    case WindowSetDebugLabel:
+        return route(a64::WindowSetDebugLabel{});
     case WindowGetPresentInterval:
         return route(a64::WindowGetPresentInterval{});
     case WindowGetNativeWindow:

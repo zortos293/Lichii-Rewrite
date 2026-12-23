@@ -1028,10 +1028,119 @@ TEST_CASE("An A64 lookup cannot route another SVC or invent a successful functio
     CHECK(m.Run(m.Lookup("nvnSamplerPoolInitialize"), {kBuilder, kPool, 0, 64}) == kBuilder);
     CHECK(m.error == Error::InvalidObject);
     CHECK(m.Run(m.Lookup("nvnSamplerPoolSetDebugLabel"), {kBuilder, kName}) == kBuilder);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(m.Lookup("nvnCommandBufferInsertDebugMarkerGraphics"), {kBuilder, 0, kName}) == kBuilder);
     CHECK(m.error == Error::Unsupported);
     const auto names = UnimplementedCalls();
     CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnMissingGuest"; }));
-    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerPoolSetDebugLabel"; }));
+    CHECK(std::ranges::any_of(
+        names, [](auto call) { return call.name == "nvnCommandBufferInsertDebugMarkerGraphics"; }));
+}
+
+TEST_CASE("Release debug queries use the guest's domain counter and never invoke callbacks", "[debug]") {
+    Machine m;
+    m.Start();
+    CHECK(m.Call("nvnSetExternalDebuggerEnabledNVX", {1}) == 1);
+    m.Initialize();
+    constexpr u64 ignored = ~u64{};
+    CHECK(m.Call("nvnDeviceIsExternalDebuggerAttached", {kDevice}) == 0);
+    CHECK(m.Call("nvnDeviceInstallDebugCallback", {kDevice, ignored, ignored, 1}) == kDevice);
+    CHECK(m.Call("nvnDeviceWalkDebugDatabase", {kDevice, 3, ignored, ignored}) == kDevice);
+    CHECK(m.Call("nvnDeviceInstallDebugCallback", {kDevice, 0, 0, 0}) == kDevice);
+    for (const auto* name :
+         {"nvnDeviceSetAutomaticCheckpointsByDebugGroup", "nvnDeviceSetAutomaticCheckpointsEnable",
+          "nvnDeviceSetAutomaticCheckpointsMask", "nvnDeviceSetAutomaticCheckpointsSamplingInterval",
+          "nvnDeviceSetCheckpointCallStacksEnable", "nvnDeviceSetCheckpointMaxCallStacksDepth"}) {
+        CAPTURE(name);
+        const auto set = m.Lookup(name);
+        CHECK(m.Run(set, {kDevice, 0}) == 1);
+        CHECK_FALSE(m.error);
+        CHECK(m.Run(set, {kQueue, 1}) == kQueue);
+        CHECK(m.error == Error::InvalidObject);
+    }
+    const auto domain = m.Lookup("nvnDeviceGenerateDebugDomainId");
+    CHECK(m.Run(domain, {kDevice, ignored}) == 0);
+    CHECK_FALSE(m.error);
+    CHECK(m.Run(domain, {kQueue, kName}) == kQueue);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(domain, {kDevice, ignored}) == 1);
+    CHECK_FALSE(m.error);
+    m.Call("nvnCommandBufferFinalize", {kCommand});
+    m.Call("nvnQueueFinalize", {kQueue});
+    m.Call("nvnDeviceFinalize", {kDevice});
+    m.Run(domain, {kDevice, 0});
+    CHECK(m.error == Error::InvalidObject);
+    m.Initialize();
+    CHECK(m.Run(domain, {kDevice, 0}) == 2);
+    CHECK_FALSE(m.error);
+}
+
+TEST_CASE("Release labels validate object kinds without reading strings or changing guest bytes", "[debug]") {
+    Screen screen;
+    Machine m{&screen};
+    m.trace.pool_spacing = 0x10000;
+    CreateTargets(m);
+    BuildWindow(m, kDevice, {kFirst, kSecond});
+    REQUIRE(m.Call("nvnWindowInitialize", {kWindow, kBuilder}) == 1);
+    constexpr u64 program = kData + 0x1000, sampler = kData + 0x2000, buffer = kData + 0x3000;
+    constexpr u64 textures = kData + 0x6000, samplers = textures + 0x100, backing = textures + 0x200;
+    REQUIRE(m.Call("nvnProgramInitialize", {program, kDevice}) == 1);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {backing, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {textures, backing, 0x4000, 96}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {samplers, backing, 0x6000, 64}) == 1);
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnSamplerInitialize", {sampler, kBuilder}) == 1);
+    m.Call("nvnBufferBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnBufferBuilderSetDefaults", {kBuilder});
+    m.Call("nvnBufferBuilderSetStorage", {kBuilder, kPool, 0x8000, 0x400});
+    REQUIRE(m.Call("nvnBufferInitialize", {buffer, kBuilder}) == 1);
+    const auto label = [&](std::string_view name, u64 object, u64 wrong) {
+        CAPTURE(name);
+        const auto set = m.Lookup(name);
+        const auto* data = m.arena->Base() + kData;
+        const std::vector<u8> before(data, data + 0x30000);
+        CHECK(m.Run(set, {object, ~u64{}}) == object);
+        CHECK_FALSE(m.error);
+        CHECK(m.Run(set, {wrong, kName}) == wrong);
+        CHECK(m.error == Error::InvalidObject);
+        CHECK(std::equal(before.begin(), before.end(), data));
+    };
+    label("nvnDeviceSetDebugLabel", kDevice, kQueue);
+    label("nvnQueueSetDebugLabel", kQueue, kDevice);
+    label("nvnCommandBufferSetDebugLabel", kCommand, kQueue);
+    label("nvnWindowSetDebugLabel", kWindow, kQueue);
+    label("nvnSyncSetDebugLabel", kSync, kQueue);
+    label("nvnMemoryPoolSetDebugLabel", kPool, textures);
+    label("nvnTexturePoolSetDebugLabel", textures, samplers);
+    label("nvnSamplerPoolSetDebugLabel", samplers, textures);
+    label("nvnTextureSetDebugLabel", kFirst, sampler);
+    label("nvnSamplerSetDebugLabel", sampler, kFirst);
+    label("nvnProgramSetDebugLabel", program, buffer);
+    label("nvnBufferSetDebugLabel", buffer, program);
+    CHECK(m.Call("nvnBufferGetDebugID", {buffer}) == 0);
+    CHECK(m.Call("nvnTextureGetDebugID", {kFirst}) == 0);
+    CHECK(m.Call("nvnSamplerGetDebugID", {sampler}) == 0);
+    CHECK(m.Call("nvnWindowGetNumActiveTextures", {kWindow}) == 2);
+    CHECK(m.Call("nvnCommandBufferIsRecording", {kCommand}) == 0);
+    CHECK(screen.shown.empty());
+    m.Call("nvnMemoryPoolFinalize", {backing});
+    m.Run(m.Lookup("nvnTexturePoolSetDebugLabel"), {textures, kName});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnProgramFinalize", {program});
+    m.Run(m.Lookup("nvnProgramSetDebugLabel"), {program, kName});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnBufferFinalize", {buffer});
+    m.Run(m.Lookup("nvnBufferGetDebugID"), {buffer});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Run(m.Lookup("nvnTextureGetDebugID"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
 }
 
 TEST_CASE("Return bits follow the generated A64 signature") {
@@ -3276,6 +3385,31 @@ TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots thro
         m.Call("nvnQueueFinalize", {kQueue});
         CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
     }
+}
+
+TEST_CASE("Amberlith judges the release debug layer and object labels", "[.amberlith]") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    REQUIRE(m.arena->Map(image + 0x1850000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    cpu::Registers regs{};
+    regs.pc = image + 0xecd18;
+    regs.sp = kStack - 0x1000;
+    regs.x[0] = 1;
+    regs.x[21] = image + 0x20b000;
+    regs.x[22] = image + 0x241d10;
+    m.calls.clear();
+    m.RunRegisters(regs);
+    REQUIRE_FALSE(m.calls.empty());
+    CAPTURE(kNames[static_cast<u16>(m.calls.back())]);
+    REQUIRE_FALSE(m.error);
+    CHECK(regs.x[1] == image + 0x241d10);
+    CHECK(regs.x[2] == 1);
+    CHECK(regs.x[3] == 1);
+    CHECK(regs.x[4] == 0);
+    CHECK(std::ranges::count(m.calls, Function::DeviceGenerateDebugDomainId) == 2);
+    CHECK(m.calls.back() == Function::TexturePoolFinalize);
 }
 
 TEST_CASE("Amberlith judges its compiled queue builder and memory usage queries", "[.amberlith]") {

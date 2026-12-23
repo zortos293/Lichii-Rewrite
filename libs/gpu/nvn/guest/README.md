@@ -64,6 +64,24 @@ References: [ScarletNX device behavior and constants](https://github.com/scarlet
 Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_command.c#L730-L747)
 and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
 
+## Release debug calls
+
+The API 55 release driver has no external debugger. The global enable switch
+does nothing, and a live device always reports detached. The callback and
+database-walk calls neither retain nor invoke guest pointers. The six checkpoint
+setters return true without recording checkpoints or call stacks. Debug domains
+count from zero per `Guest`, across device recreation.
+
+Each `SetDebugLabel` checks its live object, then ignores the label pointer.
+It changes neither guest storage nor renderer state. Buffer, texture and sampler
+debug IDs are zero. Command markers and groups are separate calls.
+
+See [ScarletNX's release answers](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L146-L209)
+and [Amberlith's debug layer](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_debug.c#L6-L89).
+The `[debug]` tests use synthetic A64 calls. With the pinned NRO, `[.amberlith]`
+also runs [DebugCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L2650-L2772)
+from the successful `ReportStart` branch to `ReportCase` on the `BringUp` fixture.
+
 ## Fixed-function and vertex state
 
 The [A64 state calls](state.cpp) operate on guest bytes, not device handles. A byte copy
@@ -91,7 +109,7 @@ the same address. Set the device again before initializing a sampler.
 48-byte objects. Queries and comparisons require live objects at their original
 addresses. Border colors round-trip as four raw words through all three APIs.
 Bias, anisotropy and builder LOD snap return in S0. Debug IDs are zero on
-the release device. Debug labels and texture sampling remain unsupported.
+the release device. Texture sampling remains unsupported.
 
 References: ScarletNX [object sizes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L176-L190)
 and [sampler state](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L1512-L1701),
