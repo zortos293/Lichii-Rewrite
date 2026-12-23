@@ -68,16 +68,25 @@ Cost Count(const EventCommand&) {
 Cost Count(const SetRenderTargets& targets) {
     return {targets.depth ? 328u : 96u};
 }
-Cost Count(const SetViewport&) {
-    return {36};
+Cost Count(DiscardTarget) {
+    return {4};
+}
+Cost Count(const SetViewport& viewport) {
+    return {viewport.plural ? 40u : 36u};
 }
 Cost Count(const SetScissor&) {
     return {12};
 }
-Cost Count(const ClearColorF&) {
-    return {48};
+Cost Count(const gpu::ClearColor& clear) {
+    return {std::holds_alternative<std::array<f32, 4>>(clear.value) ? 48u : 32u};
 }
-Cost Count(const SetCopyRowStride&) {
+Cost Count(const ClearTexture&) {
+    return {128};
+}
+Cost Count(const ClearBuffer&) {
+    return {32};
+}
+Cost Count(const SetCopyStride&) {
     return {24};
 }
 Cost Count(const CopyBuffers&) {
@@ -366,6 +375,8 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
         if (target->depth) {
             open.list.images.insert(target->depth->value.storage.pool);
         }
+    } else if (const auto* clear = std::get_if<ClearTexture>(&command)) {
+        open.list.images.insert(clear->image.value.image.storage.pool);
     } else if (const auto* transfer = std::get_if<CopyBufferImage>(&command)) {
         open.list.images.insert(transfer->image.value.image.storage.pool);
     } else if (const auto* images = std::get_if<CopyImages>(&command)) {

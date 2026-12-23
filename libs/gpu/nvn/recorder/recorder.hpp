@@ -26,16 +26,25 @@ struct SetRenderTargets {
     Pinned<ImageView> color;
     std::optional<Pinned<ImageView>> depth{};
 };
+enum class DiscardTarget { Color, DepthStencil };
 struct SetViewport {
-    Rect rect;
+    f32 x, y, width, height;
+    bool plural{};
 };
 struct SetScissor {
     Rect rect;
 };
-struct ClearColorF {
-    std::array<f32, 4> rgba;
+struct ClearTexture {
+    Pinned<ImageRegion> image;
+    gpu::ClearColor color;
 };
-struct SetCopyRowStride {
+struct ClearBuffer {
+    u64 address, size;
+    u32 word;
+};
+struct SetCopyStride {
+    enum class Kind { Row, Image };
+    Kind kind;
     u32 bytes;
 };
 struct CopyBuffers {
@@ -243,13 +252,13 @@ struct Call {
 using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
                  BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
-                 UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
-                 EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
-                 SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, BindDepthStencil, BindAttributes,
-                 BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
-                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart, ResetSamples,
-                 Report, SetRenderEnable, SetRenderCondition>;
+                 UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor,
+                 gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture,
+                 SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
+                 BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
+                 SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
+                 DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition,
+                 ClearTexture, ClearBuffer, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex>;
 
 enum class Error {
     UnknownFunction,
@@ -360,7 +369,7 @@ private:
         PoolId pool{};
         Window command{}, control{};
         u64 callback{}, data{};
-        u32 row_stride{};
+        u32 row_stride{}, image_stride{};
         std::optional<Open> open{};
     };
     struct Reservation {

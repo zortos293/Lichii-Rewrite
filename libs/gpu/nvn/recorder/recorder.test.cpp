@@ -422,6 +422,28 @@ TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 comm
     CHECK(f.memory.Read<u32>(f.kCommands + 24) == 0xbadbad00u);
 }
 
+TEST_CASE("A32 numbered bounds read a complete rectangle before charging command bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    for (auto name : {"nvnCommandBufferSetScissors", "nvnCommandBufferSetViewports"}) {
+        CAPTURE(name);
+        const auto result = f.recorder.Invoke(name, Frame<u32>{{f.kBuffer, 0, 1, f.kBase + 0x4000 - 15}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidMemory);
+    }
+    f.Counts(0, 16);
+    f.Cmd("DiscardColor", 0);
+    f.Cmd("DiscardDepthStencil");
+    f.Counts(8, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array<i32, 4>{2, 1, 3, 4}));
+    f.Cmd("SetScissors", 0, 1, f.kData);
+    f.Counts(20, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array<f32, 4>{0.5f, 2, 8, 6}));
+    f.Cmd("SetViewports", 0, 1, f.kData);
+    f.Counts(60, 16);
+}
+
 TEST_CASE("DrawTexture checks both rectangles before charging a 48-byte record") {
     Fixture f;
     f.Init();
