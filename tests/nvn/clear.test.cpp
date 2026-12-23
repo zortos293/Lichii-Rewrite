@@ -984,6 +984,71 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 draws inherit the bound program a
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith Grow refills an interrupted A64 draw on lavapipe",
+                 "[.amberlith]") {
+    constexpr u64 image = 0x400000, grow = image + 0x1882a40, kit = kData + 0x7000;
+    constexpr u64 procs = kit + 0x100, callback = image + 0xf0da0;
+    std::ifstream input{"amberlith.nro", std::ios::binary};
+    std::vector<u8> code(0x10000);
+    input.seekg(0xf0000);
+    REQUIRE(input.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    REQUIRE(m.arena->Map(image + 0xf0000, 0x10000, T::Code, P::ReadExecute, code).Ok());
+    REQUIRE(m.process->Map({image + 0xf0000, 0x10000, {}}));
+    REQUIRE(m.arena->Map(image + 0x1870000, 0x20000, T::Normal, P::ReadWrite).Ok());
+    constexpr u64 pool = kPool + 0x800, storage = 0x70000;
+    REQUIRE(m.arena->Map(storage, 0x10000, T::Normal, P::ReadWrite).Ok());
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, storage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(grow, kit));
+    REQUIRE(m.arena->Write(kit + 8, procs));
+    REQUIRE(m.arena->Write(kit + 0x38, pool));
+    REQUIRE(m.arena->Write(kit + 0x40, u64{0x10000}));
+    REQUIRE(m.arena->Write(procs + 0x130, m.Lookup("nvnCommandBufferAddCommandMemory")));
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, pool, 0, 0x2000});
+    m.Call("nvnCommandBufferAddControlMemory", {kCommand, kData + 0x6000, 4096});
+    m.Call("nvnCommandBufferSetMemoryCallback", {kCommand, callback});
+    m.Call("nvnCommandBufferSetMemoryCallbackData", {kCommand, grow});
+    for (const auto name : {"nvnCommandBufferSetCommandMemoryCallbackEnabled",
+                            "nvnCommandBufferSetControlMemoryCallbackEnabled"}) {
+        m.Call(name, {kCommand, 0});
+        m.Call(name, {kCommand, 1});
+    }
+    REQUIRE(m.Call("nvnCommandBufferGetMemoryCallback", {kCommand}) == callback);
+    REQUIRE(m.Call("nvnCommandBufferGetMemoryCallbackData", {kCommand}) == grow);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
+    for (u32 i = 0; i < 256; ++i) {
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    }
+    CHECK(m.arena->Read<u32>(grow + 8) == 1);
+    CHECK(m.arena->Read<u64>(grow + 16) == kCommand);
+    CHECK(m.arena->Read<u32>(grow + 24) == 0);
+    CHECK(m.arena->Read<u64>(grow + 32) == 512);
+    CHECK(m.arena->Read<u64>(grow + 40) == grow);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemorySize", {kCommand}) == 0xe000);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 288);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryFree", {kCommand}) == 0xe000 - 288);
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, kGpu + 0x6000});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(kStorage + 0x6000) == 256 * 24);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+            CHECK(m.arena->Read<u32>(kStorage + 0x8000 + 4 * (y * 8 + x)) == (inside ? 0xff0000ffu : 0u));
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports the samples of a whole quad and none after reset") {
     constexpr u64 address = kGpu + 0x6000;
     constexpr u64 page = kStorage + 0x6000;

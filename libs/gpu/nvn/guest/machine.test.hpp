@@ -39,6 +39,7 @@ struct GuestMachine final : cpu::Host, Memory::Mapping {
     std::optional<Error> error;
     std::optional<Wait> wait;
     std::optional<cpu::Exception> fault;
+    std::optional<cpu::Registers> callback;
     bool returned{};
 
     std::span<std::byte> Pin(GuestRange range, bool writable) override {
@@ -47,19 +48,30 @@ struct GuestMachine final : cpu::Host, Memory::Mapping {
     }
 
     cpu::Next Svc(cpu::Registers& regs, u32 svc) noexcept override {
+        const bool returning = regs.pc == guest.CallbackReturn() + sizeof(u32) && svc == Guest::kSvc;
+        if (returning) {
+            if (!callback || callback->sp != regs.sp || callback->tpidrro != regs.tpidrro) {
+                error = Error::InvalidState;
+                return cpu::Next::Exit;
+            }
+            regs = *callback;
+            callback.reset();
+        }
         const auto fn = guest.Trap(regs.pc, svc);
         if (!fn) {
             returned = svc == 0 && regs.pc == kCaller + 8;
             return cpu::Next::Exit;
         }
-        calls.push_back(*fn);
+        if (!returning) {
+            calls.push_back(*fn);
+        }
         pins.emplace(*arena);
         Frame<u64> frame{};
         std::copy_n(regs.x.begin(), 8, frame.core.begin());
         for (std::size_t i = 0; i < frame.fp.size(); ++i) {
             frame.fp[i] = std::bit_cast<f32>(static_cast<u32>(regs.v[i].low));
         }
-        const auto result = guest.Invoke(*fn, frame, inputs);
+        const auto result = returning ? guest.ResumeRecording(*fn, frame) : guest.Invoke(*fn, frame, inputs);
         pins.reset();
         if (!result) {
             error = result.error();
@@ -68,6 +80,20 @@ struct GuestMachine final : cpu::Host, Memory::Mapping {
         if (*result) {
             wait = **result;
             return cpu::Next::Exit;
+        }
+        if (const auto request = guest.TakeCallback()) {
+            if (callback) {
+                error = Error::InvalidState;
+                return cpu::Next::Exit;
+            }
+            callback = regs;
+            regs.x[0] = request->buffer;
+            regs.x[1] = static_cast<u64>(request->event);
+            regs.x[2] = request->minimum;
+            regs.x[3] = request->data;
+            regs.x[30] = guest.CallbackReturn();
+            regs.pc = request->callback;
+            return cpu::Next::Resume;
         }
         regs.x[0] = frame.core[0];
         regs.v[0].low = (regs.v[0].low & 0xffffffff00000000ULL) | std::bit_cast<u32>(frame.fp[0]);
