@@ -1,0 +1,5 @@
+if(WIN32)
+  lichii_library(SOURCES windows.cpp DEPS base)
+else()
+  lichii_library(SOURCES posix.cpp DEPS base)
+endif()
