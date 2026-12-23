@@ -126,7 +126,11 @@ struct Trace final : Renderer {
         CHECK(std::get<BufferRange>(call.destination) == BufferRange{PoolId{7}, 20, 4, 0});
     }
     void Barrier(Submission, BarrierKind kind) override {
-        events.emplace_back(kind == BarrierKind::Order ? "order" : "all");
+        if (kind == BarrierKind::Images) {
+            events.emplace_back("images");
+        } else {
+            events.emplace_back(kind == BarrierKind::Order ? "order" : "all");
+        }
     }
     void Wait(Submission, SyncpointId point, u64 value) override {
         events.push_back("wait" + std::to_string(static_cast<u32>(point)) + ":" + std::to_string(value));
@@ -249,6 +253,37 @@ TEST_CASE("Recorded D32F follows its color slot until rebind and stays pinned th
         reject(2, 3, Error::Unsupported);
         CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
     }
+    SECTION("An inherited depth resolve retains the mapping after a color-only rebind") {
+        f.Cmd("SetRenderTargets", 1, f.kData, 0, 2, 3);
+        const auto bind = f.End();
+        const auto first = f.Send(kA, {bind});
+        f.Release(bind);
+        owner.reset();
+        f.Cmd("BeginRecording");
+        f.Cmd("ResolveDepthBuffer");
+        const auto resolve = f.End();
+        CHECK_FALSE(f.replay.Submit(kB, f.recorder, std::array{resolve}));
+        f.Cmd("BeginRecording");
+        f.Cmd("Barrier", 0);
+        f.Include(resolve);
+        REQUIRE(f.memory.Write(f.kData, u64{1}));
+        f.Cmd("SetRenderTargets", 1, f.kData);
+        f.Cmd("Barrier", 0x10);
+        const auto list = f.End();
+        const auto second = f.Send(kA, {list});
+        f.Release(list);
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{resolve}));
+        f.Release(resolve);
+        CHECK_FALSE(live.expired());
+        REQUIRE(f.replay.Pump() == 2);
+        CHECK(f.renderer.events == std::vector<std::string>{"signal11:1", "submit1", "order", "images", "all",
+                                                            "signal11:2", "submit1"});
+        CHECK(f.resources.writes.empty());
+        REQUIRE(f.replay.Complete(first));
+        CHECK_FALSE(live.expired());
+        REQUIRE(f.replay.Complete(second));
+        CHECK(live.expired());
+    }
     SECTION("A later color-only bind detaches depth") {
         f.Cmd("SetRenderTargets", 1, f.kData, 0, 2, 3);
         const auto bind = f.End();
@@ -271,6 +306,38 @@ TEST_CASE("Recorded D32F follows its color slot until rebind and stays pinned th
         REQUIRE(f.replay.Complete(second));
         CHECK(live.expired());
     }
+}
+
+TEST_CASE("Depth visibility requires one live D32F surface including layout padding") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("ResolveDepthBuffer");
+    const std::array lists{f.End()};
+    const ImageView valid{{PoolId{8}, 0, 512, 0}, Format::D32Float, {8, 8}, BlockLinear{}};
+    auto depth = valid;
+    auto owner = std::make_shared<int>();
+    const auto submit = [&] {
+        return f.replay.Submit(kA, f.recorder, lists, {.depth = Pinned<ImageView>{depth, owner}});
+    };
+    REQUIRE(submit());
+    depth.storage.size--;
+    CHECK_FALSE(submit());
+    depth = valid;
+    depth.storage.offset = ~u64{0} - 511;
+    CHECK_FALSE(submit());
+    depth = valid;
+    depth.extent.width = 0;
+    CHECK_FALSE(submit());
+    depth = valid;
+    depth.samples = 4;
+    CHECK_FALSE(submit());
+    depth = kDepth;
+    CHECK_FALSE(submit());
+    depth = valid;
+    owner.reset();
+    CHECK_FALSE(submit());
+    REQUIRE(f.replay.Pump() == 1);
+    CHECK(f.renderer.events == std::vector<std::string>{"images", "signal11:1", "submit1"});
 }
 
 TEST_CASE("Array binds snapshot immediate values and reread deferred guest arrays on each submission") {

@@ -26,6 +26,7 @@
     "gpu/draw_state": [],
     "gpu/image": ["gpu/draw_state"],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
+    "gpu/nvn/replay": ["gpu", "gpu/draw_state", "gpu/image", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
     "gpu/nvn/texture": ["gpu/draw_state", "gpu/image", "gpu/nvn/*"],
     "gpu/shader": ["gpu/shader"],
     "gpu/shader/snx": ["gpu/shader", "host/persistence"],
