@@ -85,6 +85,23 @@ TEST_CASE("Report records keep their GPU addresses and charge the driver's comma
     CHECK(std::get<u32>(value.source) == 0xdeadbeef);
 }
 
+TEST_CASE("A32 render enables retain the full report address and charge the driver bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetRenderEnable", 0);
+    f.Counts(4, 16);
+    f.Cmd("SetRenderEnableConditional", 1, 0x12345670, 0x89abcdef);
+    f.Counts(20, 16);
+    const auto commands = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(commands);
+    REQUIRE(commands->size() == 2);
+    CHECK_FALSE(std::get<SetRenderEnable>(commands->front()).enabled);
+    const auto& condition = std::get<SetRenderCondition>(commands->back());
+    CHECK_FALSE(condition.equal);
+    CHECK(condition.address == 0x89abcdef12345670);
+}
+
 TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
     Fixture<> f;
     f.Init();
