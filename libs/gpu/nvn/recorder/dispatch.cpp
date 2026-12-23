@@ -31,8 +31,8 @@ std::unexpected<Error> Unsupported(Function fn) {
     return std::unexpected(Error::Unsupported);
 }
 
-std::expected<Pinned<ImageView>, Error> Color(Function fn, const ImageResolver& resolve, u64 texture,
-                                              u64 view) {
+std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver& resolve, u64 texture,
+                                                u64 view, Format format) {
     if (!resolve) {
         return Unsupported(fn);
     }
@@ -46,7 +46,7 @@ std::expected<Pinned<ImageView>, Error> Color(Function fn, const ImageResolver& 
     const auto& value = image->value;
     const bool buffer_copy =
         fn == Function::CommandBufferCopyBufferToTexture || fn == Function::CommandBufferCopyTextureToBuffer;
-    if (value.format != Format::Rgba8Unorm || value.samples != 1 || value.levels != 1 || value.base_layer ||
+    if (value.format != format || value.samples != 1 || value.levels != 1 || value.base_layer ||
         value.base_mip || (!buffer_copy && (value.extent.depth != 1 || value.layers != 1))) {
         return Unsupported(fn);
     }
@@ -55,7 +55,7 @@ std::expected<Pinned<ImageView>, Error> Color(Function fn, const ImageResolver& 
 
 std::expected<Pinned<ImageRegion>, Error>
 Region(Function fn, const Memory& memory, const ImageResolver& resolve, u64 texture, u64 view, u64 address) {
-    auto image = Color(fn, resolve, texture, view);
+    auto image = Surface(fn, resolve, texture, view, Format::Rgba8Unorm);
     if (!image) {
         return std::unexpected(image.error());
     }
@@ -300,7 +300,7 @@ Result Recorder::Execute(const Binding& args) {
                 fn == CommandBufferFenceSync ? SyncCommand::Kind::Fence : SyncCommand::Kind::Wait;
             return Append(buffer, SyncCommand{kind, args.sync.address, sync->id});
         } else if constexpr (fn == CommandBufferSetRenderTargets) {
-            if (args.n != 1 || args.depth.address || args.depth_view.address) {
+            if (args.n != 1 || (!args.depth.address && args.depth_view.address)) {
                 return Unsupported(fn);
             }
             using Address = decltype(args.colors.address);
@@ -310,11 +310,26 @@ Result Recorder::Execute(const Binding& args) {
             if (!address || !view) {
                 return std::unexpected(Error::InvalidMemory);
             }
-            auto color = Color(fn, image_, *address, *view);
+            auto color = Surface(fn, image_, *address, *view, Format::Rgba8Unorm);
             if (!color) {
                 return std::unexpected(color.error());
             }
-            return Append(buffer, SetRenderTargets{std::move(*color)});
+            SetRenderTargets targets{std::move(*color)};
+            if (args.depth.address) {
+                auto depth =
+                    Surface(fn, image_, args.depth.address, args.depth_view.address, Format::D32Float);
+                if (!depth) {
+                    return std::unexpected(depth.error());
+                }
+                const auto& a = targets.color.value.storage;
+                const auto& b = depth->value.storage;
+                if (targets.color.value.extent != depth->value.extent ||
+                    (a.pool == b.pool && a.offset < b.offset + b.size && b.offset < a.offset + a.size)) {
+                    return Unsupported(fn);
+                }
+                targets.depth = std::move(*depth);
+            }
+            return Append(buffer, std::move(targets));
         } else if constexpr (fn == CommandBufferSetViewport || fn == CommandBufferSetScissor) {
             if (args.w < 0 || args.h < 0) {
                 return Unsupported(fn);

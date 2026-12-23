@@ -109,7 +109,8 @@ are omitted only from the prepared draw. The queue retains the full bind.
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
 Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer
-receives the generation at issue.
+receives the generation at issue. Direct [Vulkan draws](../../vk/renderer/draw.cpp) can use
+vertex buffers and a D32Float attachment alongside RGBA8.
 
 Both direct indexed calls pin exactly `count` unsigned indices at submission, aligned
 to their width (one, two or four bytes). A zero count fetches nothing. The submitted

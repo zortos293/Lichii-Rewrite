@@ -78,6 +78,14 @@ std::optional<Fatal> Run(u8 mode, Screen* screen, WindowPolicy policy = WindowPo
         }
     }
     auto failure = guest.Join();
+    if (mode == 4 || mode == 5) {
+        const u64 expected = mode == 4 ? 3 : 0;
+        CHECK(guest.PresentedFrames() == expected);
+        CHECK(guest.Join() == failure);
+        CHECK(guest.PresentedFrames() == expected);
+        REQUIRE(guest.Start({}, services));
+        CHECK(guest.PresentedFrames() == 0);
+    }
     if (screen && !mode && !failure) {
         CHECK(red);
     }

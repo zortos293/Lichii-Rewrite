@@ -57,6 +57,18 @@ void SetClip(std::optional<Viewport>& viewport, Rect rect) {
     viewport->scissor = rect;
 }
 
+void SetTargets(Rendering& state, const SetRenderTargets& targets) {
+    state.color = ColorTarget{targets.color.value};
+    state.color_owner = targets.color.owner;
+    if (targets.depth) {
+        state.depth = targets.depth->value;
+        state.depth_owner = targets.depth->owner;
+    } else {
+        state.depth.reset();
+        state.depth_owner.reset();
+    }
+}
+
 struct Builder {
     const Inputs& inputs;
     Resources& resources;
@@ -86,7 +98,8 @@ struct Builder {
             if (queue.stages) {
                 const auto& [vertex, fragment] = *queue.stages;
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
-                    state.color->image.format != Format::Rgba8Unorm || state.depth || !state.viewport) {
+                    state.color->image.format != Format::Rgba8Unorm ||
+                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport) {
                     return std::unexpected(MissingResource);
                 }
                 if (inputs.upper_left) {
@@ -385,11 +398,8 @@ struct Builder {
     }
 
     Status Record(const SetRenderTargets& targets) {
-        queue.color = targets.color;
-        state.color = ColorTarget{targets.color.value};
-        state.color_owner = targets.color.owner;
-        state.depth.reset();
-        state.depth_owner.reset();
+        queue.targets = targets;
+        SetTargets(state, targets);
         return {};
     }
 
@@ -665,6 +675,9 @@ std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& 
     if (!save(batch.programs->graphics, inputs.graphics) || !save(batch.programs->compute, inputs.compute)) {
         return std::unexpected(InvalidCommand);
     }
+    if (queue.targets) {
+        SetTargets(builder.state, *queue.targets);
+    }
     if (inputs.depth) {
         if (!inputs.depth->owner) {
             return std::unexpected(MissingResource);
@@ -678,9 +691,6 @@ std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& 
         }
         builder.state.color = inputs.color->value;
         builder.state.color_owner = inputs.color->owner;
-    } else if (queue.color) {
-        builder.state.color = ColorTarget{queue.color->value};
-        builder.state.color_owner = queue.color->owner;
     }
     builder.state.viewport = inputs.viewport ? inputs.viewport : queue.viewport;
     auto result = builder.Expand(handles);

@@ -15,6 +15,7 @@ inline constexpr auto kSelectGuest = R"({"method":"session.guest"})";
 inline constexpr auto kSelectExeFs = R"({"method":"session.exefs"})";
 inline constexpr auto kFake = R"({"core":"fake"})";
 inline constexpr auto kReal = R"({"core":"real"})";
+inline constexpr auto kPresented = R"({"event":"session.presented"})";
 inline constexpr auto kFakeExit = R"({"method":"fake.exit"})";
 inline constexpr u32 kCard = 2;
 inline constexpr u32 kSimulation = 3;

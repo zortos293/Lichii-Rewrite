@@ -21,6 +21,7 @@ public:
 
     os::svc::Thunks Calls();
     bool Closed() const { return closed_; }
+    u64 PresentedFrames() const { return presented_frames_; }
 
 private:
     void Serve();
@@ -31,6 +32,7 @@ private:
     std::shared_ptr<os::service::vi::Display> display_;
     const LxSurface surface_;
     std::atomic_bool closed_{};
+    u64 presented_frames_{};
     std::jthread refresh_;
     std::string failure_;
     std::binary_semaphore ready_{0}, done_{0};

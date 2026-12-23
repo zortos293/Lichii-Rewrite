@@ -38,13 +38,20 @@ Adding a window alone does not overwrite a recording.
 
 The guest supplies `ImageResolver` to look up a texture and its optional
 [view](../texture/README.md#texture-views) **during** the call, while guest pages are pinned.
-`SetRenderTargets` reads an array of view pointers. Copies take direct view pointers.
+`SetRenderTargets` reads an array of color view pointers and a direct depth view pointer.
+Copies take direct view pointers.
 Target and copy records retain the selected surface and mapping lease, not pointers to the
 objects, arrays or rectangles. Finalizing an image pool retires recordings that reference its
 ID, even if their command bytes live in another pool. It also invalidates open recordings
 that captured that pool. Submissions already made keep their own leases through completion.
-The supported case is one RGBA8 UNORM target at slot zero,
-no depth override, one viewport and scissor and a full clear mask.
+Slot zero takes one RGBA8 UNORM target, optionally paired with a matching D32Float
+target. Both must be single-sample 2D surfaces with disjoint storage. Rebinding color
+alone detaches depth. Color clears require a full channel mask.
+
+The color-only bind costs 96 command bytes. The paired bind follows the
+[reference fallback](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1402-L1422):
+8 bytes of header, 240 for `NvnPSetRT` and two 40-byte snapshots. This is not a
+hardware measurement.
 
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
 resolve at submission. A successful row-stride setter updates that command buffer's

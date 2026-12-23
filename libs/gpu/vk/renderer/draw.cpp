@@ -107,12 +107,19 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
         const auto* args = std::get_if<Direct>(&call.arguments);
-        if (!args || (!state.indices && args->base_vertex) || state.depth || state.colors.size() != 1 ||
-            !state.colors[0] || state.viewports.size() != 1 ||
-            state.colors[0]->image.format != Format::Rgba8Unorm) {
+        if (!args || (!state.indices && args->base_vertex) || state.colors.size() != 1 || !state.colors[0] ||
+            state.viewports.size() != 1 || state.colors[0]->image.format != Format::Rgba8Unorm) {
             throw Error{"direct single-color draw", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& image = state.colors[0]->image;
+        if (state.depth) {
+            const auto& a = image.storage;
+            const auto& b = state.depth->storage;
+            if (state.depth->format != Format::D32Float || state.depth->extent != image.extent ||
+                (a.pool == b.pool && a.offset < b.offset + b.size && b.offset < a.offset + a.size)) {
+                throw Error{"matching non-overlapping D32Float target", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+        }
         const auto& limits = Caps().properties.limits;
         const auto& [width, height, depth] = image.extent;
         const auto viewport = Validate(state.viewports[0], limits);
@@ -135,8 +142,13 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             }
             descriptors_->Bind(*buffers_, commands_, state.bindings.resources);
         }
+        if (state.depth) {
+            depth_target_ = std::make_unique<Target>(*device_);
+            depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            depth_target_->Upload(*buffers_, commands_);
+        }
         target_->Upload(*buffers_, commands_);
-        target_->BeginColor(commands_, {{0, 0}, {width, height}});
+        target_->BeginColor(commands_, {{0, 0}, {width, height}}, nullptr, depth_target_.get());
         const auto& api = device_->Api();
         Bind(*pipeline, state.bindings, VK_PIPELINE_BIND_POINT_GRAPHICS);
         const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
@@ -151,6 +163,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         api.vkCmdEndRendering(commands_);
         target_->Readback(commands_);
+        if (depth_target_ && state.depth_stencil.depth_write) {
+            depth_target_->Readback(commands_);
+        }
         Send(commands_);
     });
 }

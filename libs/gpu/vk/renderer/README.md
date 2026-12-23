@@ -60,11 +60,17 @@ descriptor layouts replaces this cache. No descriptor setup is needed for empty 
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
 with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
 descriptor-free compute, and direct indexed or non-indexed graphics with one RGBA8 UNORM color
-target, one signed viewport, optional vertex streams and no depth attachment. Rendering and blits use
+target, an optional equal-sized D32Float attachment, one signed viewport and
+optional vertex streams. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
 swapchain. No general render-state recording, storage descriptors, stencil,
 masked color clear, frame capture, guest window calls or production resource
 provider. This path stages each operation separately. It is not a performance baseline.
+
+Draws load both attachments from disjoint guest ranges. A full depth clear changes
+only D32Float, and a color clear changes only RGBA8. Both images stay alive until
+the draw fence signals. A draw with depth writes disabled can test against the
+uploaded depth without writing it back or advancing its storage generation.
 
 Buffer uploads gather packed or pitched source rows into the destination's staging
 image before a Vulkan buffer-to-image copy. Readback copies the rectangle into packed
@@ -119,7 +125,10 @@ The test registers through `Renderer`, destroys the shader cache and clears the 
 hashes before drawing. It repeats with 64- and 128-byte push ranges. The vertex push
 selects clipping or depth adjustment. The test overwrites that word after each submit,
 compares every pixel against a pixel-center triangle equation and scissor, then checks
-the Xvfb screen independently. The compute shader has no observable output; that test
+the Xvfb screen independently. A second test overlaps a scissored red triangle at
+Z = 0.25 with a green one at Z = 0.75. With `Less`, the 115 overlapping pixels stay
+red only if the first draw writes depth. The test checks both images and row padding.
+The compute shader has no observable output; that test
 checks dispatch and retirement only.
 
 The descriptor test builds a second synthetic Maxwell pair. Vertex bank 3 controls Z.

@@ -422,6 +422,52 @@ TEST_CASE("An in-list fence exposes the first Vulkan copy before the second copy
     m.Call("nvnQueueFinalize", {kQueue});
 }
 
+TEST_CASE("A64 paired clears retain both block-linear targets after the depth pool retires") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 64, 64});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    constexpr u64 depth_pool = kPool + 0x200, builder = kBuilder + 0x200;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {builder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {builder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {builder, kReadStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {builder, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {depth_pool, builder}) == 1);
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x34});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, depth_pool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    auto* scratch = m.arena->Base() + kBuilder;
+    std::memcpy(scratch, &kFirst, sizeof(kFirst));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 328);
+    constexpr std::array<f32, 4> blue{0, 0, 1, 1};
+    std::memcpy(scratch, blue.data(), sizeof(blue));
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1, 0, 0}, 1.f);
+    m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+    std::memcpy(scratch, &kFirst, sizeof(kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(scratch, &list, sizeof(list));
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnMemoryPoolFinalize", {depth_pool});
+    m.Run(m.Lookup("nvnDeviceFinalizeCommandHandle"), {kDevice, list});
+    CHECK(m.error == Error::InvalidHandle);
+    CHECK_FALSE(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    for (u32 i = 0; i < 64 * 64 * 4; i += 4) {
+        REQUIRE(m.arena->Read<f32>(kReadStorage + i) == 1.f);
+        REQUIRE(m.arena->Read<u32>(kStorage + i) == 0xffff0000u);
+    }
+    CHECK(m.arena->Read<u32>(kReadStorage + 0x4000) == 0);
+    CHECK(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+}
+
 TEST_CASE("An unsupported Vulkan suffix cannot retire a second in-list fence") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);
@@ -749,6 +795,41 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith scene stages need descripto
         CHECK(m.error == Error::Unsupported);
     }
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 draws inherit the bound program and D32F target together") {
+    constexpr u64 kDepthOffset = 0x2000;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x40});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 6});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x34});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, kDepthOffset});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 1.f);
+    m.Call("nvnDepthStencilStateSetDefaults", {kBuilder});
+    m.Call("nvnDepthStencilStateSetDepthTestEnable", {kBuilder, 1});
+    m.Call("nvnCommandBufferBindDepthStencilState", {kCommand, kBuilder});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 2);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+            REQUIRE(m.arena->Read<f32>(kStorage + kDepthOffset + y * 128 + x * 4) == (inside ? 0.f : 1.f));
+        }
+    }
 }
 
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two translated Maxwell triangles") {

@@ -1,6 +1,7 @@
 #include "session/core/session.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -177,11 +178,13 @@ private:
                    !fake_exit_ && !card_) {
             configured_.emplace().options.input = GuestInput::ExeFs;
             guest_.emplace(surface_, WindowPolicy::RequireIfRequested);
+            cli_request_ = request.id;
             events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
         } else if (state_ == SessionState::Idle &&
                    (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
             if (request.json == headless::kSelectGuest && !guest_ && !fake_exit_) {
                 guest_.emplace(surface_, WindowPolicy::RequireIfRequested);
+                cli_request_ = request.id;
             }
             events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
         } else if (request.id == homebrew::kRomFs && state_ == SessionState::Idle && configured_ &&
@@ -293,6 +296,12 @@ public:
                     }
                     controllers_.reset();
                     lock.lock();
+                    if (cli_request_ && guest_->PresentedFrames()) {
+                        const auto count =
+                            std::bit_cast<std::array<u8, sizeof(u64)>>(guest_->PresentedFrames());
+                        events_.emplace_back(
+                            DebugReply{*cli_request_, headless::kPresented, {count.begin(), count.end()}});
+                    }
                 }
                 if (configured_ && configured_->desktop_audio) {
                     configured_->desktop_audio->Stop();
@@ -364,6 +373,7 @@ private:
     std::optional<ConfiguredBoot> configured_;
     std::optional<Controllers> controllers_;
     std::optional<Guest> guest_;
+    std::optional<u32> cli_request_;
     std::unique_ptr<headless::Card> card_;
     std::mutex mutex_;
     std::condition_variable changed_;

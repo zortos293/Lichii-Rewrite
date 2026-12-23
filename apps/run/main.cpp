@@ -1,5 +1,6 @@
 #include <charconv>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -121,11 +122,19 @@ struct Inbox {
     std::mutex mutex;
     std::condition_variable ready;
     std::deque<ToFrontend> events;
+    u64 presented_frames = 0;
 
     static void Receive(void* user, const u8* message, size_t size) {
         auto& self = *static_cast<Inbox*>(user);
         std::lock_guard lock{self.mutex};
-        self.events.push_back(DecodeToFrontend({message, size}).value());
+        auto event = DecodeToFrontend({message, size}).value();
+        if (const auto* reply = std::get_if<DebugReply>(&event);
+            reply && reply->id == headless::kRequest && reply->json == headless::kPresented &&
+            reply->attachment.size() == sizeof(self.presented_frames)) {
+            std::memcpy(&self.presented_frames, reply->attachment.data(), sizeof(self.presented_frames));
+            return;
+        }
+        self.events.push_back(std::move(event));
         self.ready.notify_one();
     }
 };
@@ -133,7 +142,7 @@ struct Inbox {
 struct Result {
     bool real = false;
     u32 relaunches = 0;
-    u32 frames = 0;
+    u64 frames = 0;
     u32 cancelled = 0;
     std::optional<SessionSnapshot> snapshot;
     u32 child_code = 0;
@@ -235,7 +244,7 @@ int Run(const Options& options, Result& result) {
         } else if (const auto* request = std::get_if<AppletRequest>(&event)) {
             failed = !send(AppletAnswer{request->id, AppletCancelled{}});
             ++result.cancelled;
-        } else if (std::holds_alternative<FrameStats>(event)) {
+        } else if (!result.real && std::holds_alternative<FrameStats>(event)) {
             ++result.frames;
             if (result.frames == 1 && options.simulation == Simulation::Crash) {
                 failed = !send(DebugRequest{headless::kSimulation, R"({"method":"fake.crash"})"});
@@ -272,6 +281,9 @@ int Run(const Options& options, Result& result) {
     }
     const bool expired = !ended && Clock::now() >= deadline;
     const auto exit = (*client)->Close();
+    if (result.real) {
+        result.frames = inbox.presented_frames;
+    }
     result.child_code = exit.code;
     if (exit.reason == Reason::Hung || expired) {
         return 4;
