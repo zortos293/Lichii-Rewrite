@@ -81,6 +81,8 @@ before destroying the arena. No host fault handler is installed here.
 `MapMemory` and `MapProcessCode` lock the source and copy the exclusive view back on unmap,
 including partial unmaps. `CodeMemory` and `CreateShared` instead use coherent shared sections:
 writers and readers can use them simultaneously. Views start on a native page boundary.
+Shared views can use free ASLR pages outside the heap and alias regions. The kernel range
+places thread locals but does not reserve every page. Mapped thread locals still block a view.
 Only checked, read-only shared views can end partway through a native page. The rest of
 that page must be free and stays inaccessible until unmap. Writable, code and direct CPU
 views require whole native pages. On Windows use 64 KiB-aligned destinations; the host can
