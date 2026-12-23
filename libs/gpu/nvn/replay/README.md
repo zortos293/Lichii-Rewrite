@@ -26,7 +26,9 @@ including calls preserved by `CopyCommands`. The owned renderer commands, shader
 upload bytes and backing leases survive until retirement. Replay never looks up a command or
 texture handle after submission. Rejected batches publish no bindings, fence or renderer calls.
 Each batch allows 262,144 root, command and descriptor visits combined and 64 MiB of inline
-updates. These are host work limits, not NVN memory charges.
+updates. The bounded `Snapshot` overload charges the list before reserving its command vector
+and each update before copying its bytes. Repeated calls charge the same costs even on a
+snapshot cache hit. These are host work limits, not NVN memory charges.
 
 ## Supply resources
 

@@ -38,8 +38,7 @@ struct Builder {
     Resources& resources;
     Slots& slots;
     Batch batch{};
-    std::size_t work{1 << 18};
-    std::size_t upload_bytes{64 << 20};
+    SnapshotBudget budget{1 << 18, 64 << 20};
 
     std::expected<Pinned<BufferRange>, ReplayError> Buffer(u64 address, u64 size) {
         if (!size || address > std::numeric_limits<u64>::max() - size) {
@@ -61,10 +60,9 @@ struct Builder {
         if (!pipeline) {
             return std::unexpected(MissingResource);
         }
-        if (pipeline->descriptors.size() > work) {
+        if (!budget.Charge(pipeline->descriptors.size(), 0)) {
             return std::unexpected(LimitExceeded);
         }
-        work -= pipeline->descriptors.size();
         bindings.reserve(pipeline->descriptors.size());
         for (const auto& descriptor : pipeline->descriptors) {
             const auto it = slots.find(descriptor.slot);
@@ -118,10 +116,6 @@ struct Builder {
         if (update.data.empty()) {
             return {};
         }
-        if (update.data.size() > upload_bytes) {
-            return std::unexpected(LimitExceeded);
-        }
-        upload_bytes -= update.data.size();
         auto destination = Buffer(update.destination, update.data.size());
         if (!destination) {
             return std::unexpected(destination.error());
@@ -204,19 +198,34 @@ struct Builder {
     }
 
     Status Expand(const Recorder& recorder, std::span<const Handle> handles) {
-        std::unordered_map<Handle, std::vector<Command>> snapshots;
+        if (!budget.Charge(handles.size(), 0)) {
+            return std::unexpected(LimitExceeded);
+        }
+        struct List {
+            std::vector<Command> commands;
+            std::size_t upload_bytes{};
+        };
+        std::unordered_map<Handle, List> snapshots;
         std::vector<std::span<const Command>> stack;
         const auto enter = [&](Handle handle) -> Status {
             auto [it, inserted] = snapshots.try_emplace(handle);
+            auto& list = it->second;
             if (inserted) {
-                auto snapshot = recorder.Snapshot(handle);
+                const auto bytes = budget.upload_bytes;
+                auto snapshot = recorder.Snapshot(handle, budget);
                 if (!snapshot) {
+                    if (snapshot.error() == Error::LimitExceeded) {
+                        return std::unexpected(LimitExceeded);
+                    }
                     return std::unexpected(snapshot.error() == Error::InvalidHandle ? InvalidHandle
                                                                                     : InvalidMemory);
                 }
-                it->second = std::move(*snapshot);
+                list.commands = std::move(*snapshot);
+                list.upload_bytes = bytes - budget.upload_bytes;
+            } else if (!budget.Charge(list.commands.size(), list.upload_bytes)) {
+                return std::unexpected(LimitExceeded);
             }
-            stack.emplace_back(it->second);
+            stack.emplace_back(list.commands);
             return {};
         };
         while (!handles.empty() || !stack.empty()) {
@@ -224,10 +233,6 @@ struct Builder {
                 stack.pop_back();
                 continue;
             }
-            if (!work) {
-                return std::unexpected(LimitExceeded);
-            }
-            --work;
             if (stack.empty()) {
                 auto result = enter(handles.front());
                 if (!result) {

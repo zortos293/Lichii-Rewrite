@@ -390,6 +390,56 @@ TEST_CASE(
     CHECK(f.renderer.events.empty());
 }
 
+TEST_CASE("A flat list over the remaining work limit is rejected before decoding its guest records") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    const auto empty = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto draw = f.End();
+    std::vector<Handle> roots(1 << 18, empty);
+    roots.back() = draw;
+    REQUIRE(f.memory.Write(f.kCommands, ~u64{}));
+    const auto result = f.replay.Submit(kA, f.recorder, roots, {.graphics = kGraphics});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::LimitExceeded);
+    CHECK(f.replay.Pump() == 0);
+}
+
+TEST_CASE("Bounded snapshots charge guest and spilled updates cumulatively and accept exact limits") {
+    Fixture f;
+    REQUIRE(f.memory.Write(f.kData, u64{0x87654321}));
+    f.Cmd("BeginRecording");
+    f.Cmd("UpdateUniformBuffer", kGpu, 128, 20, 4, f.kData);
+    f.Cmd("UpdateUniformBuffer", kGpu, 128, 24, 4, f.kData);
+    const auto guest = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("Barrier", 1);
+    f.Cmd("UpdateUniformBuffer", kGpu, 128, 28, 5, f.kData);
+    const auto spill = f.End();
+    SnapshotBudget short_guest{2, 7};
+    const auto rejected = f.recorder.Snapshot(guest, short_guest);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error() == Error::LimitExceeded);
+    CHECK(short_guest.commands == 2);
+    CHECK(short_guest.upload_bytes == 7);
+    SnapshotBudget budget{4, 12};
+    REQUIRE(f.recorder.Snapshot(guest, budget));
+    CHECK(budget.commands == 2);
+    CHECK(budget.upload_bytes == 4);
+    const auto short_spill = f.recorder.Snapshot(spill, budget);
+    REQUIRE_FALSE(short_spill);
+    CHECK(short_spill.error() == Error::LimitExceeded);
+    ++budget.upload_bytes;
+    const auto exact = f.recorder.Snapshot(spill, budget);
+    REQUIRE(exact);
+    REQUIRE(exact->size() == 2);
+    CHECK(std::get<UpdateUniform>(exact->back()).data.size() == 5);
+    CHECK(budget.commands == 0);
+    CHECK(budget.upload_bytes == 0);
+    CHECK(f.recorder.Snapshot(spill));
+}
+
 TEST_CASE("An exponential call tree fails within the replay work budget") {
     Fixture f;
     f.Cmd("BeginRecording");
