@@ -128,7 +128,7 @@ private:
     u64 next_program_{1};
     std::unordered_map<u64, GuestProgram> programs_;
     Renderer& renderer_;
-    std::unordered_map<ShaderHash, shader::Translated> modules_;
+    std::unordered_map<ShaderHash, GraphicsModule> modules_;
     std::map<GraphicsPair, ProgramKey> graphics_;
     std::unordered_map<u64, Sampler> samplers_;
     u64 next_descriptor_pool_{1};
