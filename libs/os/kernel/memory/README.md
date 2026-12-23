@@ -80,9 +80,12 @@ before destroying the arena. No host fault handler is installed here.
 
 `MapMemory` and `MapProcessCode` lock the source and copy the exclusive view back on unmap,
 including partial unmaps. `CodeMemory` and `CreateShared` instead use coherent shared sections:
-writers and readers can use them simultaneously. Sections require native-page-aligned sizes
-and addresses. On Windows use 64 KiB-aligned destinations; the host can refuse a view over a
-partial private reservation. There is no disconnected copy fallback for a shared section.
+writers and readers can use them simultaneously. Views start on a native page boundary.
+Only checked, read-only shared views can end partway through a native page. The rest of
+that page must be free and stays inaccessible until unmap. Writable, code and direct CPU
+views require whole native pages. On Windows use 64 KiB-aligned destinations; the host can
+refuse a view over a partial private reservation. There is no disconnected copy fallback
+for a shared section.
 Guest cache maintenance after writing generated code is a separate CPU/SVC operation.
 
 ## References and verification

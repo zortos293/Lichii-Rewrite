@@ -5,4 +5,4 @@
 interface nn::err::context::IWriterForApplication is ectx:aw {
     [0] CreateContextRegistrar() -> object<nn::err::context::IContextRegistrar> registrar;
 }
-@fallback(quiet_ok) interface nn::err::context::IContextRegistrar {}
+interface nn::err::context::IContextRegistrar {}

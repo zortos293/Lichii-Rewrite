@@ -1,1 +1,1 @@
-lichii_library(DEPS base os/ipc os/service)
+lichii_library(SOURCES err.cpp DEPS base os/ipc os/service)

@@ -17,9 +17,9 @@ interface nn::settings::ISettingsServer is set {
     [4] GetRegionCode() -> i32 region;
     [5] GetAvailableLanguageCodes2(array<nn::settings::LanguageCode, 6> codes) -> i32 count;
     [6] GetAvailableLanguageCodeCount2() -> i32 count;
-    [7] GetKeyCodeMap(buffer<nn::kpr::KeyCodeMap, 0x16> map);
+    @todo [7] GetKeyCodeMap(buffer<nn::kpr::KeyCodeMap, 0x16> map);
     [8] GetQuestFlag() -> b8 quest;
-    [9] GetKeyCodeMap2(buffer<nn::kpr::KeyCodeMap, 0x16> map);
+    @todo [9] GetKeyCodeMap2(buffer<nn::kpr::KeyCodeMap, 0x16> map);
     [11] GetDeviceNickName(buffer<nn::settings::system::DeviceNickName, 0x16> name);
 }
 
@@ -33,18 +33,17 @@ interface nn::settings::ISystemSettingsServer is set:sys {
     [24] SetColorSetId(i32 id);
     [35] GetVibrationMasterVolume() -> f32 volume;
     [36] SetVibrationMasterVolume(f32 volume);
-    # no setting is there: the size is 0, and the value an empty one
-    @stub [37] GetSettingsItemValueSize(buffer<nn::settings::SettingsName, 0x19> name,
+    @todo [37] GetSettingsItemValueSize(buffer<nn::settings::SettingsName, 0x19> name,
                                         buffer<nn::settings::SettingsItemKey, 0x19> key) -> u64 size;
-    [38] GetSettingsItemValue(buffer<nn::settings::SettingsName, 0x19> name,
+    @todo [38] GetSettingsItemValue(buffer<nn::settings::SettingsName, 0x19> name,
                               buffer<nn::settings::SettingsItemKey, 0x19> key, buffer<u8, 6> value) -> u64 size;
     [45] GetSpeakerAutoMuteFlag() -> b8 flag;
     [46] SetSpeakerAutoMuteFlag(b8 flag);
     [47] GetQuestFlag() -> b8 flag;
     [48] SetQuestFlag(b8 flag);
-    @stub [62] GetDebugModeFlag() -> b8 debug;
-    @stub [90] GetMiiAuthorId() -> nn::util::Uuid id;
-    @stub [91] SetShutdownRtcValue(i64 value);
+    @todo [62] GetDebugModeFlag() -> b8 debug;
+    @todo [90] GetMiiAuthorId() -> nn::util::Uuid id;
+    @todo [91] SetShutdownRtcValue(i64 value);
     [99] GetBatteryPercentageFlag() -> b8 flag;
     [100] SetBatteryPercentageFlag(b8 flag);
     [136] GetKeyboardLayout() -> u32 layout;
