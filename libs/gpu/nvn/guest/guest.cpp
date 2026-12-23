@@ -539,7 +539,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         ++next_program_;
         return give(1);
     } else if constexpr (fn == ProgramFinalize || fn == ProgramSetSubroutineLinkage ||
-                         fn == ProgramSetShaders) {
+                         fn == ProgramSetShaders || fn == ProgramSetShadersExt) {
         const auto address = args.p.address;
         if (!FindProgram(address)) {
             return std::unexpected(Error::InvalidObject);
@@ -549,9 +549,10 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                 return std::unexpected(Error::InvalidMemory);
             }
             programs_.erase(address);
-        } else if constexpr (fn == ProgramSetShaders) {
-            const auto set = programs_.at(address).SetShaders(memory_, resources_, address, next_program_,
-                                                              args.n, args.sd.address);
+        } else if constexpr (fn == ProgramSetShaders || fn == ProgramSetShadersExt) {
+            const auto set =
+                programs_.at(address).SetShaders(memory_, resources_, address, next_program_, args.n,
+                                                 args.sd.address, fn == ProgramSetShadersExt);
             if (!set) {
                 if (set.error() == Error::Unsupported) {
                     return Unsupported(fn);
@@ -1170,6 +1171,8 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::ProgramFinalize{});
     case ProgramSetShaders:
         return route(a64::ProgramSetShaders{});
+    case ProgramSetShadersExt:
+        return route(a64::ProgramSetShadersExt{});
     case ProgramSetSubroutineLinkage:
         return route(a64::ProgramSetSubroutineLinkage{});
     case MemoryPoolInitialize:

@@ -32,6 +32,11 @@ constexpr std::array kTopologies{Topology::Points,
                                  Topology::Patches};
 constexpr std::array kIndices{IndexType::U8, IndexType::U16, IndexType::U32};
 constexpr i32 kCompute = 5;
+constexpr u64 kTextureMask = 0xfffff;
+
+bool TextureOnly(u64 handle) {
+    return (handle & ~kTextureMask) == (u64{1} << 32);
+}
 
 bool Valid(const Pinned<BufferRange>& buffer, u64 size) {
     return buffer.owner && buffer.value.size == size &&
@@ -193,12 +198,38 @@ struct Builder {
         return {};
     }
 
+    std::optional<Pinned<SampledImage>> Sample(const Descriptor& descriptor, u64 handle) {
+        if (descriptor.sampler_slot) {
+            const auto it =
+                queue.slots.find({ResourceKind::Texture, descriptor.slot.stage, *descriptor.sampler_slot});
+            if (!TextureOnly(handle) || it == queue.slots.end()) {
+                return {};
+            }
+            const auto sampler = std::get<BindTexture>(it->second).handle;
+            if ((sampler & kTextureMask) || sampler >> 32) {
+                return {};
+            }
+            handle = (handle & kTextureMask) | sampler;
+        } else if (TextureOnly(handle) && queue.stages) {
+            handle &= kTextureMask;
+        }
+        return resources.Texture(handle, Pools());
+    }
+
     Status Bind(std::span<const Descriptor> descriptors, bool compute, std::vector<Binding>& bindings) {
         if (!budget.Charge(descriptors.size(), 0)) {
             return std::unexpected(LimitExceeded);
         }
         bindings.reserve(bindings.size() + descriptors.size());
         for (const auto& descriptor : descriptors) {
+            if (descriptor.slot.kind == ResourceKind::ResolutionScale) {
+                if (compute || !queue.stages || descriptor.slot.stage != 1 || descriptor.written) {
+                    return std::unexpected(InvalidCommand);
+                }
+                bindings.push_back({descriptor.set, descriptor.binding, descriptor.element,
+                                    std::as_bytes(std::span{kNativeResolutionScale})});
+                continue;
+            }
             if (!compute && descriptor.slot.kind == ResourceKind::DriverHandles) {
                 if (auto status = Handles(descriptor, bindings); !status) {
                     return status;
@@ -211,7 +242,8 @@ struct Builder {
                 return std::unexpected(MissingResource);
             }
             if (it == queue.slots.end()) {
-                if (!compute && queue.stages && descriptor.slot.kind == ResourceKind::Texture) {
+                if (!compute && queue.stages && descriptor.slot.kind == ResourceKind::Texture &&
+                    !descriptor.sampler_slot) {
                     if (auto empty = resources.UnboundTexture(Pools())) {
                         bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, *empty});
                         continue;
@@ -231,7 +263,7 @@ struct Builder {
                 continue;
             }
             if (const auto* bind = std::get_if<BindTexture>(&it->second)) {
-                auto texture = resources.Texture(bind->handle, Pools());
+                auto texture = Sample(descriptor, bind->handle);
                 if (!texture || !texture->owner) {
                     return std::unexpected(MissingResource);
                 }
@@ -305,7 +337,8 @@ struct Builder {
         if (bind.stage < 0 || bind.stage > kCompute || bind.slot < 0 || bind.slot >= 32) {
             return std::unexpected(InvalidCommand);
         }
-        if (!resources.ValidTextureHandle(bind.handle)) {
+        if (!resources.ValidTextureHandle(bind.handle) &&
+            (bind.stage == kCompute || !TextureOnly(bind.handle))) {
             return std::unexpected(MissingResource);
         }
         queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = bind;
