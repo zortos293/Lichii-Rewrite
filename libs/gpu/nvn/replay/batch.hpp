@@ -30,6 +30,7 @@ struct QueueState {
     std::optional<Pinned<BufferRange>> scratch;
     Raster raster{};
     DepthStencil depth_stencil{};
+    std::optional<std::array<f32, 2>> depth_bounds;
     std::vector<Attribute> attributes;
     std::vector<StreamLayout> streams;
     std::optional<u32> restart;

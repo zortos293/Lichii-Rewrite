@@ -152,6 +152,12 @@ Cost Count(const BindMultisample&) {
 Cost Count(const BindPolygon&) {
     return {20};
 }
+Cost Count(const SetViewportDepthRange&) {
+    return {28};
+}
+Cost Count(const SetDepthBounds& command) {
+    return {command.bounds ? 16u : 4u};
+}
 Cost Count(const BindDepthStencil&) {
     return {8};
 }

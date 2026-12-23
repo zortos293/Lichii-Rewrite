@@ -39,7 +39,8 @@ public:
     Target& operator=(const Target&) = delete;
     ~Target();
 
-    void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage);
+    void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage,
+                std::optional<std::array<f32, 2>> stencil_bounds = {});
     void CreateNullSample(VkCommandBuffer commands);
     void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
                 std::optional<BufferRows> source = {});
@@ -53,7 +54,13 @@ public:
 
     VkImage Image() const { return image_; }
     VkImageView View() const { return view_; }
-    VkImageSubresourceRange Range() const { return {copy_.imageSubresource.aspectMask, 0, 1, 0, 1}; }
+    VkImageSubresourceRange Range() const {
+        auto aspects = copy_.imageSubresource.aspectMask;
+        if (stencil_bounds_) {
+            aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
+        return {aspects, 0, 1, 0, 1};
+    }
 
 private:
     void CreateImage(Format format, Extent extent, VkImageUsageFlags usage);
@@ -62,6 +69,7 @@ private:
     Device& device_;
     BufferRange storage_{};
     std::optional<ImageTransfer> transfer_;
+    std::optional<std::array<f32, 2>> stencil_bounds_;
     VkBufferImageCopy copy_{};
     VkImage image_{};
     VkImageView view_{};

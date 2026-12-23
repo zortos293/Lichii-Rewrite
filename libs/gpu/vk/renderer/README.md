@@ -109,6 +109,14 @@ only D32Float, and a color clear changes only RGBA8. Both images stay alive unti
 the draw fence signals. A draw with depth writes disabled can test against the
 uploaded depth without writing it back or advancing its storage generation.
 
+Devices with `depthBounds` use the native test. Otherwise a single-sample,
+read-only D32Float draw can use a private D32FloatS8Uint attachment. After prior
+writes land, the renderer unpacks the guest depth plane and sets a stencil byte
+to one for each stored depth inside the inclusive interval. It uploads both
+planes together. A read-only stencil comparison gates the ordinary depth test,
+color writes and precise sample counts. The guest layout stays D32Float.
+The fallback rejects depth writes, guest stencil tests and multisampling.
+
 Buffer uploads gather packed or pitched source rows into the destination's staging
 image before a Vulkan buffer-to-image copy. Readback copies the rectangle into packed
 staging, then writes only the guest texels after its fence, optionally reversing Y.
