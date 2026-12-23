@@ -1,4 +1,10 @@
 {
+  "sdl3": {
+    "repo": "libsdl-org/SDL",
+    "version": "release-3.4.22",
+    "hash": "91d24360f561e18ad194620300a32cf741ce026a34849cbd284b4e23cfa72ea50ed7a3fcc783e190751a16897623ae75bd52f492fcffc4865cf1c323a40432b5",
+    "options": ["SDL_STATIC ON", "SDL_SHARED OFF", "SDL_TEST_LIBRARY OFF", "SDL_UNIX_CONSOLE_BUILD ON"]
+  },
   "tomlplusplus": {
     "repo": "marzer/tomlplusplus",
     "version": "v3.4.0",

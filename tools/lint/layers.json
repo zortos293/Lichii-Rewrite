@@ -60,6 +60,10 @@
       "headers": "^SDL",
       "allowed": ["host/*"]
     },
+    "Bluetooth LE": {
+      "headers": "^(gio/gio|roapi|robuffer|windows\\.devices\\.bluetooth(\\.(advertisement|genericattributeprofile))?|wrl/client|wrl/wrappers/corewrappers)\\.h$",
+      "allowed": ["host/input"]
+    },
     "Catch2": {
       "headers": "^catch2/",
       "allowed": ["tests"]
