@@ -221,32 +221,32 @@ void Descriptors::Create(Pipeline pipeline) {
     }
 }
 
-void Descriptors::Upload(Buffers& buffers, VkCommandBuffer commands, Sample& sample,
-                         const SampledImage& image) {
-    if (!image.description || image.image.format != Format::Rgba8Unorm) {
-        throw Error{"sampled RGBA8 image with sampler state", VK_ERROR_FEATURE_NOT_PRESENT};
-    }
-    if (sample.description != image.description) {
+void Descriptors::SetSampler(Sample& sample, const SamplerDescription& description) {
+    if (sample.description != description) {
         if (sample.sampler) {
             device_.Api().vkDestroySampler(device_.Handle(), std::exchange(sample.sampler, VK_NULL_HANDLE),
                                            nullptr);
         }
-        sample.description = image.description;
+        sample.description = description;
         sample.dirty = true;
     }
-    if (sample.source != image.image) {
+}
+
+void Descriptors::Upload(Buffers& buffers, VkCommandBuffer commands, Sample& sample, const ImageView& image) {
+    if (sample.source != image) {
         sample.target = std::make_unique<Target>(device_);
-        sample.target->Create(buffers, image.image, VK_IMAGE_USAGE_SAMPLED_BIT);
-        sample.source = image.image;
+        sample.target->Create(buffers, image, VK_IMAGE_USAGE_SAMPLED_BIT);
+        sample.source = image;
         sample.target->Upload(buffers, commands);
         sample.target->Transition(commands, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         sample.dirty = true;
-    } else if (buffers.View(image.image.storage).empty()) {
+    } else if (buffers.View(image.storage).empty()) {
         throw Error{"stale sampled image", VK_ERROR_UNKNOWN};
     }
 }
 
-void Descriptors::Bind(Buffers& buffers, VkCommandBuffer commands, std::span<const Binding> bindings) {
+void Descriptors::Bind(Buffers& buffers, VkCommandBuffer commands, std::span<const Binding> bindings,
+                       Target& null_sample) {
     const auto& api = device_.Api();
     for (const auto& [location, slot] : plan_.slots) {
         const auto found = std::ranges::find_if(bindings, [&](const Binding& binding) {
@@ -262,11 +262,28 @@ void Descriptors::Bind(Buffers& buffers, VkCommandBuffer commands, std::span<con
             }
             std::ranges::copy(data.first(uniform->bytes), uniforms_.Bytes().data() + uniform->offset);
         } else {
-            const auto* sampled = std::get_if<SampledImage>(&found->resource);
-            if (!sampled) {
+            auto& sample = samples_[std::get<DescriptorPlan::Texture>(slot).index];
+            VkImageView view;
+            if (const auto* sampled = std::get_if<SampledImage>(&found->resource)) {
+                if (!sampled->description || sampled->image.format != Format::Rgba8Unorm) {
+                    throw Error{"sampled RGBA8 image with sampler state", VK_ERROR_FEATURE_NOT_PRESENT};
+                }
+                SetSampler(sample, *sampled->description);
+                Upload(buffers, commands, sample, sampled->image);
+                view = sample.target->View();
+            } else if (const auto* empty = std::get_if<NullSampledImage>(&found->resource)) {
+                SetSampler(sample, empty->description);
+                if (!null_sample.View()) {
+                    null_sample.CreateNullSample(commands);
+                }
+                view = null_sample.View();
+            } else {
                 throw Error{"missing sampled image", VK_ERROR_FEATURE_NOT_PRESENT};
             }
-            Upload(buffers, commands, samples_[std::get<DescriptorPlan::Texture>(slot).index], *sampled);
+            if (sample.view != view) {
+                sample.view = view;
+                sample.dirty = true;
+            }
         }
     }
     const auto custom = std::ranges::count_if(samples_, [](const Sample& sample) {
@@ -282,7 +299,7 @@ void Descriptors::Bind(Buffers& buffers, VkCommandBuffer commands, std::span<con
         if (!sample.sampler) {
             sample.sampler = MakeSampler(device_, *sample.description, Border(*sample.description));
         }
-        const VkDescriptorImageInfo image{sample.sampler, sample.target->View(),
+        const VkDescriptorImageInfo image{sample.sampler, sample.view,
                                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;

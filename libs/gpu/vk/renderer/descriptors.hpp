@@ -28,7 +28,8 @@ public:
     Descriptors& operator=(const Descriptors&) = delete;
 
     void Create(Pipeline pipeline);
-    void Bind(Buffers& buffers, VkCommandBuffer commands, std::span<const Binding> bindings);
+    void Bind(Buffers& buffers, VkCommandBuffer commands, std::span<const Binding> bindings,
+              Target& null_sample);
     bool Matches(Pipeline pipeline, const DescriptorPlan& plan) const {
         return layout_ == pipeline.layout && &plan_ == &plan;
     }
@@ -39,12 +40,14 @@ private:
         VkSampler sampler{};
         std::optional<ImageView> source;
         std::unique_ptr<Target> target;
+        VkImageView view{};
         VkDescriptorSet set{};
         u32 binding{};
         bool dirty{};
     };
 
-    void Upload(Buffers& buffers, VkCommandBuffer commands, Sample& sample, const SampledImage& image);
+    void SetSampler(Sample& sample, const SamplerDescription& description);
+    void Upload(Buffers& buffers, VkCommandBuffer commands, Sample& sample, const ImageView& image);
     Device& device_;
     const DescriptorPlan& plan_;
     VkPipelineLayout layout_{};

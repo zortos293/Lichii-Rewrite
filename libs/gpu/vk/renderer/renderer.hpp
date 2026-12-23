@@ -90,6 +90,7 @@ private:
     std::unique_ptr<Buffers> buffers_;
     std::unique_ptr<Pipelines> pipelines_;
     std::map<ProgramKey, Stages> programs_;
+    Target null_sample_{*device_};
     std::unique_ptr<Descriptors> descriptors_;
     CheckedMapping mapping_;
     VkCommandPool pool_{};
