@@ -9,6 +9,15 @@
 namespace lichii::host::audio {
 namespace {
 
+void RegisterWorkerCleanup() {
+    struct Cleanup {
+        ~Cleanup() { SDL_CleanupTLS(); }
+    };
+    if (!SDL_IsMainThread()) {
+        thread_local Cleanup cleanup;
+    }
+}
+
 SDL_AudioDeviceID FindDevice(std::string_view name) {
     if (name == "auto") {
         return SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
@@ -86,6 +95,7 @@ std::unique_ptr<Output> System::Open(std::string_view device) const {
     if (!initialized_) {
         return {};
     }
+    RegisterWorkerCleanup();
     const auto id = FindDevice(device);
     if (!id) {
         Log(LogLevel::Warning, "Audio", "No matching playback device");
@@ -103,6 +113,7 @@ std::unique_ptr<Output> System::Open(std::string_view device) const {
 
 Output::~Output() {
     if (stream_) {
+        RegisterWorkerCleanup();
         SDL_DestroyAudioStream(stream_);
     }
 }
