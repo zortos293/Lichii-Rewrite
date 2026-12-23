@@ -322,8 +322,9 @@ TEST_CASE("ExeFS resolves a single defined function across NSO modules before ma
             Put(provider, symbol + 8, 5);
         }
         SECTION("Function extends into executable padding") {
-            Put(provider, 0x18, 8);
-            Put(provider, symbol + 16, 8);
+            options.memory.minimum_host_page = kUnit;
+            Put(provider, 0x18, kUnit - 4);
+            Put(provider, symbol + 16, kUnit - 4);
         }
         SECTION("Symbol table extends into data") {
             Put(provider, 0x98, kUnit - 24);
