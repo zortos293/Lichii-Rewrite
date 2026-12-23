@@ -76,8 +76,8 @@ struct Guest::Run {
 Guest::Guest() = default;
 Guest::~Guest() = default;
 
-std::optional<Fatal> Guest::Start(const Boot& boot,
-                                  std::shared_ptr<os::service::ServiceRegistry> services) try {
+std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service::ServiceRegistry> services,
+                                  GuestOptions options) try {
     if (run_) {
         return Fatal{FatalKind::EmulatorError, "Guest already running", {}};
     }
@@ -104,6 +104,10 @@ std::optional<Fatal> Guest::Start(const Boot& boot,
     }
     amberlith_ = size == 3950232 && picosha2::hash256_hex_string(source_) ==
                                         "ffc37a1fc0d219eafcfe3fc857f356e3364307360f660b2c55ad01c314687b52";
+    if (options.require_amberlith && !amberlith_) {
+        return Fatal{FatalKind::CannotLoad, "Expected the pinned Amberlith NRO (21c75b5)", {}};
+    }
+    memory_gb_ = options.memory_gb;
     return StartImage(std::move(services));
 } catch (const std::filesystem::filesystem_error& error) {
     return Fatal{FatalKind::CannotLoad, "Invalid NRO path", error.code().message()};
@@ -127,7 +131,8 @@ std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegis
     if (!services) {
         return Fatal{FatalKind::EmulatorError, "Missing guest services", {}};
     }
-    auto loaded = os::loader::LoadNro(source_, {.redirect = Graphics::Redirect()});
+    auto loaded =
+        os::loader::LoadNro(source_, {.memory = {.memory_gb = memory_gb_}, .redirect = Graphics::Redirect()});
     if (!loaded) {
         return Fatal{FatalKind::CannotLoad, std::string{LoadError(loaded.error())}, {}};
     }

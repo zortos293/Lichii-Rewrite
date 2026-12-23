@@ -9,15 +9,45 @@
 #include <thread>
 #include <utility>
 
+#include "session/core/audio.hpp"
 #include "session/core/card.hpp"
 #include "session/core/fake.hpp"
 #include "session/core/guest.hpp"
+#include "session/desktop.hpp"
+#include "settings/store.hpp"
 
 namespace lichii::session {
 namespace {
 
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
+
+struct DesktopBoot {
+    settings::Store overrides;
+    Audio audio;
+    GuestOptions options;
+
+    void Prepare(bool verify) {
+        const auto values = overrides.Values();
+        constexpr std::array<u32, settings::kMemoryNames.size()> sizes{4, 4, 6, 8, 10, 12};
+        options.memory_gb = sizes[std::to_underlying(values.Get<settings::Core>().memory)];
+        options.require_amberlith = verify;
+        audio.Set(values.Get<settings::Audio>());
+        audio.Initialize();
+    }
+
+    void Record(SessionSnapshot& snapshot) const {
+        for (const auto& entry : settings::Descriptions()) {
+            if (!homebrew::Supports(entry.key)) {
+                continue;
+            }
+            const auto resolved = overrides.Inspect(entry.key);
+            if (resolved->value != entry.initial) {
+                snapshot.settings.push_back({std::string(entry.key), settings::ToToml(resolved->value)});
+            }
+        }
+    }
+};
 
 class Session {
 public:
@@ -53,6 +83,9 @@ private:
         if (state_ != SessionState::Idle) {
             return false;
         }
+        if (desktop_) {
+            desktop_->Prepare(card_ != nullptr);
+        }
         boot_ = std::move(boot);
         Transition(SessionState::Loading);
         events_.emplace_back(Progress{ProgressStage::Loading, 0, 1});
@@ -87,6 +120,11 @@ private:
     }
 
     bool Apply(const SetSetting& setting) {
+        if (desktop_) {
+            return state_ == SessionState::Idle && homebrew::Supports(setting.key) &&
+                   setting.value.size() <= 4096 &&
+                   desktop_->overrides.Set(settings::Source::CommandLine, setting.key, setting.value);
+        }
         return !guest_ && state_ != SessionState::Loading && fake_.Set(setting);
     }
 
@@ -112,8 +150,13 @@ private:
     bool Apply(TouchInput) { return false; }
 
     bool Apply(const DebugRequest& request) {
-        if (state_ == SessionState::Idle &&
-            (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
+        if (request.json == homebrew::kDesktop && state_ == SessionState::Idle && pulse_ && !guest_ &&
+            !fake_exit_) {
+            desktop_.emplace();
+            guest_.emplace();
+            events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
+        } else if (state_ == SessionState::Idle &&
+                   (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
             if (request.json == headless::kSelectGuest && !guest_ && !fake_exit_) {
                 guest_.emplace();
             }
@@ -136,22 +179,26 @@ private:
         return true;
     }
 
-    std::optional<Fatal> Load(const Boot& boot) {
+    std::optional<Fatal> Load(const std::optional<Boot>& boot) {
         if (!guest_) {
-            return fake_.Load(boot);
+            return fake_.Load(*boot);
         }
-        if (card_) {
-            return guest_->Start(boot, card_->Services());
+        auto services = card_ ? card_->Services() : std::make_shared<os::service::ServiceRegistry>();
+        if (!card_) {
+            os::service::InstallFamilies(*services);
         }
-        auto services = std::make_shared<os::service::ServiceRegistry>();
-        os::service::InstallFamilies(*services);
-        return guest_->Start(boot, std::move(services));
+        if (desktop_) {
+            desktop_->audio.Start(*services);
+        }
+        if (!boot) {
+            return guest_->Restart(std::move(services));
+        }
+        return guest_->Start(*boot, std::move(services), desktop_ ? desktop_->options : GuestOptions{});
     }
 
     void Run() {
         auto pulse = Clock::now() + 100ms;
         auto frame = Clock::now();
-        bool restarting = false;
         bool completed = false;
         std::unique_lock lock{mutex_};
         for (;;) {
@@ -177,15 +224,17 @@ private:
             } else if (state_ == SessionState::Loading) {
                 const auto boot = std::exchange(boot_, {});
                 lock.unlock();
-                auto error = restarting ? guest_->Restart(card_->Services()) : Load(*boot);
+                auto error = Load(boot);
                 lock.lock();
-                restarting = false;
                 if (state_ != SessionState::Stopping) {
                     if (error) {
                         events_.emplace_back(std::move(*error));
                         StopGame();
                     } else {
                         events_.emplace_back(Progress{ProgressStage::Loading, 1, 1});
+                        if (desktop_) {
+                            events_.emplace_back(guest_->Snapshot());
+                        }
                         Transition(SessionState::Running);
                         awaiting_user_ = !guest_ && boot->user == UserId{};
                         if (awaiting_user_) {
@@ -200,12 +249,19 @@ private:
                     guest_->Join();
                     lock.lock();
                 }
+                if (desktop_) {
+                    desktop_->audio.Stop();
+                }
                 if (completed && card_ && !closing_) {
                     if (auto report = card_->Report(guest_->IsAmberlith())) {
                         events_.emplace_back(std::move(*report));
                     }
                 }
-                events_.emplace_back(guest_ ? guest_->Snapshot() : fake_.Snapshot());
+                auto snapshot = guest_ ? guest_->Snapshot() : fake_.Snapshot();
+                if (desktop_) {
+                    desktop_->Record(snapshot);
+                }
+                events_.emplace_back(std::move(snapshot));
                 Transition(SessionState::Ended);
             } else if (closing_) {
                 return;
@@ -222,7 +278,6 @@ private:
                     const auto reason = error->message + ": " + error->details;
                     events_.emplace_back(
                         DebugReply{headless::kCard, headless::kRelaunch, {reason.begin(), reason.end()}});
-                    restarting = true;
                     Transition(SessionState::Loading);
                     continue;
                 }
@@ -257,6 +312,7 @@ private:
     LxHost host_;
     Pulse pulse_;
     Fake fake_;
+    std::optional<DesktopBoot> desktop_;
     std::optional<Guest> guest_;
     std::unique_ptr<headless::Card> card_;
     std::mutex mutex_;

@@ -2,12 +2,14 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QLocale>
 #include <QStandardPaths>
+#include <QTemporaryFile>
 #include <QTimer>
 
-#include "session/message.hpp"
+#include "session/desktop.hpp"
 #include "session/transport/launcher.hpp"
 #include "settings/store.hpp"
 
@@ -88,15 +90,12 @@ QVariantMap Describe(const Description& entry, const Resolved& current, Source l
     const QString source = current.source == Source::Game     ? "Game override"
                            : current.source == Source::Global ? "Global"
                                                               : "Default";
-    const QString timing = entry.apply == Apply::Now        ? "Immediately"
-                           : entry.apply == Apply::NextGame ? "Next launch"
-                                                            : "After restart";
     return {{"key", Text(entry.key)},
             {"group", Text(entry.Group())},
             {"name", Text(entry.Name()).replace('_', ' ')},
             {"source", source},
             {"resettable", current.source == layer},
-            {"timing", timing},
+            {"supported", homebrew::Supports(entry.key)},
             {"value", Format(current.value)},
             {"initial", Format(entry.initial)},
             {"choices", choices},
@@ -107,21 +106,30 @@ QVariantMap Describe(const Description& entry, const Resolved& current, Source l
 QString FailureMessage(Exit exit) {
     switch (exit.reason) {
     case Reason::Hung:
-        return "The test core stopped responding and was closed.";
+        return "The worker stopped responding and was closed.";
     case Reason::Exited:
-        return QString("The test core exited unexpectedly (code %1).").arg(exit.code);
+        return QString("The worker exited unexpectedly (code %1).").arg(exit.code);
     case Reason::Signal:
-        return QString("The test core crashed (signal %1).").arg(exit.code);
+        return QString("The worker crashed (signal %1).").arg(exit.code);
     case Reason::VersionMismatch:
-        return "The test core and desktop versions differ.";
+        return "The worker and desktop versions differ.";
     case Reason::ProtocolError:
-        return "The test core sent an invalid message.";
+        return "The worker sent an invalid message.";
     case Reason::LaunchFailed:
         return "Could not launch lichii-run. Check your installation.";
     case Reason::Normal:
         return {};
     }
     std::unreachable();
+}
+
+bool Publish(const QString& path, const QByteArray& report) {
+    QTemporaryFile file(path + ".XXXXXX");
+    if (!file.open() || file.write(report) != report.size() || !file.flush() || !file.rename(path)) {
+        return false;
+    }
+    file.setAutoRemove(false);
+    return true;
 }
 
 class Worker : public QObject {
@@ -132,11 +140,19 @@ public:
         connect(poll_, &QTimer::timeout, this, [this] {
             if (client_->Poll()) {
                 Finish();
+            } else if (deadline_.hasExpired()) {
+                error_ = pending_ ? "The worker did not confirm a real guest." : "Amberlith timed out.";
+                Finish();
             }
         });
     }
 
-    void Scan(QUrl folder) {
+    void Scan(QUrl folder, bool fake) {
+        fake_ = fake;
+        if (folder.isEmpty() && !fake) {
+            Q_EMIT Scanned({}, {});
+            return;
+        }
         if (folder.isEmpty()) {
             folder = QUrl::fromLocalFile(QCoreApplication::applicationDirPath() + "/samples");
         }
@@ -146,7 +162,8 @@ public:
             return;
         }
         QVariantList games;
-        for (const auto& file : dir.entryInfoList({"*.bin"}, QDir::Files, QDir::Name | QDir::IgnoreCase)) {
+        const QStringList filters{fake ? "*.bin" : "*.nro"};
+        for (const auto& file : dir.entryInfoList(filters, QDir::Files, QDir::Name | QDir::IgnoreCase)) {
             games.append(QVariantMap{{"name", file.completeBaseName()},
                                      {"art", games.size()},
                                      {"path", file.absoluteFilePath()},
@@ -178,7 +195,11 @@ public:
         Q_EMIT Configured(rows, {});
     }
 
-    void Start(QString path, QString fault) {
+    void Start(QString path, QString fault, QString report) {
+        if (!report.isEmpty() && (fake_ || QFileInfo::exists(report))) {
+            Q_EMIT Finished("Amberlith needs a real worker and a new output file.", {});
+            return;
+        }
         auto store = Load(path);
         if (!store) {
             Q_EMIT Finished(Problem(store.error()), {});
@@ -200,25 +221,26 @@ public:
             return;
         }
         client_ = std::move(*launched);
-        fault_ = fault;
+        fault_ = std::move(fault);
+        report_path_ = std::move(report);
+        pending_.emplace(Boot{path.toStdString(), 0, {}}, std::move(*store));
+        deadline_ = QDeadlineTimer(5000);
         poll_->start(50);
-        if (!Send(SetSurface{LX_SURFACE_OWN_WINDOW, 1280, 720, 1, 0})) {
-            return;
+        if (fake_) {
+            BootPending();
+        } else {
+            Send(DebugRequest{homebrew::kSelect, homebrew::kDesktop});
         }
-        for (const auto& entry : Descriptions()) {
-            auto resolved = store->Inspect(entry.key);
-            if (resolved->source != Source::Default &&
-                !Send(SetSetting{std::string(entry.key), ToToml(resolved->value)})) {
-                return;
-            }
-        }
-        Send(Boot{path.toStdString(), 0, {}});
     }
 
     void Stop() {
         if (client_ && !stopping_) {
             stopping_ = true;
-            Send(session::Stop{});
+            if (pending_) {
+                Finish();
+            } else {
+                Send(session::Stop{});
+            }
         }
     }
 
@@ -226,9 +248,42 @@ Q_SIGNALS:
     void Scanned(QVariantList games, QString error);
     void Configured(QVariantList rows, QString error);
     void Running();
+    void Metadata(QString title, QString build);
+    void Resuming(int launch);
     void Finished(QString error, QVariantMap recorded);
 
 private:
+    struct Pending {
+        Boot boot;
+        Store store;
+    };
+
+    void BootPending() {
+        auto launch = std::exchange(pending_, {});
+        deadline_ = QDeadlineTimer(QDeadlineTimer::Forever);
+        if (fake_ && !Send(SetSurface{LX_SURFACE_OWN_WINDOW, 1280, 720, 1, 0})) {
+            return;
+        }
+        if (!report_path_.isEmpty()) {
+            deadline_ = QDeadlineTimer(15 * 60 * 1000);
+            const auto mode = QByteArray("quick notime cpu fs kernel service\n").toHex().toStdString();
+            if (!Send(DebugRequest{homebrew::kCard, homebrew::kModePrefix + mode + "\"}"})) {
+                return;
+            }
+        }
+        for (const auto& entry : Descriptions()) {
+            if (!fake_ && !homebrew::Supports(entry.key)) {
+                continue;
+            }
+            auto resolved = launch->store.Inspect(entry.key);
+            if (resolved->source != Source::Default &&
+                !Send(SetSetting{std::string(entry.key), ToToml(resolved->value)})) {
+                return;
+            }
+        }
+        Send(launch->boot);
+    }
+
     static void Receive(void* user, const u8* data, size_t size) {
         auto* self = static_cast<Worker*>(user);
         auto message = DecodeToFrontend({data, size});
@@ -243,9 +298,18 @@ private:
     }
 
     void Handle(const ToFrontend& event) {
-        if (const auto* request = std::get_if<AppletRequest>(&event); request && !stopping_) {
+        if (pending_) {
+            const auto* reply = std::get_if<DebugReply>(&event);
+            if (!reply || reply->id != homebrew::kSelect || reply->json != homebrew::kReal ||
+                !reply->attachment.empty()) {
+                error_ = "The worker did not confirm a real guest.";
+                Finish();
+                return;
+            }
+            BootPending();
+        } else if (const auto* request = std::get_if<AppletRequest>(&event); request && !stopping_) {
             Send(AppletAnswer{request->id, AppletCancelled{}});
-        } else if (std::holds_alternative<FrameStats>(event) && !playing_ && !stopping_) {
+        } else if (fake_ && std::holds_alternative<FrameStats>(event) && !playing_ && !stopping_) {
             playing_ = true;
             Q_EMIT Running();
             if (!fault_.isEmpty()) {
@@ -255,21 +319,42 @@ private:
         } else if (const auto* fatal = std::get_if<Fatal>(&event)) {
             error_ = Text(fatal->message);
         } else if (const auto* snapshot = std::get_if<SessionSnapshot>(&event)) {
+            if (!fake_ && !snapshot->build_ids.empty()) {
+                Q_EMIT Metadata(snapshot->title_name == "Homebrew" ? QString{} : Text(snapshot->title_name),
+                                Text(snapshot->build_ids.front()));
+            }
             for (const auto& [key, value] : snapshot->settings) {
                 recorded_.insert(Text(key), Text(value));
             }
-        } else if (const auto* state = std::get_if<State>(&event);
-                   state && state->state == SessionState::Ended) {
-            Finish();
+        } else if (const auto* reply = std::get_if<DebugReply>(&event); reply && !report_path_.isEmpty()) {
+            if (reply->id == homebrew::kCard && reply->json == homebrew::kRelaunch && report_.isEmpty()) {
+                Q_EMIT Resuming(++launch_);
+            } else if (reply->id == homebrew::kCard && reply->json == homebrew::kReport &&
+                       report_.isEmpty() && !reply->attachment.empty()) {
+                report_ = QByteArray(reinterpret_cast<const char*>(reply->attachment.data()),
+                                     static_cast<qsizetype>(reply->attachment.size()));
+            } else {
+                error_ = "Unexpected Amberlith response.";
+                Finish();
+            }
+        } else if (const auto* state = std::get_if<State>(&event)) {
+            if (state->state == SessionState::Running && !fake_ && !stopping_) {
+                playing_ = true;
+                Q_EMIT Running();
+            } else if (state->state == SessionState::Ended) {
+                Finish();
+            }
         }
     }
 
     bool Send(const ToEmulator& message) {
         const auto bytes = Encode(message);
-        if (bytes && client_->Send(*bytes) == LX_OK) {
+        const auto status = bytes ? client_->Send(*bytes) : LX_BAD_MESSAGE;
+        if (status == LX_OK || (status == LX_REFUSED && std::holds_alternative<session::Stop>(message))) {
             return true;
         }
-        error_ = "The test core refused a request.";
+        error_ =
+            pending_ ? "This worker does not support real desktop boot." : "The worker refused a request.";
         Finish();
         return false;
     }
@@ -279,14 +364,29 @@ private:
         client_.reset();
         ++generation_;
         poll_->stop();
-        playing_ = stopping_ = false;
         if (exit.reason != Reason::Normal) {
             error_ = FailureMessage(exit);
+        } else if (!stopping_ && error_.isEmpty() && !report_path_.isEmpty()) {
+            if (report_.isEmpty()) {
+                error_ = "Amberlith did not produce a complete report.";
+            } else if (!Publish(report_path_, report_)) {
+                error_ = "Could not save the Amberlith report.";
+            }
         }
+        pending_.reset();
+        report_.clear();
+        launch_ = 1;
+        playing_ = stopping_ = false;
         Q_EMIT Finished(std::exchange(error_, {}), std::exchange(recorded_, {}));
     }
 
     QTimer* poll_ = new QTimer(this);
+    QDeadlineTimer deadline_;
+    std::optional<Pending> pending_;
+    bool fake_{};
+    QString report_path_;
+    QByteArray report_;
+    int launch_ = 1;
     u64 generation_{};
     bool playing_{};
     bool stopping_{};
@@ -309,6 +409,8 @@ Desktop::Desktop() {
     connect(worker, &Worker::Scanned, this, &Desktop::scanned);
     connect(worker, &Worker::Configured, this, &Desktop::configured);
     connect(worker, &Worker::Running, this, &Desktop::running);
+    connect(worker, &Worker::Metadata, this, &Desktop::metadata);
+    connect(worker, &Worker::Resuming, this, &Desktop::resuming);
     connect(worker, &Worker::Finished, this, &Desktop::finished);
     thread_.start();
 }

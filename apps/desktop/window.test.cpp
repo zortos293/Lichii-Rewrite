@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <vector>
+
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -13,6 +16,34 @@
 #include "settings/store.hpp"
 
 namespace {
+
+constexpr quint32 kExit = 0xd40000e1;
+constexpr quint32 kBreak = 0xd4200000;
+constexpr quint32 kLoop = 0x14000000;
+
+QByteArray Homebrew(std::initializer_list<quint32> code) {
+    constexpr quint32 segment = 65536;
+    constexpr quint32 image = 3 * segment;
+    constexpr quint32 assets = 0x38;
+    constexpr quint32 nacp = 0x4000;
+    std::vector<quint32> words((image + assets + nacp) / 4);
+    words[0] = 0x14000020;
+    words[0x10 / 4] = 0x304f524e;
+    words[0x18 / 4] = image;
+    for (quint32 i = 0; i < 3; ++i) {
+        words[0x20 / 4 + 2 * i] = i * segment;
+        words[0x24 / 4 + 2 * i] = segment;
+    }
+    words[0x38 / 4] = segment;
+    words[0x40 / 4] = 0x12ab;
+    std::ranges::copy(code, words.begin() + 0x80 / 4);
+    words[image / 4] = 0x54455341;
+    words[(image + 0x18) / 4] = assets;
+    words[(image + 0x20) / 4] = nacp;
+    QByteArray bytes(reinterpret_cast<const char*>(words.data()), image + assets + nacp);
+    bytes.replace(image + assets, 9, "Test name");
+    return bytes;
+}
 
 class Preview {
 public:
@@ -35,9 +66,12 @@ public:
         return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
     }
 
-    bool Open(QString fault = {}) {
+    bool Open(bool fake, QString fault = {}, QString report = {}) {
         engine_ = std::make_unique<QQmlApplicationEngine>();
-        engine_->setInitialProperties({{"folder", QUrl::fromLocalFile(files_.path())}, {"fault", fault}});
+        engine_->setInitialProperties({{"folder", QUrl::fromLocalFile(files_.path())},
+                                       {"fake", fake},
+                                       {"fault", fault},
+                                       {"report", report}});
         engine_->loadFromModule("Lichii.Desktop", "Main");
         window = qobject_cast<QQuickWindow*>(engine_->rootObjects().value(0));
         return window && QTest::qWaitForWindowExposed(window);
@@ -97,7 +131,7 @@ private slots:
         QVERIFY(ui.File("Alpine.bin"));
         QVERIFY(ui.File("Blue Hour.bin"));
         QVERIFY(ui.File("ignore.txt"));
-        QVERIFY(ui.Open());
+        QVERIFY(ui.Open(true));
         auto* window = ui.window;
         window->resize(740, 500);
         auto* library = ui.Item("library");
@@ -162,7 +196,7 @@ private slots:
 
     void RefreshAndSendTypedValues() {
         Preview ui;
-        QVERIFY(ui.Open());
+        QVERIFY(ui.Open(true));
         auto* window = ui.window;
         QTRY_VERIFY(!window->property("scanning").toBool());
         QCOMPARE(ui.Item("library")->property("count").toInt(), 0);
@@ -205,7 +239,7 @@ private slots:
 
     void CloseWaitsForSave() {
         Preview ui;
-        QVERIFY(ui.Open());
+        QVERIFY(ui.Open(true));
         ui.Click("globalSettings");
         auto* panel = ui.Item("preferences");
         QTRY_VERIFY(panel->isVisible() && !panel->property("saving").toBool());
@@ -222,7 +256,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(ui.Item("save"), "clicked"));
         QVERIFY(!ui.window->close());
         QTRY_VERIFY(!ui.window->isVisible());
-        QVERIFY(ui.Open());
+        QVERIFY(ui.Open(true));
         ui.Click("globalSettings");
         QTRY_VERIFY(!ui.Item("preferences")->property("saving").toBool());
         ui.Item("settingsFilter")->setProperty("text", "audio.volume");
@@ -242,7 +276,7 @@ private slots:
         QFETCH(QString, expected);
         Preview ui;
         QVERIFY(ui.File("Test.bin", fault.toUtf8()));
-        QVERIFY(ui.Open(fault));
+        QVERIFY(ui.Open(true, fault));
         auto* window = ui.window;
         QTRY_VERIFY(ui.Item("library")->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Return);
@@ -264,6 +298,123 @@ private slots:
         window->close();
         QTRY_VERIFY(!window->isVisible());
         QCOMPARE(ui.Phase(), "idle");
+    }
+
+    void RealGuestLifecycle() {
+        Preview ui;
+        QVERIFY(ui.File("Fake.bin"));
+        QVERIFY(ui.File("First.nro", Homebrew({kBreak})));
+        QVERIFY(ui.Open(false));
+        QTRY_COMPARE(ui.Item("library")->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "launch"));
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "stop"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("status").toString(), "Homebrew stopped", 15000);
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("problem").toString(), "Guest breakpoint", 15000);
+        QCOMPARE(ui.Phase(), "idle");
+        QCOMPARE(ui.window->property("guestName").toString(), "Test name");
+        QVERIFY(ui.window->property("buildId").toString().startsWith("AB12"));
+        QVERIFY(ui.File("First.nro", Homebrew({kLoop})));
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.Phase(), "running", 15000);
+        QVERIFY(ui.window->property("problem").toString().isEmpty());
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("status").toString(), "Homebrew stopped", 15000);
+        QVERIFY(ui.File("First.nro", Homebrew({kExit})));
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("status").toString(), "Homebrew exited", 15000);
+        QCOMPARE(ui.Phase(), "idle");
+        QVERIFY(ui.File("First.nro"));
+        ui.Click("launch");
+        QTRY_VERIFY_WITH_TIMEOUT(ui.window->property("problem").toString().contains("NRO"), 15000);
+        QCOMPARE(ui.Phase(), "idle");
+    }
+
+    void RealGuestOverrides() {
+        Preview ui;
+        QVERIFY(ui.File("A.nro", Homebrew({kExit})));
+        QVERIFY(ui.File("B.nro", Homebrew({kExit})));
+        QVERIFY(ui.Open(false));
+        QTRY_COMPARE(ui.Item("library")->property("count").toInt(), 2);
+        auto* panel = ui.Item("preferences");
+        auto* filter = ui.Item("settingsFilter");
+        auto* value = ui.Item("value");
+        ui.Click("globalSettings");
+        QTRY_VERIFY(!panel->property("saving").toBool());
+        filter->setProperty("text", "audio.volume");
+        QTRY_COMPARE(value->property("text").toString(), "100");
+        value->setProperty("text", "50");
+        ui.Click("save");
+        QTRY_COMPARE(panel->property("feedback").toString(), "Saved");
+        filter->setProperty("text", "core.speed_limit");
+        QTRY_COMPARE(value->property("text").toString(), "100");
+        value->setProperty("text", "80");
+        ui.Click("save");
+        QTRY_VERIFY(!panel->property("saving").toBool());
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        ui.Click("gameSettings");
+        QTRY_VERIFY(!panel->property("saving").toBool());
+        filter->setProperty("text", "audio.volume");
+        QTRY_COMPARE(value->property("text").toString(), "50");
+        value->setProperty("text", "90");
+        ui.Click("save");
+        QTRY_COMPARE(panel->property("feedback").toString(), "Saved");
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.Recorded("audio.volume"), "90", 15000);
+        QVERIFY(ui.Recorded("core.speed_limit").isEmpty());
+        ui.Item("search")->setProperty("text", "B");
+        QTRY_COMPARE(ui.Item("library")->property("count").toInt(), 1);
+        QTRY_VERIFY(ui.window->property("guestName").toString().isEmpty());
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.Recorded("audio.volume"), "50", 15000);
+    }
+
+    void GuestReadsMemoryOverride() {
+        Preview ui;
+        const auto require_over_four_gib =
+            Homebrew({0x528000c1, 0x128fffc2, 0xd2800003, 0xd4000521, 0x35000060, 0xb6000041, kExit, kBreak});
+        QVERIFY(ui.File("Memory.nro", require_over_four_gib));
+        QVERIFY(ui.Open(false));
+        QTRY_COMPARE(ui.Item("library")->property("count").toInt(), 1);
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("problem").toString(), "Guest breakpoint", 15000);
+        ui.Click("gameSettings");
+        auto* panel = ui.Item("preferences");
+        QTRY_VERIFY(!panel->property("saving").toBool());
+        ui.Item("settingsFilter")->setProperty("text", "core.memory");
+        auto* choice = ui.Item("choice");
+        QTRY_COMPARE(choice->property("currentText").toString(), "auto");
+        choice->forceActiveFocus();
+        QTest::keyClick(ui.window, Qt::Key_Down);
+        QTest::keyClick(ui.window, Qt::Key_Down);
+        QTRY_COMPARE(choice->property("currentText").toString(), "gib6");
+        ui.Click("save");
+        QTRY_COMPARE(panel->property("feedback").toString(), "Saved");
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.Recorded("core.memory"), "\"gib6\"", 15000);
+        QCOMPARE(ui.window->property("status").toString(), "Homebrew exited");
+    }
+
+    void NoSyntheticReport() {
+        Preview ui;
+        QTemporaryDir output;
+        const auto path = output.filePath("report.jsonl");
+        QVERIFY(ui.File("Amberlith.nro", Homebrew({kExit})));
+        QVERIFY(ui.Open(false, {}, path));
+        QTRY_COMPARE(ui.Item("library")->property("count").toInt(), 1);
+        ui.Click("launch");
+        QTRY_VERIFY_WITH_TIMEOUT(ui.window->property("problem").toString().contains("Amberlith"), 15000);
+        QVERIFY(!QFile::exists(path));
+        QFile existing(path);
+        QVERIFY(existing.open(QIODevice::WriteOnly));
+        QCOMPARE(existing.write("old"), 3);
+        existing.close();
+        ui.Click("launch");
+        QTRY_VERIFY(ui.window->property("problem").toString().contains("new output file"));
+        QVERIFY(existing.open(QIODevice::ReadOnly));
+        QCOMPARE(existing.readAll(), QByteArray("old"));
     }
 };
 

@@ -17,14 +17,16 @@ public:
     ~Desktop() override;
 
 Q_SIGNALS:
-    void scan(QUrl folder);
+    void scan(QUrl folder, bool fake);
     void configure(QString path, QString key, QString input, bool reset);
-    void start(QString path, QString fault);
+    void start(QString path, QString fault, QString report);
     void stop();
 
     void scanned(QVariantList games, QString error);
     void configured(QVariantList rows, QString error);
     void running();
+    void metadata(QString title, QString build);
+    void resuming(int launch);
     void finished(QString error, QVariantMap recorded);
 
 private:

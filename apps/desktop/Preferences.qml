@@ -6,6 +6,7 @@ import QtQuick.Layouts
 RowLayout {
     id: panel
     required property Desktop backend
+    required property bool fake
     required property int gap
     property bool saving: false
     property string path
@@ -180,7 +181,8 @@ RowLayout {
             }
             Text {
                 Layout.fillWidth: true
-                text: (panel.setting?.source ?? "") + "   /   " + (panel.setting?.timing ?? "")
+                text: (panel.setting?.source ?? "") + "   /   " + (panel.fake ? "Recorded only"
+                    : panel.setting?.supported ? "Next launch" : "Saved only")
                 color: "#ffab9c"
                 font.pixelSize: 15
             }
@@ -262,7 +264,11 @@ RowLayout {
             Item { Layout.fillHeight: true }
             Text {
                 Layout.fillWidth: true
-                text: "The fake core only records overrides when you start a test."
+                text: panel.fake ? "The fake core only records overrides when you start a test."
+                    : !panel.setting?.supported ? "Homebrew does not use this setting yet."
+                    : panel.setting.key === "audio.engine" ? "Use Auto or SDL3 for output. Null and Cubeb are silent."
+                    : panel.setting.key === "audio.sound" ? "Surround uses stereo output."
+                    : "Changes take effect next time you start homebrew."
                 wrapMode: Text.Wrap
                 font.pixelSize: 14
                 color: "#aaa9ba"
