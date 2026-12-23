@@ -1,0 +1,218 @@
+#include "gpu/vk/renderer/renderer.hpp"
+
+#include "os/kernel/memory/memory.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstring>
+#include <limits>
+
+#include "stream.frag.inc"
+#include "stream.vert.inc"
+
+namespace lichii::gpu::vk {
+namespace {
+
+constexpr u64 kBase = 0x400000, kOffset = 64, kTarget = 1024;
+constexpr PoolId kPool{1};
+constexpr u32 kWidth = 16, kHeight = 8;
+constexpr Program kProgram{ProgramKey{7}, {}};
+using Vertex = std::array<f32, 10>;
+constexpr std::array kVertices{
+    Vertex{},
+    Vertex{0, -1, -1, 0.25f, 1, 0, 1, 1, 1, 1},
+    Vertex{0, 1, -1, 0.25f, 1, 0, 1, 1, 1, 1},
+    Vertex{0, -1, 1, 0.25f, 1, 0, 1, 1, 1, 1},
+};
+
+struct Scene {
+    std::unique_ptr<os::memory::Arena> arena = os::memory::Arena::Create(32, {.direct_cpu = true});
+    std::unique_ptr<VulkanRenderer> gpu;
+    std::array<VertexStream, 1> streams{VertexStream{0, {}, sizeof(Vertex), {}}};
+    std::array<Attribute, 3> attributes{Attribute{0, 0, 4, Format::Rgb32Float},
+                                        Attribute{1, 0, 16, Format::Rg32Float},
+                                        Attribute{2, 0, 24, Format::Rgba32Float}};
+    Viewport viewport{0, 0, kWidth, kHeight, 0.25f, 0.75f, Rect{2, 1, 11, 5}};
+    std::optional<ColorTarget> color;
+    DrawState state{.submission = {},
+                    .bindings = {kProgram, {}},
+                    .streams = streams,
+                    .attributes = attributes,
+                    .colors = {&color, 1},
+                    .viewports = {&viewport, 1},
+                    .raster = {.cull = Cull::Back, .clockwise = true}};
+    Direct draw{3, 1};
+
+    Scene() {
+        REQUIRE(arena);
+        const auto page = arena->HostPage();
+        REQUIRE(arena->Map(kBase, page, os::MemoryType::Normal, os::MemoryPermission::ReadWrite).Ok());
+        auto opened = Device::OpenHeadless();
+        REQUIRE(opened);
+        REQUIRE((*opened)->Caps().driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE);
+        auto renderer = VulkanRenderer::Create(
+            std::move(*opened), memory::Tracker::Create({arena->CpuBase(), 32}, page),
+            [&](GuestRange range) { return std::span{arena->CpuBase() + range.address, range.size}; });
+        REQUIRE(renderer);
+        gpu = std::move(*renderer);
+        gpu->Map(kPool, {kBase, page});
+        const auto stage = [](std::span<const u32> words) {
+            return shader::Translated{{words.begin(), words.end()}, {}};
+        };
+        REQUIRE(gpu->RegisterGraphics(kProgram, stage(kVertex), stage(kFragment), 0));
+        REQUIRE(gpu->WillWrite({kBase + kOffset, sizeof(kVertices)}));
+        std::memcpy(arena->CpuBase() + kBase + kOffset, kVertices.data(), sizeof(kVertices));
+        streams[0].buffer = Resolve(kOffset, sizeof(kVertices));
+        color = ColorTarget{{Resolve(kTarget, kWidth * kHeight * 4),
+                             Format::Rgba8Unorm,
+                             {kWidth, kHeight},
+                             Linear{kWidth * 4}}};
+    }
+
+    BufferRange Resolve(u64 offset, u64 size) {
+        const auto result = gpu->Resolve(kPool, offset, size);
+        REQUIRE(result);
+        return *result;
+    }
+
+    void Render() {
+        gpu->Draw(state, {Topology::Triangles, draw});
+        gpu->LandWrites({});
+        if (gpu->Failure()) {
+            FAIL(gpu->Failure()->operation << ": " << gpu->Failure()->result);
+        }
+    }
+
+    void CheckPixels(u32 inside) {
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kWidth; ++x) {
+                CAPTURE(x, y);
+                const auto row = viewport.height > 0 ? y : kHeight - 1 - y;
+                const bool covered = x >= 2 && x < 13 && y >= 1 && y < 6 && x + 2 * row < 15;
+                CHECK(arena->Read<u32>(kBase + kTarget + 4 * (y * kWidth + x)) == (covered ? inside : 0));
+            }
+        }
+    }
+};
+
+TEST_CASE("Pool-backed attributes feed the signed viewport, scissor and depth range") {
+    Scene scene;
+    SECTION("positive height") {}
+    SECTION("negative height") {
+        scene.viewport.y = kHeight;
+        scene.viewport.height = -float(kHeight);
+        scene.state.raster.clockwise = false;
+    }
+    SECTION("unchanged winding culls the reflected triangle") {
+        scene.viewport.y = kHeight;
+        scene.viewport.height = -float(kHeight);
+        scene.Render();
+        scene.CheckPixels(0);
+        return;
+    }
+    scene.Render();
+    scene.CheckPixels(0xff6000ff);
+}
+
+TEST_CASE("Draws rebind a new range, then pick up a host edit at the same offset") {
+    Scene scene;
+    scene.Render();
+    scene.CheckPixels(0xff6000ff);
+    constexpr auto offset = kOffset + sizeof(kVertices);
+    auto vertices = kVertices;
+    for (const auto red : {0.f, 1.f}) {
+        for (auto& vertex : vertices) {
+            vertex[4] = red;
+            vertex[5] = 1;
+        }
+        REQUIRE(scene.gpu->WillWrite({kBase + offset, sizeof(vertices)}));
+        std::memcpy(scene.arena->CpuBase() + kBase + offset, vertices.data(), sizeof(vertices));
+        scene.streams[0].buffer = scene.Resolve(offset, sizeof(vertices));
+        scene.color->image.storage = scene.Resolve(kTarget, kWidth * kHeight * 4);
+        scene.Render();
+        scene.CheckPixels(red == 0 ? 0xff60ff00 : 0xff60ffff);
+    }
+}
+
+TEST_CASE("Sparse bindings fetch the first instance and keep the pool alive through unmap") {
+    Scene scene;
+    constexpr std::array<f32, 8> kTints{0, 0, 0, 0, 1, 1, 0, 1};
+    constexpr auto offset = kOffset + sizeof(kVertices);
+    REQUIRE(scene.gpu->WillWrite({kBase + offset, sizeof(kTints)}));
+    std::memcpy(scene.arena->CpuBase() + kBase + offset, kTints.data(), sizeof(kTints));
+    const std::array streams{VertexStream{5, scene.Resolve(offset, sizeof(kTints)), 16, 1}, scene.streams[0]};
+    scene.state.streams = streams;
+    scene.attributes[2] = Attribute{2, 5, 0, Format::Rgba32Float};
+    scene.draw.first_instance = 1;
+    scene.gpu->Draw(scene.state, {Topology::Triangles, scene.draw});
+    scene.gpu->Unmap({kBase, scene.arena->HostPage()});
+    REQUIRE_FALSE(scene.gpu->Failure());
+    CHECK_FALSE(scene.gpu->Resolve(kPool, kOffset, sizeof(kVertices)));
+    scene.CheckPixels(0xff0000ff);
+}
+
+TEST_CASE("Malformed or stale vertex fetches cannot issue a draw") {
+    Scene scene;
+    auto& stream = scene.streams[0];
+    SECTION("last component outside the declared range") {
+        stream.buffer = scene.Resolve(kOffset, sizeof(kVertices) - 1);
+    }
+    SECTION("first vertex wraps") {
+        scene.draw.first = ~0u;
+    }
+    SECTION("misaligned pool offset") {
+        stream.buffer = scene.Resolve(kOffset + 1, sizeof(kVertices));
+    }
+    SECTION("misaligned stride") {
+        stream.stride--;
+    }
+    SECTION("misaligned attribute") {
+        scene.attributes[1].offset++;
+    }
+    SECTION("missing stream") {
+        scene.attributes[2].stream = 1;
+    }
+    SECTION("missing shader input") {
+        scene.state.attributes = scene.state.attributes.first(2);
+    }
+    SECTION("integer data for a floating-point shader input") {
+        scene.attributes[2].format = Format::Rgba32Uint;
+    }
+    SECTION("duplicate location") {
+        scene.attributes[2].location = 1;
+    }
+    SECTION("last instance outside the declared range") {
+        stream.instance_divisor = 1;
+        scene.draw.first_instance = 3;
+        scene.draw.instances = 2;
+    }
+    SECTION("unmapped pool") {
+        stream.buffer.pool = PoolId{2};
+    }
+    SECTION("stale generation") {
+        REQUIRE(scene.gpu->WillWrite({kBase + kOffset + 80, 4}));
+    }
+    SECTION("viewport below lower bound") {
+        scene.viewport.y = scene.gpu->Caps().properties.limits.viewportBoundsRange[0];
+        scene.viewport.height = -1;
+    }
+    SECTION("negative viewport begins above the upper bound") {
+        scene.viewport.y = scene.gpu->Caps().properties.limits.viewportBoundsRange[1] + 1;
+        scene.viewport.height = -2;
+    }
+    SECTION("zero viewport height") {
+        scene.viewport.height = 0;
+    }
+    SECTION("scissor exceeds target") {
+        scene.viewport.scissor->height = kHeight;
+    }
+    SECTION("nonfinite height") {
+        scene.viewport.height = -std::numeric_limits<float>::infinity();
+    }
+    scene.gpu->Draw(scene.state, {Topology::Triangles, scene.draw});
+    REQUIRE(scene.gpu->Failure());
+    CHECK_FALSE(scene.gpu->NextCompletion());
+}
+
+} // namespace
+} // namespace lichii::gpu::vk

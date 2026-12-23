@@ -57,7 +57,7 @@ private:
         Pinned<BufferRange> storage;
     };
     struct DescriptorPool {
-        enum class Kind { Texture, Sampler };
+        using Kind = DescriptorKind;
         struct Header {
             u64 serial;
             u32 offset;
@@ -69,6 +69,10 @@ private:
         Kind kind;
         u64 pool;
         PoolId id;
+
+        DescriptorRange Range() const {
+            return {header.serial, id, header.offset, static_cast<u32>(header.count)};
+        }
     };
     struct Window {
         struct Slot {
@@ -90,6 +94,7 @@ private:
     const Sampler* FindSampler(u64 address) const;
     std::expected<SamplerState, Error> ReadSamplerBuilder(u64 address) const;
     Outcome InvokeDescriptor(Function fn, Frame<u64>& frame);
+    const DescriptorPool* FindDescriptors(DescriptorKind kind, u64 address, bool finalize = false) const;
     Result InitializeDescriptors(DescriptorPool::Kind kind, u64 address, u64 backing, i64 offset, i32 count);
     template <class Binding>
     Result DescriptorCall(const Binding& args);

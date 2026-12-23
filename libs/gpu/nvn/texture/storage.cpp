@@ -205,8 +205,8 @@ std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view)
     return surface;
 }
 
-std::expected<std::array<u32, 8>, Error> Textures::Descriptor(u64 address, u64 view, bool image,
-                                                              const Recorder& recorder) const {
+std::expected<TextureDescriptor, Error> Textures::Descriptor(u64 address, u64 view, bool image,
+                                                             const Recorder& recorder) const {
     using V = TextureView;
     const auto* texture = Find(address);
     if (!texture) {
@@ -228,7 +228,8 @@ std::expected<std::array<u32, 8>, Error> Textures::Descriptor(u64 address, u64 v
     }
     const auto target = v->Has(V::kTarget) ? v->target : b.target;
     const auto format = v->Has(V::kFormat) ? PixelFormat(v->format) : parent.format;
-    const auto word = FormatWord(format, v->Has(V::kSwizzle) ? v->swizzle : b.swizzle);
+    const auto swizzle = v->Has(V::kSwizzle) ? v->swizzle : b.swizzle;
+    const auto word = FormatWord(format, swizzle);
     if (!word || (format == Format::D32Float) != (parent.format == Format::D32Float) ||
         (v->Has(V::kMode) && (v->set >> 6) != 0) || parent.levels > 16 ||
         (target != b.target && !(b.target == k2DArray && target == k2D && selection->layer_count == 1))) {
@@ -265,7 +266,13 @@ std::expected<std::array<u32, 8>, Error> Textures::Descriptor(u64 address, u64 v
         tic[4] |= type << 23 | 1u << 27;
         tic[6] = 2u << 23 | 1u << 25;
     }
-    return tic;
+    TextureDescriptor descriptor{tic, {}};
+    if (!image && b.target == k2D && target == k2D && format == parent.format && format != Format::D32Float &&
+        swizzle == TextureBuilder{}.swizzle && !selection->mip && high == last && !layer &&
+        selection->layer_count == parent.layers) {
+        descriptor.sampled = parent;
+    }
+    return descriptor;
 }
 
 } // namespace lichii::gpu::nvn

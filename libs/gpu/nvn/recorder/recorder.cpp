@@ -70,6 +70,9 @@ Cost Count(const BindProgram&) {
 Cost Count(const BindTexture& bind) {
     return bind.stage == kCompute ? Cost{0, 0x10} : Cost{20};
 }
+Cost Count(const SetDescriptorPool&) {
+    return {0};
+}
 Cost Count(const BindBuffer& bind) {
     return bind.stage == kCompute ? Cost{0, 0x18} : Cost{20};
 }

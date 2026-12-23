@@ -123,13 +123,18 @@ struct Builder {
                 bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, range->value});
                 continue;
             }
-            const auto& pin = std::get<BoundResource>(it->second);
+            if (const auto* bind = std::get_if<BindTexture>(&it->second)) {
+                auto texture = Texture(bind->handle);
+                if (!texture || !texture->owner) {
+                    return std::unexpected(MissingResource);
+                }
+                batch.leases.push_back(std::move(texture->owner));
+                bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, texture->value});
+                continue;
+            }
+            const auto& pin = std::get<Pinned<BufferRange>>(it->second);
             batch.leases.push_back(pin.owner);
-            std::visit(
-                [&](const auto& value) {
-                    bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, value});
-                },
-                pin.value);
+            bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, pin.value});
         }
         batch.commands.emplace_back(std::move(command));
         return {};
@@ -163,22 +168,38 @@ struct Builder {
         if (resources.IsVirtual(bind.address, bind.size)) {
             queue.slots[slot] = bind;
         } else {
-            queue.slots[slot] = BoundResource{range->value, std::move(range->owner)};
+            queue.slots[slot] = std::move(*range);
         }
         return {};
+    }
+
+    std::optional<DescriptorRange> Pool(const SetDescriptorPool& selection) const {
+        auto range = recorder.FindDescriptors(selection.kind, selection.address);
+        return range && range->serial == selection.serial ? range : std::nullopt;
+    }
+
+    Status Record(const SetDescriptorPool& selection) {
+        if (!Pool(selection)) {
+            return std::unexpected(MissingResource);
+        }
+        auto& current = selection.kind == DescriptorKind::Texture ? queue.textures : queue.samplers;
+        current = selection;
+        return {};
+    }
+
+    std::optional<Pinned<SampledImage>> Texture(u64 handle) {
+        return resources.Texture(handle, {queue.textures ? Pool(*queue.textures) : std::nullopt,
+                                          queue.samplers ? Pool(*queue.samplers) : std::nullopt});
     }
 
     Status Record(const BindTexture& bind) {
         if (bind.stage < 0 || bind.stage > kCompute || bind.slot < 0 || bind.slot >= 32) {
             return std::unexpected(InvalidCommand);
         }
-        auto texture = resources.Texture(bind.handle);
-        if (!texture || !texture->owner) {
+        if (!resources.ValidTextureHandle(bind.handle)) {
             return std::unexpected(MissingResource);
         }
-        queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] =
-            BoundResource{texture->value, texture->owner};
-        batch.leases.push_back(std::move(texture->owner));
+        queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = bind;
         return {};
     }
 

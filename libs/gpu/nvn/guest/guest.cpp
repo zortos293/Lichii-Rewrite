@@ -195,8 +195,12 @@ Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, 
                 },
                 [this](u64 address) { return FindSync(address); },
                 [this](u64 address) { return FindEvent(address); },
+                [this](DescriptorKind kind, u64 address) {
+                    const auto* pool = FindDescriptors(kind, address);
+                    return pool ? std::optional{pool->Range()} : std::nullopt;
+                },
                 [this](u64 address, i32 stages) { return BindGraphics(address, stages); }},
-      resources_{mappings}, replay_{renderer, resources_}, renderer_{renderer}, display_(display) {}
+      resources_{mappings, memory}, replay_{renderer, resources_}, renderer_{renderer}, display_(display) {}
 
 u64 Guest::Address(Function fn) const {
     if (!code_base_ || code_base_ % 4 || code_base_ > std::numeric_limits<u64>::max() - Code().size_bytes()) {
@@ -386,6 +390,26 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         }
         device_ = DeviceState{args.d.address};
         return give(1);
+    } else if constexpr (fn == DeviceGetTextureHandle || fn == DeviceGetSeparateTextureHandle ||
+                         fn == DeviceGetSeparateSamplerHandle || fn == DeviceGetTexelFetchHandle ||
+                         fn == DeviceGetImageHandle) {
+        if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        u32 texture{}, sampler{};
+        if constexpr (fn == DeviceGetTextureHandle) {
+            texture = static_cast<u32>(args.texture);
+            sampler = static_cast<u32>(args.sampler);
+        } else if constexpr (fn == DeviceGetSeparateSamplerHandle) {
+            sampler = static_cast<u32>(args.id);
+        } else {
+            texture = static_cast<u32>(args.id);
+        }
+        if (texture >= kMaxTextureDescriptors || sampler >= kMaxSamplerDescriptors) {
+            return std::unexpected(Error::InvalidHandle);
+        }
+        constexpr bool alone = fn == DeviceGetSeparateTextureHandle || fn == DeviceGetTexelFetchHandle;
+        return give(texture | (u64{sampler} << 20) | (u64{alone} << 32));
     } else if constexpr (fn == DeviceGetInteger) {
         if (args.d.address && !Device(args.d.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -1049,6 +1073,16 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::DeviceBuilderGetFlags{});
     case DeviceInitialize:
         return route(a64::DeviceInitialize{});
+    case DeviceGetTextureHandle:
+        return route(a64::DeviceGetTextureHandle{});
+    case DeviceGetSeparateTextureHandle:
+        return route(a64::DeviceGetSeparateTextureHandle{});
+    case DeviceGetSeparateSamplerHandle:
+        return route(a64::DeviceGetSeparateSamplerHandle{});
+    case DeviceGetTexelFetchHandle:
+        return route(a64::DeviceGetTexelFetchHandle{});
+    case DeviceGetImageHandle:
+        return route(a64::DeviceGetImageHandle{});
     case DeviceGetInteger:
         return route(a64::DeviceGetInteger{});
     case SetExternalDebuggerEnabledNVX:

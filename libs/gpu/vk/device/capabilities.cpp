@@ -10,6 +10,13 @@ bool Capabilities::MeetsFloor() const {
 }
 
 void Capabilities::Apply(const Quirks& quirks) {
+    custom_border_colors.customBorderColorWithoutFormat = VK_FALSE;
+    if (!custom_border_colors.customBorderColors || !max_custom_border_color_samplers ||
+        quirks.Applies(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) ||
+        quirks.Applies("VK_EXT_custom_border_color.customBorderColors")) {
+        custom_border_colors.customBorderColors = VK_FALSE;
+        max_custom_border_color_samplers = 0;
+    }
     if (quirks.Applies("shaderFloat16")) {
         v12.shaderFloat16 = VK_FALSE;
     }

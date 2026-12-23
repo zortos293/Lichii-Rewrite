@@ -107,6 +107,16 @@ struct BindTexture {
     i32 stage, slot;
     u64 handle;
 };
+enum class DescriptorKind { Texture, Sampler };
+struct DescriptorRange {
+    u64 serial;
+    PoolId pool;
+    u32 offset, count;
+};
+struct SetDescriptorPool {
+    DescriptorKind kind;
+    u64 address, serial;
+};
 struct BindBuffer {
     i32 stage, index;
     u64 address, size;
@@ -161,7 +171,7 @@ using Command =
                  BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
                  SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
                  BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
-                 BindAttributes, BindStreams, BindVertexBuffers, BindProgram>;
+                 BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram>;
 
 enum class Error {
     UnknownFunction,
@@ -177,6 +187,7 @@ using Result = std::expected<u64, Error>;
 using ImageResolver = std::function<std::expected<Pinned<ImageView>, Error>(u64 texture, u64 view)>;
 using SyncResolver = std::function<Sync*(u64 address)>;
 using EventResolver = std::function<const PoolEvent*(u64 address)>;
+using DescriptorResolver = std::function<std::optional<DescriptorRange>(DescriptorKind, u64 address)>;
 using ProgramResolver = std::function<std::expected<BindProgram, Error>(u64 address, i32 stages)>;
 
 struct SnapshotBudget {
@@ -203,9 +214,11 @@ using Refill = std::function<void(Request)>;
 class Recorder {
 public:
     explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {}, SyncResolver sync = {},
-                      EventResolver event = {}, ProgramResolver program = {})
+                      EventResolver event = {}, DescriptorResolver descriptors = {},
+                      ProgramResolver program = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
-          sync_{std::move(sync)}, event_{std::move(event)}, program_{std::move(program)} {}
+          sync_{std::move(sync)}, event_{std::move(event)}, descriptors_{std::move(descriptors)},
+          program_{std::move(program)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -216,6 +229,9 @@ public:
     [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
     [[nodiscard]] Sync* FindSync(u64 address) const { return sync_ ? sync_(address) : nullptr; }
     [[nodiscard]] const PoolEvent* FindEvent(u64 address) const { return event_ ? event_(address) : nullptr; }
+    [[nodiscard]] std::optional<DescriptorRange> FindDescriptors(DescriptorKind kind, u64 address) const {
+        return descriptors_ ? descriptors_(kind, address) : std::nullopt;
+    }
     [[nodiscard]] bool HasBuffers() const { return !buffers_.empty(); }
     void RetireLists() {
         occupied_.clear();
@@ -280,6 +296,7 @@ private:
     ImageResolver image_;
     SyncResolver sync_;
     EventResolver event_;
+    DescriptorResolver descriptors_;
     ProgramResolver program_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;

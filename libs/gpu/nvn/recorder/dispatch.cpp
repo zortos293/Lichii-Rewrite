@@ -384,6 +384,21 @@ Result Recorder::Execute(const Binding& args) {
         } else if constexpr (fn == CommandBufferClearDepthStencil) {
             return Append(buffer,
                           ClearDepthStencil{args.depth, args.depth_mask, args.stencil, args.stencil_mask});
+        } else if constexpr (fn == CommandBufferSetTexturePool || fn == CommandBufferSetSamplerPool) {
+            constexpr auto kind =
+                fn == CommandBufferSetTexturePool ? DescriptorKind::Texture : DescriptorKind::Sampler;
+            const auto address = [&]() -> u64 {
+                if constexpr (fn == CommandBufferSetTexturePool) {
+                    return args.tp.address;
+                } else {
+                    return args.sp.address;
+                }
+            }();
+            const auto range = FindDescriptors(kind, address);
+            if (!range) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            return Append(buffer, SetDescriptorPool{kind, address, range->serial});
         } else if constexpr (fn == CommandBufferBindProgram) {
             const auto bind = program_(args.program.address, args.stages);
             if (!bind) {
@@ -523,6 +538,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
         route(a32::CommandBufferBindProgram{}, a64::CommandBufferBindProgram{});
     }
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
+    route(a32::CommandBufferSetTexturePool{}, a64::CommandBufferSetTexturePool{});
+    route(a32::CommandBufferSetSamplerPool{}, a64::CommandBufferSetSamplerPool{});
     route(a32::CommandBufferBindUniformBuffer{}, a64::CommandBufferBindUniformBuffer{});
     route(a32::CommandBufferBindStorageBuffer{}, a64::CommandBufferBindStorageBuffer{});
     route(a32::CommandBufferUpdateUniformBuffer{}, a64::CommandBufferUpdateUniformBuffer{});

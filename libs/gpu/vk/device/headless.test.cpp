@@ -15,4 +15,35 @@ TEST_CASE("Surface-free devices have a graphics queue but cannot present") {
     CHECK_FALSE((*device)->PresentImage({}, {}));
 }
 
+TEST_CASE("Lavapipe creates a sampler with a typed custom border") {
+    const auto opened = Device::OpenHeadless();
+    REQUIRE(opened);
+    const auto& device = **opened;
+    const auto& caps = device.Caps();
+    REQUIRE(caps.max_custom_border_color_samplers > 0);
+    REQUIRE(caps.custom_border_colors.customBorderColors);
+    CHECK_FALSE(caps.custom_border_colors.customBorderColorWithoutFormat);
+    CHECK(caps.v13.pNext == nullptr);
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT limits{};
+    limits.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT;
+    VkPhysicalDeviceProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &limits;
+    device.Loader().vkGetPhysicalDeviceProperties2(device.Physical(), &properties);
+    CHECK(caps.max_custom_border_color_samplers == limits.maxCustomBorderColorSamplers);
+
+    VkSamplerCustomBorderColorCreateInfoEXT border{};
+    border.sType = VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT;
+    border.customBorderColor = {.float32 = {0, 1, 0, 1}};
+    border.format = VK_FORMAT_R8G8B8A8_UNORM;
+    VkSamplerCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    info.pNext = &border;
+    info.addressModeU = info.addressModeV = info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    info.borderColor = VK_BORDER_COLOR_FLOAT_CUSTOM_EXT;
+    VkSampler sampler{};
+    REQUIRE(device.Api().vkCreateSampler(device.Handle(), &info, nullptr, &sampler) == VK_SUCCESS);
+    device.Api().vkDestroySampler(device.Handle(), sampler, nullptr);
+}
+
 } // namespace lichii::gpu::vk

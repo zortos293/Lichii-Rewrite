@@ -66,6 +66,8 @@ struct Trace final : Renderer, Mappings {
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
     std::vector<BufferRange> draw_buffers;
+    std::vector<SampledImage> sampled;
+    std::vector<std::pair<u32, u32>> sampled_bindings;
     struct Graphics {
         ColorTarget color;
         Raster raster;
@@ -118,7 +120,12 @@ struct Trace final : Renderer, Mappings {
             std::memcpy(pushes.emplace_back().data(), state.bindings.push_constants.data(), 128);
         }
         for (const auto& binding : state.bindings.resources) {
-            draw_buffers.push_back(std::get<BufferRange>(binding.resource));
+            if (const auto* texture = std::get_if<SampledImage>(&binding.resource)) {
+                sampled.push_back(*texture);
+                sampled_bindings.emplace_back(binding.set, binding.binding);
+            } else {
+                draw_buffers.push_back(std::get<BufferRange>(binding.resource));
+            }
         }
     }
     void Dispatch(const DispatchState&) override { FAIL(); }
@@ -2196,6 +2203,336 @@ void MakeDescriptorStorage(Machine& m) {
 }
 
 using Words = std::array<u32, 8>;
+
+TEST_CASE("A64 descriptor handles check each ID before packing the two fields", "[handles]") {
+    Machine m;
+    MakeDescriptorStorage(m);
+    CHECK(m.Call("nvnDeviceGetTextureHandle", {kDevice, 0xabcde, 0x123}) == 0x123abcde);
+    CHECK(m.Call("nvnDeviceGetTextureHandle", {kDevice, 0xfffff, 0xfff}) == 0xffffffff);
+    CHECK(m.Call("nvnDeviceGetSeparateSamplerHandle", {kDevice, 0xfff}) == 0xfff00000);
+    CHECK(m.Call("nvnDeviceGetSeparateTextureHandle", {kDevice, 0xfffff}) == 0x1000fffff);
+    CHECK(m.Call("nvnDeviceGetTexelFetchHandle", {kDevice, 0}) == 0x100000000);
+    CHECK(m.Call("nvnDeviceGetImageHandle", {kDevice, 0xfffff}) == 0xfffff);
+    const auto get = m.Lookup("nvnDeviceGetTextureHandle");
+    for (auto id : {0x100000u, 0xffffffffu}) {
+        m.Run(get, {kDevice, id, 1});
+        CHECK(m.error == Error::InvalidHandle);
+        m.Run(m.Lookup("nvnDeviceGetSeparateTextureHandle"), {kDevice, id});
+        CHECK(m.error == Error::InvalidHandle);
+    }
+    for (auto id : {0x1000u, 0xffffffffu}) {
+        m.Run(get, {kDevice, 1, id});
+        CHECK(m.error == Error::InvalidHandle);
+        m.Run(m.Lookup("nvnDeviceGetSeparateSamplerHandle"), {kDevice, id});
+        CHECK(m.error == Error::InvalidHandle);
+    }
+    m.Run(get, {kDevice + 8, 1, 2});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE("Amberlith NvTexture registers both descriptors and stores the combined handle",
+          "[.amberlith][handles]") {
+    constexpr u64 image = 0x400000, path = 0x100000, stack = kStack - 0x200;
+    constexpr u64 textures = path + 0x63d0, samplers = path + 0x63f0, sampler = path + 0x74d0;
+    Machine m;
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x190000);
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    REQUIRE(m.arena->Map(image, code.size(), T::Code, P::ReadExecute, code).Ok());
+    REQUIRE(m.arena->Map(image + 0x2870000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(m.arena->Map(path, 0x10000, T::Normal, P::ReadWrite).Ok());
+    m.Start(cpu::CodeImage{image, code.size(), {}});
+    m.Initialize();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {textures, kPool, 0x4000, 512}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {samplers, kPool, 0x8000, 512}) == 1);
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 8});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnSamplerInitialize", {sampler, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(path + 0xfc8, m.Lookup("nvnTexturePoolRegisterTexture")));
+    REQUIRE(m.arena->Write(path + 0xfe0, m.Lookup("nvnSamplerPoolRegisterSampler")));
+    REQUIRE(m.arena->Write(path + 0xf68, m.Lookup("nvnDeviceGetTextureHandle")));
+    REQUIRE(m.arena->Write(path + 0x6ad8, std::array<u32, 2>{256, 256}));
+    REQUIRE(m.arena->Write(stack + 0x68, kDevice));
+    REQUIRE(m.arena->Write(stack + 8, kCaller + 4));
+    m.calls.clear();
+    cpu::Registers regs{};
+    regs.pc = image + 0x172d4;
+    regs.sp = stack;
+    regs.x[21] = kFirst;
+    regs.x[24] = regs.x[27] = path;
+    regs.x[25] = path + 0x4000;
+    CHECK(m.RunRegisters(regs) == 0);
+    REQUIRE_FALSE(m.error);
+    CHECK(m.calls == std::vector{Function::TexturePoolRegisterTexture, Function::SamplerPoolRegisterSampler,
+                                 Function::DeviceGetTextureHandle});
+    CHECK(m.arena->Read<u64>(path + 0x76d0) == 0x10000100);
+    CHECK(m.arena->Read<u32>(kStorage + 0x6000) == 0x58d24908);
+    CHECK(m.arena->Read<u32>(kStorage + 0xa000) != 0);
+}
+
+TEST_CASE("A64 draws resolve registered descriptors in queue order and pin submitted snapshots",
+          "[handles]") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    CreateTargets(m);
+    constexpr u64 backing = kPool + 0x200, ta = kPool + 0x400, tb = ta + 32, sa = tb + 32, sb = sa + 32;
+    const auto initialize = [&] {
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {backing, kBuilder}) == 1);
+    };
+    initialize();
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {ta, backing, 0, 32}) == 1);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {tb, backing, 1024, 32}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {sa, backing, 2048, 32}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {sb, backing, 3072, 32}) == 1);
+    m.Call("nvnTexturePoolRegisterTexture", {ta, 7, kFirst, 0});
+    m.Call("nvnTexturePoolRegisterTexture", {tb, 7, kSecond, 0});
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    m.Call("nvnSamplerPoolRegisterSamplerBuilder", {sa, 3, kBuilder});
+    m.Call("nvnSamplerBuilderSetMinMagFilter", {kBuilder, 0, 0});
+    m.Call("nvnSamplerBuilderSetWrapMode", {kBuilder, 5, 6, 7});
+    REQUIRE(m.arena->Write(kReadback + 4096, std::array{0.f, 1.f, 0.f, 1.f}));
+    m.Call("nvnSamplerBuilderSetBorderColor", {kBuilder, kReadback + 4096});
+    m.Call("nvnSamplerPoolRegisterSamplerBuilder", {sb, 3, kBuilder});
+    const auto handle = m.Call("nvnDeviceGetTextureHandle", {kDevice, 7, 3});
+    constexpr std::array layout{Descriptor{{ResourceKind::Texture, 1, 1}, 1, 34}};
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}, layout};
+    const auto target = m.Image(kFirst);
+    REQUIRE(target);
+    m.inputs.color = Pinned<ColorTarget>{{target->value}, target->owner};
+    m.inputs.viewport = Viewport{0, 0, 8, 6, 0, 1, {}};
+    const auto begin = [&] { m.Call("nvnCommandBufferBeginRecording", {kCommand}); };
+    const auto bind = [&](u64 value) { m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, value}); };
+    const auto select = [&](u64 t, u64 s) {
+        m.Call("nvnCommandBufferSetTexturePool", {kCommand, t});
+        m.Call("nvnCommandBufferSetSamplerPool", {kCommand, s});
+    };
+    const auto draw = [&] { m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3}); };
+    const auto end = [&] { return m.Call("nvnCommandBufferEndRecording", {kCommand}); };
+    const auto submit = [&](u64 list, u64 queue = kQueue) {
+        REQUIRE(m.arena->Write(kName + 0x200, list));
+        m.Run(m.Lookup("nvnQueueSubmitCommands"), {queue, 1, kName + 0x200});
+    };
+    SECTION("A handle can be bound before the draw selects its descriptor pools") {
+        begin();
+        bind(handle);
+        select(ta, sa);
+        draw();
+        submit(end());
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 1);
+        CHECK(m.trace.sampled.front().image == m.Image(kFirst)->value);
+    }
+    SECTION("A pool switch affects an already bound slot only on its own queue") {
+        constexpr u64 other = kData + 0x6000;
+        m.Call("nvnTexturePoolRegisterTexture", {ta, 8, kSecond, 0});
+        m.Call("nvnTexturePoolRegisterTexture", {tb, 8, kFirst, 0});
+        const auto decoy = m.Call("nvnDeviceGetTextureHandle", {kDevice, 8, 3});
+        m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+        REQUIRE(m.Call("nvnQueueInitialize", {other, kBuilder}) == 1);
+        begin();
+        select(ta, sa);
+        m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 0, decoy});
+        bind(handle);
+        draw();
+        m.Call("nvnCommandBufferSetTexturePool", {kCommand, tb});
+        draw();
+        m.Call("nvnCommandBufferSetSamplerPool", {kCommand, sb});
+        draw();
+        submit(end());
+        REQUIRE_FALSE(m.error);
+        begin();
+        draw();
+        const auto again = end();
+        submit(again, other);
+        CHECK(m.error == Error::Unsupported);
+        begin();
+        select(ta, sa);
+        bind(handle);
+        submit(end(), other);
+        REQUIRE_FALSE(m.error);
+        submit(again);
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 4);
+        CHECK(m.trace.sampled_bindings == std::vector<std::pair<u32, u32>>(4, {1, 34}));
+        const auto& samples = m.trace.sampled;
+        CHECK(samples[0].image == m.Image(kFirst)->value);
+        CHECK(samples[1].image == m.Image(kSecond)->value);
+        CHECK(samples[0].sampler == samples[1].sampler);
+        CHECK(samples[2].sampler != samples[1].sampler);
+        CHECK(samples[3].sampler == samples[2].sampler);
+        CHECK(samples[3].image == samples[1].image);
+        CHECK(samples[0].description == SamplerDescription{SamplerFilter::Linear, SamplerFilter::Linear});
+        CHECK(samples[2].description == SamplerDescription{.address_u = SamplerAddress::ClampToBorder,
+                                                           .address_v = SamplerAddress::MirroredRepeat,
+                                                           .address_w = SamplerAddress::ClampToEdge,
+                                                           .border_color = {0, 1, 0, 1}});
+    }
+    SECTION("Registration changes are visible to the next submission only") {
+        begin();
+        select(ta, sa);
+        bind(handle);
+        draw();
+        const auto list = end();
+        submit(list);
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnTexturePoolRegisterTexture", {ta, 7, kSecond, 0});
+        m.Call("nvnSamplerPoolRegisterSamplerBuilder", {sa, 3, kBuilder});
+        m.Call("nvnTextureFinalize", {kFirst});
+        m.Call("nvnTextureFinalize", {kSecond});
+        submit(list);
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnMemoryPoolFinalize", {backing});
+        submit(list);
+        REQUIRE(m.error);
+        CHECK_FALSE(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+        m.trace.generation = 9;
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 2);
+        CHECK(m.trace.sampled[0].image.storage == BufferRange{PoolId{1}, 0, 512, 9});
+        CHECK(m.trace.sampled[1].image.storage == BufferRange{PoolId{1}, 4096, 512, 9});
+        CHECK(m.trace.sampled[0].sampler != m.trace.sampled[1].sampler);
+        REQUIRE(m.trace.sampled[0].description);
+        REQUIRE(m.trace.sampled[1].description);
+        CHECK(m.trace.sampled[0].description->min_filter == SamplerFilter::Linear);
+        CHECK(m.trace.sampled[1].description->min_filter == SamplerFilter::Nearest);
+        CHECK(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+    }
+    SECTION("Failed selections, missing registrations and malformed handles do not replace queue state") {
+        begin();
+        m.Run(m.Lookup("nvnCommandBufferSetTexturePool"), {kCommand, sa});
+        CHECK(m.error == Error::InvalidObject);
+        select(ta, sa);
+        bind(handle);
+        submit(end());
+        REQUIRE_FALSE(m.error);
+        for (u64 invalid : {handle | (u64{1} << 40), handle + 1, handle + (1 << 20), handle + 32}) {
+            begin();
+            select(tb, sb);
+            bind(invalid);
+            draw();
+            submit(end());
+            REQUIRE(m.error);
+        }
+        begin();
+        draw();
+        const auto list = end();
+        submit(list);
+        REQUIRE_FALSE(m.error);
+        m.arena->Base()[kReadStorage + 7 * 32] ^= 1;
+        submit(list);
+        REQUIRE(m.error);
+        m.Call("nvnTexturePoolRegisterImage", {ta, 7, kFirst, 0});
+        submit(list);
+        REQUIRE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 1);
+        CHECK(m.trace.sampled.front().image.storage.offset == 0);
+    }
+    SECTION("Neither a new descriptor object nor reused backing can satisfy an old recording") {
+        begin();
+        select(ta, sa);
+        bind(handle);
+        draw();
+        const auto list = end();
+        m.Call("nvnTexturePoolFinalize", {ta});
+        REQUIRE(m.Call("nvnTexturePoolInitialize", {ta, backing, 0, 32}) == 1);
+        m.Call("nvnTexturePoolRegisterTexture", {ta, 7, kFirst, 0});
+        submit(list);
+        REQUIRE(m.error);
+        begin();
+        select(ta, sa);
+        bind(handle);
+        draw();
+        const auto newer = end();
+        m.Call("nvnMemoryPoolFinalize", {backing});
+        initialize();
+        submit(newer);
+        REQUIRE(m.error);
+        m.Drain();
+        CHECK(m.trace.sampled.empty());
+    }
+    SECTION("A closed texture backing cannot be revived by reusing its GPU address") {
+        constexpr u64 storage = 0x100000, object = kPool + 0x600, image = kPool + 0x800;
+        m.trace.pool_spacing = 0x30000;
+        REQUIRE(m.arena->Map(storage, 0x10000, T::Normal, P::ReadWrite).Ok());
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, storage, 0x10000});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {object, kBuilder}) == 1);
+        const auto address = m.Call("nvnMemoryPoolGetBufferAddress", {object});
+        constexpr u64 builder = kBuilder + 0x200;
+        m.Call("nvnTextureBuilderSetDevice", {builder, kDevice});
+        m.Call("nvnTextureBuilderSetDefaults", {builder});
+        m.Call("nvnTextureBuilderSetSize2D", {builder, 8, 8});
+        m.Call("nvnTextureBuilderSetFormat", {builder, 0x25});
+        m.Call("nvnTextureBuilderSetStorage", {builder, object, 0});
+        REQUIRE(m.Call("nvnTextureInitialize", {image, builder}) == 1);
+        m.Call("nvnTexturePoolRegisterTexture", {ta, 7, image, 0});
+        m.Call("nvnTextureFinalize", {image});
+        begin();
+        select(ta, sa);
+        bind(handle);
+        draw();
+        const auto list = end();
+        submit(list);
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnMemoryPoolFinalize", {object});
+        CHECK_FALSE(m.arena->Unmap(storage, 0x10000).Ok());
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 1);
+        CHECK(m.trace.sampled[0].image.storage.pool == PoolId{3});
+        REQUIRE(m.arena->Unmap(storage, 0x10000).Ok());
+        REQUIRE(m.arena->Map(storage, 0x10000, T::Normal, P::ReadWrite).Ok());
+        m.trace.pool_spacing = 0x20000;
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {object, kBuilder}) == 1);
+        CHECK(m.Call("nvnMemoryPoolGetBufferAddress", {object}) == address);
+        submit(list);
+        REQUIRE(m.error);
+    }
+    SECTION("Modified words and unsupported views or sampler state cannot sample as defaults") {
+        begin();
+        select(ta, sa);
+        bind(handle);
+        draw();
+        const auto list = end();
+        m.arena->Base()[kReadStorage + 2048 + 3 * 32] ^= 1;
+        submit(list);
+        REQUIRE(m.error);
+        m.Call("nvnSamplerBuilderSetMaxAnisotropy", {kBuilder}, 2.f);
+        m.Call("nvnSamplerPoolRegisterSamplerBuilder", {sa, 3, kBuilder});
+        submit(list);
+        REQUIRE(m.error);
+        m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+        m.Call("nvnSamplerPoolRegisterSamplerBuilder", {sa, 3, kBuilder});
+        m.Call("nvnTextureViewSetDefaults", {kBuilder});
+        m.Call("nvnTextureViewSetSwizzle", {kBuilder, 4, 3, 2, 5});
+        m.Call("nvnTexturePoolRegisterTexture", {ta, 7, kFirst, kBuilder});
+        submit(list);
+        REQUIRE(m.error);
+        m.Drain();
+        CHECK(m.trace.sampled.empty());
+    }
+}
 
 TEST_CASE("A64 sampler pools write Maxwell words at the pool offset plus the slot stride") {
     Machine m;
