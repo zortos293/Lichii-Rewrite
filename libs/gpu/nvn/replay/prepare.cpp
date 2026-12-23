@@ -45,14 +45,14 @@ bool FloatInput(Format format) {
            format == Rgba16Float;
 }
 
-void SetBounds(std::optional<Viewport>& viewport, Rect rect) {
+void SetBounds(std::optional<Viewport>& viewport, const SetViewport& bounds) {
     if (!viewport) {
         viewport.emplace();
     }
-    viewport->x = static_cast<f32>(rect.x);
-    viewport->y = static_cast<f32>(rect.y);
-    viewport->width = static_cast<f32>(rect.width);
-    viewport->height = static_cast<f32>(rect.height);
+    viewport->x = bounds.x;
+    viewport->y = bounds.y;
+    viewport->width = bounds.width;
+    viewport->height = bounds.height;
 }
 
 void SetClip(std::optional<Viewport>& viewport, Rect rect) {
@@ -647,9 +647,16 @@ struct Builder {
         return {};
     }
 
+    Status Record(DiscardTarget target) {
+        if (target == DiscardTarget::Color ? !state.color : !state.depth) {
+            return std::unexpected(MissingResource);
+        }
+        return {};
+    }
+
     Status Record(const SetViewport& viewport) {
-        SetBounds(queue.viewport, viewport.rect);
-        SetBounds(state.viewport, viewport.rect);
+        SetBounds(queue.viewport, viewport);
+        SetBounds(state.viewport, viewport);
         return {};
     }
 
