@@ -77,6 +77,61 @@ TEST_CASE("A warm vertex shader cannot satisfy capture without feedback support"
     CHECK(Checked(cache.Specialize(key, {}, {})) == plain);
 }
 
+constexpr std::array<u32, 20> kVertexHeader{0x461};
+constexpr u64 kSchedule = 0x001fbc00fde007ef;
+constexpr u64 kMaxwellExit = 0xe30000000007000f;
+constexpr u64 kStoreVector = 0xeff000000007ff00 | (3ull << 47);
+constexpr std::array<u64, 11> kVertex{kSchedule,
+                                      0x0103f8000007f000,
+                                      0x010400000007f001,
+                                      0x010404000007f002,
+                                      kSchedule,
+                                      0x010408000007f003,
+                                      kStoreVector | (0x70ull << 20),
+                                      kStoreVector | (0x80ull << 20),
+                                      kSchedule,
+                                      kStoreVector | (0x90ull << 20),
+                                      kMaxwellExit};
+
+TEST_CASE("Vertex feedback variants retain their stride and component order on restart", "[.feedback]") {
+    ShaderCache cache("cache", "state");
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(kVertex)), kVertexHeader);
+    HostCaps caps{.max_feedback_stride = 512};
+    const auto* plain = Checked(cache.Specialize(key, {}, caps));
+    PipelineFacts facts;
+    facts.feedback = FeedbackLayout{36, {28, 29, 30, 32, 33, 36, 37, 38, 39}};
+    const auto* first = Checked(cache.Specialize(key, facts, caps));
+    CHECK(plain->Module().spirv != first->Module().spirv);
+    std::swap(facts.feedback->slots[0], facts.feedback->slots[1]);
+    const auto* reversed = Checked(cache.Specialize(key, facts, caps));
+    CHECK(first->Module().spirv != reversed->Module().spirv);
+    facts.feedback->stride = 40;
+    const auto* padded = Checked(cache.Specialize(key, facts, caps));
+    CHECK(reversed->Module().spirv != padded->Module().spirv);
+    CHECK(Checked(cache.Specialize(key, {}, caps)) == plain);
+    std::cout << "guest translations: " << cache.Translations() << '\n';
+    CHECK(Checked(cache.Specialize(key, {}, {}))->Module().spirv == plain->Module().spirv);
+    CHECK_FALSE(cache.Specialize(key, facts, {}));
+    caps.max_feedback_stride = 36;
+    CHECK_FALSE(cache.Specialize(key, facts, caps));
+}
+
+TEST_CASE("Vertex feedback rejects unrepresentable layouts and absent outputs") {
+    ShaderCache cache;
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(kVertex)), kVertexHeader);
+    const HostCaps caps{.max_feedback_stride = 512};
+    for (const auto& layout : {FeedbackLayout{4, {}}, FeedbackLayout{4, {28, 29}}, FeedbackLayout{5, {28}},
+                               FeedbackLayout{8, {32, 32}}, FeedbackLayout{4, {27}}, FeedbackLayout{4, {160}},
+                               FeedbackLayout{8, {32, 159}}}) {
+        CAPTURE(layout.stride, layout.slots);
+        const auto result = cache.Specialize(key, {.feedback = layout}, caps);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().instruction == "transform feedback");
+    }
+}
+
 TEST_CASE("A warm lookup reuses its exact variant, not another host or workgroup") {
     ShaderCache cache;
     const auto key = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
