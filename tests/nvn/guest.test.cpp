@@ -3,6 +3,7 @@
 #include "gpu/nvn/guest/machine.test.hpp"
 
 #include <deque>
+#include <limits>
 
 #include "base/unimplemented.hpp"
 #include "gpu/nvn/recorder/return.hpp"
@@ -676,10 +677,12 @@ TEST_CASE("An A64 lookup cannot route another SVC or invent a successful functio
     CHECK(m.Run(m.Lookup("nvnSamplerBuilderSetDevice"), {kBuilder, kDevice}) == kBuilder);
     CHECK(m.error == Error::InvalidObject);
     CHECK(m.Run(m.Lookup("nvnSamplerPoolInitialize"), {kBuilder, kPool, 0, 64}) == kBuilder);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(m.Lookup("nvnSamplerPoolSetDebugLabel"), {kBuilder, kName}) == kBuilder);
     CHECK(m.error == Error::Unsupported);
     const auto names = UnimplementedCalls();
     CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnMissingGuest"; }));
-    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerPoolInitialize"; }));
+    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerPoolSetDebugLabel"; }));
 }
 
 TEST_CASE("Return bits follow the generated A64 signature") {
@@ -707,6 +710,231 @@ TEST_CASE("Return bits follow the generated A64 signature") {
     CHECK(m.error == Error::Unsupported);
     CHECK(m.Call("nvnCommandBufferBeginRecording", {kCommand}) == kCommand);
     CHECK(m.Call("nvnCommandBufferIsRecording", {kCommand}) == 1);
+}
+
+TEST_CASE("A64 blend states copy by value, including advanced factors", "[state]") {
+    Machine m;
+    m.Start();
+    constexpr u64 s = kStack - 8, out = kStorage;
+    CHECK(m.Call("nvnBlendStateSetDefaults", {s}) == s);
+    CHECK(m.arena->Read<u64>(s) == 0x480481040410);
+    CHECK(m.Call("nvnBlendStateGetAdvancedPremultipliedSrc", {s}) == 1);
+    CHECK(m.Call("nvnBlendStateGetAdvancedNormalizedDst", {s}) == 1);
+    m.Call("nvnBlendStateSetBlendTarget", {s, 5});
+    m.Call("nvnBlendStateSetBlendFunc", {s, 5, 6, 8, 0x63});
+    m.Call("nvnBlendStateSetBlendEquation", {s, 3, 5});
+    m.Call("nvnBlendStateSetAdvancedMode", {s, 0x2e});
+    m.Call("nvnBlendStateSetAdvancedOverlap", {s, 2});
+    m.Call("nvnBlendStateSetAdvancedPremultipliedSrc", {s, 0});
+    m.Call("nvnBlendStateSetAdvancedNormalizedDst", {s, 0});
+    CHECK(m.arena->Read<u64>(s) == 0x25d5e310182d);
+    std::memcpy(m.arena->Base() + kFirst, m.arena->Base() + s, 8);
+    m.Call("nvnBlendStateSetDefaults", {s});
+    CHECK(m.Call("nvnBlendStateGetBlendTarget", {kFirst}) == 5);
+    CHECK(m.Call("nvnBlendStateGetAdvancedMode", {kFirst}) == 0x2e);
+    CHECK(m.Call("nvnBlendStateGetAdvancedOverlap", {kFirst}) == 2);
+    CHECK(m.Call("nvnBlendStateGetAdvancedPremultipliedSrc", {kFirst}) == 0);
+    CHECK(m.Call("nvnBlendStateGetAdvancedNormalizedDst", {kFirst}) == 0);
+    m.Call("nvnBlendStateGetBlendFunc", {kFirst, out, out + 4, out + 8, out + 12});
+    m.Call("nvnBlendStateGetBlendEquation", {kFirst, out + 16, out + 20});
+    using Answers = std::array<u32, 6>;
+    CHECK((m.arena->Read<Answers>(out) == Answers{5, 6, 8, 0x63, 3, 5}));
+    m.Run(m.Lookup("nvnCommandBufferBindBlendState"), {kCommand, kFirst});
+    CHECK(m.error == Error::Unsupported);
+}
+
+TEST_CASE("A64 channel masks use byte outputs and color enables are per target", "[state]") {
+    Machine m;
+    m.Start();
+    constexpr u64 mask = kStack - 4, color = mask - 4, out = kStorage;
+    m.Call("nvnChannelMaskStateSetDefaults", {mask});
+    m.Call("nvnColorStateSetDefaults", {color});
+    CHECK(m.arena->Read<u32>(color) == 0x8300);
+    CHECK(m.arena->Read<u32>(mask) == 0xffffffff);
+    m.Call("nvnChannelMaskStateSetChannelMask", {mask, 7, 1, 0x100, 2, 0});
+    m.Call("nvnChannelMaskStateSetChannelMask", {mask, 8, 0, 0, 0, 0});
+    CHECK(m.arena->Read<u32>(mask) == 0x5fffffff);
+    std::memset(m.arena->Base() + out, 0xaa, 8);
+    m.Call("nvnChannelMaskStateGetChannelMask", {mask, 7, out, out + 1, out + 2, out + 3});
+    CHECK(m.arena->Read<u64>(out) == 0xaaaaaaaa00010001);
+    m.Call("nvnChannelMaskStateGetChannelMask", {mask, 6, out, out + 1, out + 2, out + 3});
+    CHECK(m.arena->Read<u32>(out) == 0x01010101);
+    m.Call("nvnChannelMaskStateGetChannelMask", {mask, ~u64{0}, out, out + 1, out + 2, out + 3});
+    CHECK(m.arena->Read<u32>(out) == 0);
+    m.Call("nvnColorStateSetBlendEnable", {color, 5, 1});
+    m.Call("nvnColorStateSetLogicOp", {color, 6});
+    m.Call("nvnColorStateSetAlphaTest", {color, 5});
+    m.Call("nvnColorStateSetBlendEnable", {color, ~u64{0}, 1});
+    CHECK(m.arena->Read<u32>(color) == 0x5620);
+    CHECK(m.Call("nvnColorStateGetBlendEnable", {color, 5}) == 1);
+    CHECK(m.Call("nvnColorStateGetBlendEnable", {color, 8}) == 0);
+    CHECK(m.Call("nvnColorStateGetLogicOp", {color}) == 6);
+    CHECK(m.Call("nvnColorStateGetAlphaTest", {color}) == 5);
+    m.Call("nvnColorStateSetBlendEnable", {color, 5, 0});
+    CHECK(m.arena->Read<u32>(color) == 0x5600);
+}
+
+TEST_CASE("A64 stencil operations select front, back or both without changing depth", "[state]") {
+    Machine m;
+    m.Start();
+    constexpr u64 s = kStack - 8, out = kStorage;
+    m.Call("nvnDepthStencilStateSetDefaults", {s});
+    CHECK(m.arena->Read<u64>(s) == 0x88888c40a);
+    m.Call("nvnDepthStencilStateSetDepthTestEnable", {s, 1});
+    m.Call("nvnDepthStencilStateSetDepthWriteEnable", {s, 0});
+    m.Call("nvnDepthStencilStateSetDepthFunc", {s, 7});
+    m.Call("nvnDepthStencilStateSetStencilTestEnable", {s, 1});
+    m.Call("nvnDepthStencilStateSetStencilFunc", {s, 1, 3});
+    m.Call("nvnDepthStencilStateSetStencilFunc", {s, 2, 6});
+    m.Call("nvnDepthStencilStateSetStencilOp", {s, 1, 3, 4, 8});
+    m.Call("nvnDepthStencilStateSetStencilOp", {s, 2, 6, 2, 7});
+    m.Call("nvnDepthStencilStateSetStencilOp", {s, 0, 1, 1, 1});
+    CHECK(m.arena->Read<u64>(s) == 0x393421b1dd);
+    using Ops = std::array<u32, 3>;
+    const auto operations = [&](u32 face) {
+        m.Call("nvnDepthStencilStateGetStencilOp", {s, face, out, out + 4, out + 8});
+        return m.arena->Read<Ops>(out);
+    };
+    CHECK((operations(3) == Ops{3, 4, 8}));
+    CHECK((operations(2) == Ops{6, 2, 7}));
+    CHECK(m.Call("nvnDepthStencilStateGetStencilFunc", {s, 1}) == 3);
+    CHECK(m.Call("nvnDepthStencilStateGetStencilFunc", {s, 2}) == 6);
+    m.Call("nvnDepthStencilStateSetStencilFunc", {s, 3, 5});
+    m.Call("nvnDepthStencilStateSetStencilOp", {s, 3, 2, 3, 4});
+    for (u32 face : {1u, 2u}) {
+        CHECK(m.Call("nvnDepthStencilStateGetStencilFunc", {s, face}) == 5);
+        CHECK((operations(face) == Ops{2, 3, 4}));
+    }
+    CHECK(m.Call("nvnDepthStencilStateGetDepthTestEnable", {s}) == 1);
+    CHECK(m.Call("nvnDepthStencilStateGetDepthWriteEnable", {s}) == 0);
+    CHECK(m.Call("nvnDepthStencilStateGetDepthFunc", {s}) == 7);
+    CHECK(m.Call("nvnDepthStencilStateGetStencilTestEnable", {s}) == 1);
+}
+
+TEST_CASE("A64 multisample state packs locations and tracks coverage independently", "[state]") {
+    Machine m;
+    m.Start();
+    constexpr u64 s = kStack - 24, xy = kStorage;
+    using Words = std::array<u64, 3>;
+    m.Call("nvnMultisampleStateSetDefaults", {s});
+    CHECK((m.arena->Read<Words>(s) == Words{0x1000000000001, 0x8888888888888888, 0x8888888888888888}));
+    m.Call("nvnMultisampleStateSetMultisampleEnable", {s, 0});
+    CHECK(m.Call("nvnMultisampleStateGetMultisampleEnable", {s}) == 0);
+    m.Call("nvnMultisampleStateSetMultisampleEnable", {s, 1});
+    m.Call("nvnMultisampleStateSetSamples", {s, 4});
+    m.Call("nvnMultisampleStateSetRasterSamples", {s, 8});
+    m.Call("nvnMultisampleStateSetAlphaToCoverageEnable", {s, 1});
+    m.Call("nvnMultisampleStateSetCoverageToColorEnable", {s, 1});
+    m.Call("nvnMultisampleStateSetCoverageToColorOutput", {s, 3});
+    m.Call("nvnMultisampleStateSetCoverageModulationMode", {s, 2});
+    m.Call("nvnMultisampleStateSetCoverageTruncationEnable", {s, 1});
+    m.Call("nvnMultisampleStateSetSampleLocationsEnable", {s, 1});
+    m.Call("nvnMultisampleStateSetSampleLocationsGridEnable", {s, 1});
+    constexpr std::array points{0.25f,
+                                0.75f,
+                                0.5f,
+                                0.125f,
+                                -1.f,
+                                1.f,
+                                std::numeric_limits<f32>::quiet_NaN(),
+                                std::numeric_limits<f32>::infinity(),
+                                0.03125f,
+                                0.9375f};
+    std::memcpy(m.arena->Base() + xy, points.data(), sizeof(points));
+    m.Call("nvnMultisampleStateSetSampleLocations", {s, 2, 5, xy});
+    m.Call("nvnMultisampleStateSetSampleLocations", {s, 15, 2, kStack});
+    m.Call("nvnMultisampleStateSetSampleLocations", {s, 16, 0, 0});
+    m.Call("nvnMultisampleStateSetSampleLocations", {s, ~u64{0}, 1, xy});
+    m.Call("nvnMultisampleStateSetSampleLocations", {s, 0, ~u64{0}, xy});
+    m.Call("nvnMultisampleStateSetSamples", {s, 3});
+    m.Call("nvnMultisampleStateSetRasterSamples", {s, 1});
+    m.Call("nvnMultisampleStateSetCoverageToColorOutput", {s, 8});
+    m.Call("nvnMultisampleStateSetCoverageModulationMode", {s, 4});
+    CHECK((m.arena->Read<Words>(s) == Words{0x1f030208010401, 0x88f1f0f028c48888, 0x8888888888888888}));
+    m.Call("nvnMultisampleStateSetAlphaToCoverageDither", {s, 0});
+    CHECK(m.Call("nvnMultisampleStateGetSamples", {s}) == 4);
+    CHECK(m.Call("nvnMultisampleStateGetRasterSamples", {s}) == 8);
+    CHECK(m.Call("nvnMultisampleStateGetAlphaToCoverageDither", {s}) == 0);
+    CHECK(m.Call("nvnMultisampleStateGetAlphaToCoverageEnable", {s}) == 1);
+    CHECK(m.Call("nvnMultisampleStateGetCoverageToColorEnable", {s}) == 1);
+    CHECK(m.Call("nvnMultisampleStateGetCoverageToColorOutput", {s}) == 3);
+    CHECK(m.Call("nvnMultisampleStateGetCoverageModulationMode", {s}) == 2);
+    CHECK(m.Call("nvnMultisampleStateGetCoverageTruncationEnable", {s}) == 1);
+    CHECK(m.Call("nvnMultisampleStateGetSampleLocationsEnable", {s}) == 1);
+    CHECK(m.Call("nvnMultisampleStateGetSampleLocationsGridEnable", {s}) == 1);
+    const auto grid = [&](u32 samples, u32 raster, u32 width, u32 height) {
+        m.Call("nvnMultisampleStateSetSamples", {s, samples});
+        m.Call("nvnMultisampleStateSetRasterSamples", {s, raster});
+        m.Call("nvnMultisampleStateGetSampleLocationsGrid", {s, xy, xy + 4});
+        CHECK(m.arena->Read<u32>(xy) == width);
+        CHECK(m.arena->Read<u32>(xy + 4) == height);
+    };
+    grid(0, 0, 4, 4);
+    grid(1, 0, 4, 4);
+    grid(2, 0, 2, 4);
+    grid(4, 2, 2, 2);
+    grid(4, 8, 1, 2);
+    grid(16, 4, 1, 1);
+}
+
+TEST_CASE("A64 polygon and vertex fields preserve adjacent states and pointer widths", "[state]") {
+    Machine m;
+    m.Start();
+    constexpr u64 polygon = kStack - 16, attrib = polygon + 4, stream = attrib + 4, out = kStorage;
+    std::memset(m.arena->Base() + polygon, 0xff, 16);
+    m.Call("nvnVertexStreamStateSetDefaults", {stream});
+    m.Call("nvnVertexAttribStateSetDefaults", {attrib});
+    m.Call("nvnPolygonStateSetDefaults", {polygon});
+    CHECK(m.arena->Read<u64>(polygon) == 0x14);
+    CHECK(m.arena->Read<u64>(stream) == 0);
+    m.Call("nvnPolygonStateSetCullFace", {polygon, 2});
+    m.Call("nvnPolygonStateSetFrontFace", {polygon, 0});
+    m.Call("nvnPolygonStateSetPolygonMode", {polygon, 1});
+    m.Call("nvnPolygonStateSetPolygonOffsetEnables", {polygon, 6});
+    CHECK(m.arena->Read<u32>(polygon) == 0xca);
+    CHECK(m.Call("nvnPolygonStateGetCullFace", {polygon}) == 2);
+    CHECK(m.Call("nvnPolygonStateGetFrontFace", {polygon}) == 0);
+    CHECK(m.Call("nvnPolygonStateGetPolygonMode", {polygon}) == 1);
+    CHECK(m.Call("nvnPolygonStateGetPolygonOffsetEnables", {polygon}) == 6);
+    m.Call("nvnVertexAttribStateSetStreamIndex", {attrib, 31});
+    m.Call("nvnVertexAttribStateSetFormat", {attrib, 0x16, 0x1000fffff});
+    CHECK(m.arena->Read<u32>(attrib) == 0xffffff16);
+    std::memset(m.arena->Base() + out, 0xff, 16);
+    m.Call("nvnVertexAttribStateGetFormat", {attrib, out, out + 8});
+    CHECK(m.arena->Read<u64>(out) == 0xffffffff00000016);
+    CHECK(m.arena->Read<u64>(out + 8) == 0x7ffff);
+    CHECK(m.Call("nvnVertexAttribStateGetStreamIndex", {attrib}) == 31);
+    m.Call("nvnVertexStreamStateSetStride", {stream, 0x1ffffffff});
+    m.Call("nvnVertexStreamStateSetDivisor", {stream, 2});
+    CHECK(m.arena->Read<u64>(stream) == 0x2ffffffff);
+    CHECK(m.Call("nvnVertexStreamStateGetStride", {stream}) == 0xffffffff);
+    CHECK(m.Call("nvnVertexStreamStateGetDivisor", {stream}) == 2);
+}
+
+TEST_CASE("A64 state calls validate complete guest ranges before publication", "[state]") {
+    Machine m;
+    m.Start();
+    constexpr u64 s = kFirst, out = kStorage;
+    m.Call("nvnMultisampleStateSetDefaults", {s});
+    const auto before = m.arena->Read<std::array<u64, 3>>(s);
+    std::memset(m.arena->Base() + out, 0xaa, 16);
+    const auto reject = [&](std::string_view name, std::array<u64, 8> args) {
+        CHECK(m.Run(m.Lookup(name), args) == args[0]);
+        CHECK(m.error == Error::InvalidMemory);
+        CHECK(m.arena->Read<u64>(out) == 0xaaaaaaaaaaaaaaaa);
+        CHECK(m.arena->Read<u64>(out + 8) == 0xaaaaaaaaaaaaaaaa);
+    };
+    reject("nvnMultisampleStateSetSampleLocations", {s, 0, 2, kStack - 8});
+    reject("nvnMultisampleStateSetSampleLocations", {s, 0, 1, 0});
+    CHECK((m.arena->Read<std::array<u64, 3>>(s) == before));
+    reject("nvnBlendStateSetDefaults", {kStack - 4});
+    reject("nvnColorStateSetLogicOp", {kCode, 1});
+    reject("nvnVertexStreamStateGetStride", {~u64{0}});
+    reject("nvnVertexAttribStateGetFormat", {s, out, kStack - 4});
+    reject("nvnBlendStateGetBlendFunc", {s, out, out + 4, out + 8, kCode});
+    reject("nvnChannelMaskStateGetChannelMask", {s, 1, out, out + 1, out + 2, kStack});
+    reject("nvnDepthStencilStateGetStencilOp", {s, 1, out, out + 4, 0});
+    reject("nvnMultisampleStateGetSampleLocationsGrid", {s, out, ~u64{0}});
 }
 
 TEST_CASE("A64 sampler builders copy the device and reset state within the native footprint") {
@@ -862,6 +1090,279 @@ TEST_CASE("A64 samplers reject bad state and truncated mappings before publishin
     m.arena->Base()[kFirst + 4] ^= 1;
     m.Run(m.Lookup("nvnSamplerGetLodBias"), {kFirst});
     CHECK(m.error == Error::InvalidObject);
+}
+
+void MakeDescriptorStorage(Machine& m) {
+    m.Start();
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, kBuilder}) == 1);
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+}
+
+using Words = std::array<u32, 8>;
+
+TEST_CASE("A64 sampler pools write Maxwell words at the pool offset plus the slot stride") {
+    Machine m;
+    MakeDescriptorStorage(m);
+    constexpr auto base = kStorage + 0xf800;
+    std::memset(m.arena->Base() + base - 1, 0xa5, 2050);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {kFirst, kPool, 0xf800, 64}) == 1);
+    CHECK(m.Call("nvnSamplerPoolGetMemoryPool", {kFirst}) == kPool);
+    CHECK(m.Call("nvnSamplerPoolGetMemoryOffset", {kFirst}) == 0xf800);
+    CHECK(m.Call("nvnSamplerPoolGetSize", {kFirst}) == 64);
+    CHECK((m.arena->Read<Words>(base) == Words{0x00026492, 0x00000362, 0x00f00000}));
+    CHECK((m.arena->Read<Words>(base + 32) == Words{0x00126492, 0x00000362, 0x00f00000}));
+    CHECK(m.arena->Read<u8>(base - 1) == 0xa5);
+    CHECK(m.arena->Read<u8>(base + 64) == 0xa5);
+
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetMinMagFilter", {kBuilder, 3, 1});
+    m.Call("nvnSamplerBuilderSetWrapMode", {kBuilder, 1, 6, 5});
+    m.Call("nvnSamplerBuilderSetCompare", {kBuilder, 1, 7});
+    m.Call("nvnSamplerBuilderSetReductionFilter", {kBuilder, 2});
+    cpu::Registers clamp{};
+    clamp.pc = kCaller;
+    clamp.sp = kStack;
+    clamp.x[16] = m.Lookup("nvnSamplerBuilderSetLodClamp");
+    clamp.x[0] = kBuilder;
+    clamp.v[0].low = std::bit_cast<u32>(1.5f);
+    clamp.v[1].low = std::bit_cast<u32>(6.25f);
+    m.RunRegisters(clamp);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnSamplerBuilderSetLodBias", {kBuilder}, -0.75f);
+    m.Call("nvnSamplerBuilderSetLodSnap", {kBuilder}, 0.25f);
+    m.Call("nvnSamplerBuilderSetMaxAnisotropy", {kBuilder}, 4);
+    REQUIRE(m.arena->Write(kReadback, std::array{0.25f, 0.5f, 0.75f, 1.f}));
+    m.Call("nvnSamplerBuilderSetBorderColor", {kBuilder, kReadback});
+    REQUIRE(m.Call("nvnSamplerInitialize", {kSecond, kBuilder}) == 1);
+    CHECK(m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kFirst, 62, kBuilder}) == kFirst);
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    CHECK(m.Call("nvnSamplerPoolRegisterSampler", {kFirst, 63, kSecond}) == kFirst);
+    constexpr Words expected{0x00227ac8, 0x01f40ba2, 0x89640180, 0x0e1bc000,
+                             0x3e800000, 0x3f000000, 0x3f400000, 0x3f800000};
+    CHECK((m.arena->Read<Words>(base + 62 * 32) == expected));
+    CHECK((m.arena->Read<Words>(base + 63 * 32) == expected));
+    CHECK(m.arena->Read<u8>(base + 62 * 32 - 1) == 0xa5);
+    CHECK(m.arena->Read<u8>(base + 2048) == 0xa5);
+    m.Call("nvnSamplerBuilderSetMinMagFilter", {kBuilder, 5, 0});
+    m.Call("nvnSamplerBuilderSetWrapMode", {kBuilder, 2, 3, 4});
+    m.Call("nvnSamplerBuilderSetCompare", {kBuilder, 0, 1});
+    m.Call("nvnSamplerBuilderSetReductionFilter", {kBuilder, 1});
+    m.Call("nvnSamplerBuilderSetLodBias", {kBuilder}, 60);
+    m.Call("nvnSamplerBuilderSetMaxAnisotropy", {kBuilder}, 16);
+    REQUIRE(m.arena->Write(kReadback, std::array{-1.f, 2.f, 0.003f, 0.f}));
+    m.Call("nvnSamplerBuilderSetBorderColor", {kBuilder, kReadback});
+    m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kFirst, 62, kBuilder});
+    constexpr Words saturated{0x007261af, 0x00f007e1, 0x00f00000, 0x00aff000,
+                              0xbf800000, 0x40000000, 0x3b449ba6, 0};
+    CHECK((m.arena->Read<Words>(base + 62 * 32) == saturated));
+    constexpr std::array<u32, 4> raw{0xffffffff, 0x80000000, 0x7f800000, 0x7fa00000};
+    REQUIRE(m.arena->Write(kReadback, raw));
+    m.Call("nvnSamplerBuilderSetBorderColorui", {kBuilder, kReadback});
+    m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kFirst, 62, kBuilder});
+    CHECK((m.arena->Read<Words>(base + 62 * 32) ==
+           Words{0x007261af, 0x00f007e1, 0x00f00000, 0x0ff00000, raw[0], raw[1], raw[2], raw[3]}));
+    m.Call("nvnSamplerFinalize", {kSecond});
+    m.Run(m.Lookup("nvnSamplerPoolRegisterSampler"), {kFirst, 63, kSecond});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnSamplerPoolFinalize", {kFirst});
+    CHECK((m.arena->Read<Words>(base + 63 * 32) == expected));
+}
+
+TEST_CASE("Descriptor pools reject inaccessible storage and stale objects before writing") {
+    Machine m;
+    m.trace.keep_pins = false;
+    MakeDescriptorStorage(m);
+    const auto init = m.Lookup("nvnSamplerPoolInitialize");
+    const auto write = m.Lookup("nvnSamplerPoolRegisterSamplerBuilder");
+    constexpr u64 builder = kBuilder + 0x100;
+    m.Call("nvnSamplerBuilderSetDevice", {builder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {builder});
+    std::memset(m.arena->Base() + kStorage, 0xa5, 0x10000);
+    for (auto [offset, count] : std::array<std::pair<u64, u64>, 7>{
+             {{0, 0}, {0, 0xffffffff}, {1, 2}, {~u64{31}, 2}, {1ull << 32, 2}, {0xffe0, 2}, {0, 4097}}}) {
+        CAPTURE(offset, count);
+        CHECK(m.Call("nvnSamplerPoolInitialize", {kFirst, kPool, offset, count}) == 0);
+    }
+    m.Run(init, {kStack - 8, kPool, 0, 2});
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(m.Call("nvnSamplerPoolInitialize", {kStorage + 32, kPool, 0, 2}) == 0);
+    CHECK(m.arena->Read<u8>(kStorage) == 0xa5);
+    CHECK(m.arena->Read<u8>(kStorage + 0xffe0) == 0xa5);
+    const auto page = m.arena->HostPage();
+    REQUIRE(m.arena->Protect(kStorage, page, P::Read).Ok());
+    m.Run(init, {kFirst, kPool, 0, 3});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Protect(kStorage, page, P::ReadWrite).Ok());
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {kFirst, kPool, 0, 3}) == 1);
+    const auto serial = m.arena->Read<u64>(kFirst);
+    REQUIRE(serial);
+    m.Run(init, {kFirst, kPool, 0, 4});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTexturePoolGetSize"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(m.Lookup("nvnTexturePoolFinalize"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
+    for (u64 id : {0xffffffffu, 3u}) {
+        m.Run(write, {kFirst, id, builder});
+        CHECK(m.error == Error::InvalidMemory);
+    }
+    m.Run(write, {kFirst, 2, kStack - 40});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnSamplerBuilderSetDefaults", {kSecond});
+    m.Run(write, {kFirst, 2, kSecond});
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.arena->Write(builder, u8{6}));
+    m.Run(write, {kFirst, 2, builder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnSamplerBuilderSetDefaults", {builder});
+    REQUIRE(m.arena->Protect(kStorage, page, P::Read).Ok());
+    m.Run(write, {kFirst, 2, builder});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Protect(kStorage, page, P::ReadWrite).Ok());
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Run(write, {kFirst, 2, builder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(m.Lookup("nvnSamplerPoolGetSize"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.arena->Read<u8>(kStorage + 64) == 0xa5);
+    CHECK(m.arena->Read<u8>(kStorage + 96) == 0xa5);
+    m.Call("nvnSamplerPoolFinalize", {kFirst});
+    m.Run(write, {kFirst, 2, builder});
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {kFirst, kPool, 0, 3}) == 1);
+    const auto fresh = m.arena->Read<u64>(kFirst);
+    REQUIRE(fresh);
+    REQUIRE(m.arena->Write(kFirst, *serial));
+    m.Run(write, {kFirst, 2, builder});
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.arena->Write(kFirst, *fresh));
+    m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kFirst, 2, builder});
+    CHECK(m.arena->Read<u32>(kStorage + 64) == 0x26400);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnSamplerPoolFinalize", {kFirst});
+    m.Call("nvnDeviceFinalize", {kDevice});
+    m.Call("nvnDeviceBuilderSetDefaults", {kSecond});
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, kSecond}) == 1);
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    CHECK(m.Call("nvnSamplerPoolInitialize", {kFirst, kPool, 0, 2}) == 0);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnSamplerPoolInitialize", {kFirst, kPool, 0xffe0, 1}) == 1);
+    m.Run(write, {kFirst, 0, builder});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.arena->Read<u8>(kStorage + 0xffe0) == 0xa5);
+}
+
+TEST_CASE("A64 texture pools encode Maxwell parent, layer, mip and swizzle words") {
+    Machine m;
+    MakeDescriptorStorage(m);
+    constexpr auto base = kStorage + 0xffa0, view = kBuilder + 0x100;
+    std::memset(m.arena->Base() + base - 1, 0xcc, 98);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {kFirst, kPool, 0xffa0, 3}) == 1);
+    CHECK(m.Call("nvnTexturePoolGetSize", {kFirst}) == 3);
+    CHECK(m.Call("nvnTexturePoolGetMemoryPool", {kFirst}) == kPool);
+    CHECK(m.Call("nvnTexturePoolGetMemoryOffset", {kFirst}) == 0xffa0);
+    CHECK(m.arena->Read<u8>(base) == 0xcc);
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetSize3D", {kBuilder, 16, 16, 4});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 3});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0x1000});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetTarget", {view, 1});
+    m.Call("nvnTextureViewSetLayers", {view, 2, 1});
+    m.Call("nvnTextureViewSetLevels", {view, 1, 2});
+    m.Call("nvnTextureViewSetFormat", {view, 0x9a});
+    m.Call("nvnTextureViewSetSwizzle", {view, 3, 4, 1, 0});
+    CHECK(m.Call("nvnTexturePoolRegisterTexture", {kFirst, 0, kSecond, 0}) == kFirst);
+    m.Call("nvnTexturePoolRegisterTexture", {kFirst, 1, kSecond, view});
+    m.Call("nvnTexturePoolRegisterImage", {kFirst, 2, kSecond, view});
+    constexpr Words array{0x58d24908, 0x1000,     0x00600001, 0x20070008,
+                          0xea80000f, 0x8003000f, 0x03000000, 0x20};
+    constexpr Words sampled{0x0e9a4908, 0x2000,     0x00600001, 0x20070008,
+                            0xe882000f, 0x8000000f, 0x03000000, 0x21};
+    constexpr Words image{0x0e9a4908, 0x2000,     0x01600001, 0x20070008,
+                          0xe882000f, 0x8000000f, 0x03000000, 0x21};
+    CHECK((m.arena->Read<Words>(base) == array));
+    CHECK((m.arena->Read<Words>(base + 32) == sampled));
+    CHECK((m.arena->Read<Words>(base + 64) == image));
+    CHECK(m.arena->Read<u8>(base - 1) == 0xcc);
+    CHECK(m.arena->Read<u8>(base + 96) == 0xcc);
+    const auto register_image = m.Lookup("nvnTexturePoolRegisterImage");
+    m.Run(register_image, {kFirst, 3, kSecond, 0});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(register_image, {kFirst, 2, kSecond, kStack - 8});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnTextureViewSetFormat", {view, 0x34});
+    m.Run(register_image, {kFirst, 2, kSecond, view});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnTextureViewSetFormat", {view, 0x25});
+    m.Call("nvnTextureViewSetLayers", {view, 2, 2});
+    m.Run(register_image, {kFirst, 2, kSecond, view});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnTextureViewSetLayers", {view, 4, 1});
+    m.Run(register_image, {kFirst, 2, kSecond, view});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Run(register_image, {kFirst, 2, kSecond, 0});
+    CHECK(m.error == Error::InvalidObject);
+    constexpr auto source = kPool + 0x400, memory_builder = kBuilder + 0x200;
+    m.trace.pool_spacing = 0x10000;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {memory_builder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {memory_builder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {memory_builder, kReadStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {source, memory_builder}) == 1);
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, source, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    m.Call("nvnMemoryPoolFinalize", {source});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {source, memory_builder}) == 1);
+    m.Run(register_image, {kFirst, 2, kSecond, 0});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK((m.arena->Read<Words>(base + 64) == image));
+    m.Call("nvnTexturePoolFinalize", {kFirst});
+    m.Run(m.Lookup("nvnTexturePoolGetSize"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE("Texture registration retains native pitch, block depth and depth channels") {
+    Machine m;
+    MakeDescriptorStorage(m);
+    REQUIRE(m.Call("nvnTexturePoolInitialize", {kFirst, kPool, 0xffe0, 1}) == 1);
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    const auto check = [&](u64 target, u64 format, u64 h, u64 d, u64 stride, const Words& expected) {
+        CAPTURE(target, format, stride);
+        m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+        m.Call("nvnTextureBuilderSetTarget", {kBuilder, target});
+        m.Call("nvnTextureBuilderSetFormat", {kBuilder, format});
+        m.Call("nvnTextureBuilderSetSize3D", {kBuilder, 8, h, d});
+        if (stride) {
+            m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x10});
+            m.Call("nvnTextureBuilderSetStride", {kBuilder, stride});
+        }
+        m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, format == 0x34 ? 0u : 0x1000u});
+        REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+        m.Call("nvnTexturePoolRegisterTexture", {kFirst, 0, kSecond, 0});
+        CHECK((m.arena->Read<Words>(kStorage + 0xffe0) == expected));
+        m.Call("nvnTextureFinalize", {kSecond});
+    };
+    check(1, 0x9a, 6, 1, 64, {0x54e24908, 0x1000, 0x00400001, 2, 0xe3800007, 0x80000005, 0, 0});
+    check(2, 0x25, 4, 4, 0, {0x58d24908, 0x1000, 0x00600001, 0x70080, 0xe9000007, 0x80030003, 0x03000000, 0});
+    check(0, 0x25, 1, 1, 0, {0x58d24908, 0x1000, 0x00600001, 0x70000, 0xe8000007, 0x80000000, 0x03000000, 0});
+    check(1, 0x34, 6, 1, 0, {0x7017ffaf, 0, 0x00600001, 0x70000, 0xe8800007, 0x80000005, 0x03000000, 0});
 }
 
 TEST_CASE("Queue status reads a live queue without issuing, retiring or writing fault info") {
@@ -1569,15 +2070,19 @@ TEST_CASE("API 55 device queries guard their object, output and known item set")
     m.Start();
     m.Initialize();
     const auto get = m.Lookup("nvnDeviceGetInteger");
-    for (auto [item, value] : std::array<std::pair<u32, u32>, 9>{{{0, 55},
-                                                                  {1, 8},
-                                                                  {0x11, 256},
-                                                                  {0x12, 256},
-                                                                  {0x13, 4},
-                                                                  {0x14, 8},
-                                                                  {0x15, 512},
-                                                                  {0x16, 256},
-                                                                  {0x4e, 1024}}}) {
+    for (auto [item, value] : std::array<std::pair<u32, u32>, 13>{{{0, 55},
+                                                                   {1, 8},
+                                                                   {0x0f, 32},
+                                                                   {0x10, 32},
+                                                                   {0x11, 256},
+                                                                   {0x12, 256},
+                                                                   {0x13, 4},
+                                                                   {0x14, 8},
+                                                                   {0x15, 512},
+                                                                   {0x16, 256},
+                                                                   {0x24, 1048576},
+                                                                   {0x25, 4096},
+                                                                   {0x4e, 1024}}}) {
         CAPTURE(item);
         REQUIRE(m.Run(get, {kDevice, item, kBuilder}) == kDevice);
         REQUIRE_FALSE(m.error);
