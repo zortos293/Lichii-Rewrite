@@ -65,7 +65,9 @@ its active attributes against the work limit. These are host limits, not NVN mem
   or closed. Direct buffers keep their leases. Virtual bindings keep the guest GPU address and
   size instead. Each draw or dispatch resolves them during submission and pins the current
   physical range in that batch. A later remap cannot redirect submitted work.
-  Zero-sized buffer binds remove a slot. A missing required binding fails submission.
+  Zero-sized buffer binds remove a slot. A missing required binding fails submission
+  unless the guest verifies an [empty texture header](../guest/README.md#handles-and-selection)
+  for an absent slot of a recorded graphics program.
 - Immediate and deferred uniform and combined texture arrays feed the same slots as
   single binds. `Submit` reads each deferred array under the guest memory pin when it
   prepares that bind. The queue retains the resulting values, not the array address.

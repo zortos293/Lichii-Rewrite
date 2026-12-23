@@ -179,8 +179,17 @@ struct Builder {
                 continue;
             }
             const auto it = queue.slots.find(descriptor.slot);
-            if (it == queue.slots.end() || (descriptor.slot.stage == kCompute) != compute ||
+            if ((descriptor.slot.stage == kCompute) != compute ||
                 (descriptor.written && descriptor.slot.kind != ResourceKind::Storage)) {
+                return std::unexpected(MissingResource);
+            }
+            if (it == queue.slots.end()) {
+                if (!compute && queue.stages && descriptor.slot.kind == ResourceKind::Texture) {
+                    if (auto empty = resources.UnboundTexture(Pools())) {
+                        bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, *empty});
+                        continue;
+                    }
+                }
                 return std::unexpected(MissingResource);
             }
             if (const auto* bind = std::get_if<BindBuffer>(&it->second)) {
@@ -195,7 +204,7 @@ struct Builder {
                 continue;
             }
             if (const auto* bind = std::get_if<BindTexture>(&it->second)) {
-                auto texture = Texture(bind->handle);
+                auto texture = resources.Texture(bind->handle, Pools());
                 if (!texture || !texture->owner) {
                     return std::unexpected(MissingResource);
                 }
@@ -260,9 +269,9 @@ struct Builder {
         return {};
     }
 
-    std::optional<Pinned<SampledImage>> Texture(u64 handle) {
-        return resources.Texture(handle, {queue.textures ? Pool(*queue.textures) : std::nullopt,
-                                          queue.samplers ? Pool(*queue.samplers) : std::nullopt});
+    DescriptorPools Pools() const {
+        return {queue.textures ? Pool(*queue.textures) : std::nullopt,
+                queue.samplers ? Pool(*queue.samplers) : std::nullopt};
     }
 
     Status Record(const BindTexture& bind) {

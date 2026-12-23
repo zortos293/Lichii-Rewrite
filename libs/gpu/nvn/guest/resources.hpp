@@ -40,9 +40,11 @@ public:
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;
     [[nodiscard]] bool IsVirtual(u64 address, u64 size) const override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
-    [[nodiscard]] bool Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value);
+    [[nodiscard]] bool Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value,
+                                u64 reserved_for = 0);
     [[nodiscard]] std::optional<Pinned<SampledImage>> Texture(u64 handle,
                                                               const DescriptorPools& pools) override;
+    [[nodiscard]] std::optional<NullSampledImage> UnboundTexture(const DescriptorPools& pools) override;
     [[nodiscard]] bool Failed() const { return failed_; }
     u64 Generation(BufferRange range) override;
 
@@ -58,6 +60,7 @@ private:
         DescriptorWords words;
         DescriptorValue resource;
         SamplerId sampler;
+        u64 reserved_for;
     };
     struct Mapping {
         Pool pool;

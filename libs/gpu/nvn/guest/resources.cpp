@@ -127,7 +127,8 @@ std::optional<Pinned<ShaderRange>> MappedResources::Shader(u64 address, u64 size
     return Pinned<ShaderRange>{{it->second.pool, pin->value}, std::move(pin->owner)};
 }
 
-bool MappedResources::Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value) {
+bool MappedResources::Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value,
+                               u64 reserved_for) {
     const auto base = Address(pool);
     const bool sampler = std::holds_alternative<SamplerDescription>(value);
     if (!base || (sampler && !next_sampler_)) {
@@ -138,12 +139,8 @@ bool MappedResources::Register(PoolId pool, u64 offset, DescriptorWords words, D
     if (!slice || !memory_.Write(slice->address, words)) {
         return false;
     }
-    if (std::holds_alternative<std::monostate>(value)) {
-        mapping.descriptors.erase(offset);
-    } else {
-        mapping.descriptors.insert_or_assign(
-            offset, Registration{words, value, SamplerId{sampler ? next_sampler_++ : 0}});
-    }
+    mapping.descriptors.insert_or_assign(
+        offset, Registration{words, value, SamplerId{sampler ? next_sampler_++ : 0}, reserved_for});
     return true;
 }
 
@@ -166,6 +163,32 @@ MappedResources::Slot(const DescriptorRange& range, u32 id) {
         return {};
     }
     return Pinned<const Registration*>{&it->second, std::move(pin->owner)};
+}
+
+std::optional<NullSampledImage> MappedResources::UnboundTexture(const DescriptorPools& pools) {
+    if (!pools.textures || !pools.samplers || !pools.textures->count) {
+        return {};
+    }
+    const auto base = Address(pools.textures->pool);
+    if (!base) {
+        return {};
+    }
+    const auto& mapping = pools_.at(*base);
+    const auto offset = pools.textures->offset;
+    if (mapping.descriptors.contains(offset) || !Pin(mapping, offset, sizeof(DescriptorWords)) ||
+        memory_.Read<DescriptorWords>(mapping.pool.description.storage.address + offset) !=
+            DescriptorWords{}) {
+        return {};
+    }
+    const auto sampler = Slot(*pools.samplers, 0);
+    if (!sampler || !sampler->value->reserved_for || sampler->value->reserved_for != pools.samplers->serial) {
+        return {};
+    }
+    const auto* description = std::get_if<SamplerDescription>(&sampler->value->resource);
+    if (!description) {
+        return {};
+    }
+    return NullSampledImage{*description};
 }
 
 std::optional<Pinned<SampledImage>> MappedResources::Texture(u64 handle, const DescriptorPools& pools) {
