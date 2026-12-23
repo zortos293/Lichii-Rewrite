@@ -54,7 +54,7 @@ is `core.memory`, a TOML string (`auto`, `gib4`, `gib6`, `gib8`, `gib10` or `gib
 the JSON includes `title_id` as 16 hexadecimal digits and the full hexadecimal `build_ids` with
 `main` first, then the other modules in load order. No ExeFS fault triggers a journal restart.
 
-This route does not mount application data or redirect an NSO's NVN bootstrap. To run the synthetic
+This route does not mount application data. To run the synthetic
 four-module CPU and SVC check, build the `lichii-run` and `session-exefs` targets and run
 `ctest --preset linux -R tests/session/exefs`.
 

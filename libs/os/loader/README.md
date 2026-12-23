@@ -38,6 +38,22 @@ version and original build IDs, main first. Use NUP metadata for localized names
 NPDM's process name is a fallback. An NRO can carry a display name but no program ID. Keep
 ID zero for that case and use a separate homebrew settings key. A path digest is not a title ID.
 
+## Optional export redirect
+
+`Options::redirect` names one public A64 function. For NRO the loader reads the MOD0
+dynamic table. For plain NSOs it uses the header's `.dynstr` and `.dynsym` ranges,
+relative to the decoded read-only segment. It checks the tables before mapping any text.
+Only one defined, global, default-visible ELF64 function may match across all modules.
+An undefined import does not count. The function must start on an instruction boundary,
+fit in the original text and leave the initial process entry alone. Missing tables do not
+trigger a scan for code patterns. An invalid table or ambiguous match leaves no redirect.
+
+After `Options::patch`, the loader writes one non-linking branch into the provider's staged
+text. The RX thunk image follows all modules, including BSS, on a host page boundary.
+The entry must lie within the supplied thunk code and less than 128 MiB ahead of the
+branch. An unreachable entry or a thunk that exceeds the combined budget returns `Error::Patch`.
+No guest import, relocation, build ID or source byte changes.
+
 ## Limits
 
 This subset accepts A64 36- or 39-bit synthetic META/ACI0 records with an empty signature

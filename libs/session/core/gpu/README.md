@@ -1,11 +1,12 @@
 # Guest NVN calls and presentation
 
-The session looks for a defined, public A64 `nvnBootstrapLoader` function. The loader
-reads the NRO's MOD0 dynamic table, including the ELF64 symbol count from `DT_HASH`.
-It copies a single branch into the staged text and maps the adapter's `svc; ret`
-pairs in a separate RX image before creating the CPU. The source NRO, build ID and
-link register stay intact. A missing, malformed or ambiguous export installs no route.
-This path does not search for instruction patterns, patch by title or redirect NSOs.
+The session looks for one defined, public A64 `nvnBootstrapLoader` function. The
+[loader](../../../os/loader/README.md#optional-export-redirect) reads an NRO's MOD0
+dynamic table or the header-declared ELF64 tables across a plain ExeFS application's
+NSOs. It copies a single branch into staged text and maps the adapter's `svc; ret`
+pairs in a separate RX image before creating the CPU. A missing, malformed or
+ambiguous export installs no route. The guest handles its own imports and relocations.
+No instruction pattern or title-specific lookup is used.
 
 The SVC guest checks the immediate, advanced PC and pair alignment. Other SVCs still
 use the generated table. A matching thread releases its core and pauses the scheduler
@@ -77,6 +78,14 @@ rejects an out-of-range SVC, looks up NVN calls, checks a queue fence, reads bac
 uniform upload and tests pool protection before and after finalization. Another core
 issues rejected IPC requests and resizes its heap. Additional modes test stopping a
 live caller, a bad pointer and a failed renderer mapping.
+
+`tests/session-gpu/exefs` launches an original unsigned synthetic application through
+`lichii-run --until-exit --exefs`. Its `rtld` checks that the import slot is empty,
+writes the address of `subsdk3`'s bootstrap and enters `main`. The program uses
+`nvnDeviceGetProcAddress`, submits a uniform update on lavapipe and checks that byte
+offset 20 changed from zero to `0x6543abcd` while both neighboring words stayed zero.
+A wrong expected word, missing definition or second definition must hit a guest breakpoint.
+This is a headless writeback test, not a presentation test.
 
 `tests/session-gpu/window` compiles a separate synthetic C++26 A64 NRO. It opens VI
 over HIPC, waits on refresh, constructs a libnx-layout prefix from the returned

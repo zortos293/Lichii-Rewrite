@@ -214,6 +214,33 @@ struct Input {
     Layout layout;
 };
 
+bool CollectExport(Bytes symbols, Bytes strings, std::string_view name, u64 base, u64 text_size, bool nro,
+                   std::optional<u64>& pc) {
+    for (u64 at = 24; at < symbols.size(); at += 24) {
+        const u64 offset = Field(symbols, at);
+        if (!nro && offset >= strings.size()) {
+            return false;
+        }
+        if (offset >= strings.size() || name.size() >= strings.size() - offset ||
+            !Magic(strings, offset, name) || strings[offset + name.size()] != 0) {
+            continue;
+        }
+        const auto section = Field<u16>(symbols, at + 6);
+        if (!nro && !section) {
+            continue;
+        }
+        const auto address = Field<u64>(symbols, at + 8);
+        const auto size = Field<u64>(symbols, at + 16);
+        if (pc || symbols[at + 4] != 0x12 || symbols[at + 5] != 0 || !section || section >= 0xff00 ||
+            (nro && address < 0x80) || address % 4 || address >= text_size || size < 4 ||
+            size > text_size - address || base + address == kBase) {
+            return false;
+        }
+        pc = base + address;
+    }
+    return true;
+}
+
 std::optional<u64> NroExport(const Input& input, std::string_view name) {
     const auto& [text, ro, data] = input.layout.segments;
     const auto file = input.bytes.first(Field(input.bytes, 0x18));
@@ -247,25 +274,33 @@ std::optional<u64> NroExport(const Input& input, std::string_view name) {
     if (count > (1 << 20) || !in_ro(tags[6], count * 24)) {
         return {};
     }
-    const auto strings = file.subspan(tags[5], tags[10]);
     std::optional<u64> result;
-    for (u64 i = 1; i < count; ++i) {
-        const u64 symbol = tags[6] + i * 24;
-        const u64 offset = Field(file, symbol);
-        if (offset >= strings.size() || name.size() >= strings.size() - offset ||
-            !Magic(strings, offset, name) || strings[offset + name.size()] != 0) {
-            continue;
-        }
-        const auto address = Field<u64>(file, symbol + 8);
-        const auto size = Field<u64>(file, symbol + 16);
-        const auto section = Field<u16>(file, symbol + 6);
-        if (result || file[symbol + 4] != 0x12 || file[symbol + 5] != 0 || !section || section >= 0xff00 ||
-            address < 0x80 || address % 4 || address >= text.size || size < 4 || size > text.size - address) {
-            return {};
-        }
-        result = address;
+    if (!CollectExport(file.subspan(tags[6], count * 24), file.subspan(tags[5], tags[10]), name, kBase,
+                       text.size, true, result)) {
+        return {};
     }
     return result;
+}
+
+bool CollectNsoExport(const Input& input, Bytes ro, std::string_view name, u64 base, std::optional<u64>& pc) {
+    const u64 strings = Field(input.bytes, 0x90);
+    const u64 string_size = Field(input.bytes, 0x94);
+    const u64 symbols = Field(input.bytes, 0x98);
+    const u64 symbol_size = Field(input.bytes, 0x9c);
+    if (!symbol_size && !string_size) {
+        return true;
+    }
+    if (!string_size || strings + string_size > ro.size() || symbols + symbol_size > ro.size() ||
+        (strings < symbols + symbol_size && symbols < strings + string_size) || symbols % 8 ||
+        symbol_size < 24 || symbol_size % 24 || symbol_size / 24 > (1u << 20)) {
+        return false;
+    }
+    const auto names = ro.subspan(strings, string_size);
+    const auto table = ro.subspan(symbols, symbol_size);
+    if (names.front() || names.back() || !std::ranges::all_of(table.first(24), [](u8 b) { return !b; })) {
+        return false;
+    }
+    return CollectExport(table, names, name, base, input.layout.segments[0].size, false, pc);
 }
 
 Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, const Options& options) {
@@ -280,17 +315,43 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
     Loaded loaded{};
     loaded.title = title;
     loaded.registers.pc = kBase;
+    const bool stage_ro = !nro && options.redirect;
+    std::optional<u64> pc;
+    bool unique = true;
+    u64 end = kBase;
+    for (const auto& input : inputs) {
+        if (end + input.layout.size > kBase + kBudget) {
+            return std::unexpected(Error::TooLarge);
+        }
+        if (stage_ro) {
+            const auto& ro = input.layout.segments[1];
+            auto data = Decode(ro, false);
+            if (!data) {
+                return std::unexpected(data.error());
+            }
+            if (unique && !CollectNsoExport(input, *data, options.redirect->symbol, end, pc)) {
+                unique = false;
+                pc.reset();
+            }
+            if (ro.mapped &&
+                !arena->Map(end + ro.offset, ro.mapped, MemoryType::Code, MemoryPermission::Read, *data)
+                     .Ok()) {
+                return std::unexpected(Error::Mapping);
+            }
+        }
+        end += input.layout.size;
+    }
+    if (nro && options.redirect) {
+        pc = NroExport(inputs.front(), options.redirect->symbol);
+    }
     u64 thunk_size{};
     u64 base = kBase;
     for (const auto& [name, bytes, layout] : inputs) {
-        if (base + layout.size > kBase + kBudget) {
-            return std::unexpected(Error::TooLarge);
-        }
         constexpr std::array permissions{MemoryPermission::ReadExecute, MemoryPermission::Read,
                                          MemoryPermission::ReadWrite};
         for (unsigned i = 0; i < 3; ++i) {
             const auto& segment = layout.segments[i];
-            if (!segment.mapped) {
+            if (!segment.mapped || (i == 1 && stage_ro)) {
                 continue;
             }
             auto initial = Decode(segment, i == 0);
@@ -300,25 +361,23 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
             if (i == 0 && options.patch && !options.patch(title, name, layout.build_id, *initial)) {
                 return std::unexpected(Error::Patch);
             }
-            if (i == 0 && nro && options.redirect) {
+            if (i == 0 && pc && *pc >= base && *pc < base + segment.size) {
                 const auto& [symbol, code, entry] = *options.redirect;
-                if (auto pc = NroExport(inputs.front(), symbol)) {
-                    const auto address = PageSize(layout.size, arena->HostPage());
-                    thunk_size = PageSize(code.size_bytes(), arena->HostPage());
-                    if (entry >= code.size_bytes() || entry % 4 || thunk_size > kBudget - address ||
-                        address + entry - *pc >= (1 << 27)) {
-                        return std::unexpected(Error::Patch);
-                    }
-                    const u32 branch = 0x14000000 | static_cast<u32>((address + entry - *pc) / 4);
-                    std::memcpy(initial->data() + *pc, &branch, sizeof(branch));
-                    loaded.thunk_base = base + address;
-                    const Bytes thunks{reinterpret_cast<const u8*>(code.data()), code.size_bytes()};
-                    if (!arena
-                             ->Map(loaded.thunk_base, thunk_size, MemoryType::Code,
-                                   MemoryPermission::ReadExecute, thunks)
-                             .Ok()) {
-                        return std::unexpected(Error::Mapping);
-                    }
+                loaded.thunk_base = PageSize(end, arena->HostPage());
+                thunk_size = PageSize(code.size_bytes(), arena->HostPage());
+                if (entry >= code.size_bytes() || entry % 4 ||
+                    thunk_size > kBase + kBudget - loaded.thunk_base ||
+                    loaded.thunk_base + entry - *pc >= (1 << 27)) {
+                    return std::unexpected(Error::Patch);
+                }
+                const u32 branch = 0x14000000 | static_cast<u32>((loaded.thunk_base + entry - *pc) / 4);
+                std::memcpy(initial->data() + (*pc - base), &branch, sizeof(branch));
+                const Bytes thunks{reinterpret_cast<const u8*>(code.data()), code.size_bytes()};
+                if (!arena
+                         ->Map(loaded.thunk_base, thunk_size, MemoryType::Code, MemoryPermission::ReadExecute,
+                               thunks)
+                         .Ok()) {
+                    return std::unexpected(Error::Mapping);
                 }
             }
             const auto type = i == 2 ? MemoryType::CodeData : MemoryType::Code;

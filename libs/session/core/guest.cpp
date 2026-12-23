@@ -82,7 +82,8 @@ os::loader::Result<os::loader::Loaded> LoadDirectory(fs::path root, u32 memory_g
     for (const auto& [name, data] : members) {
         files.push_back({name, data});
     }
-    return os::loader::LoadExeFs(files, {.memory = {.memory_gb = memory_gb}});
+    return os::loader::LoadExeFs(files,
+                                 {.memory = {.memory_gb = memory_gb}, .redirect = Graphics::Redirect()});
 }
 
 std::string_view FaultName(cpu::Exception::Kind kind) {

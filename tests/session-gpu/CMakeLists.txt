@@ -7,6 +7,18 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(tests/session-gpu/graphics PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 60)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_custom_command(OUTPUT exefs.bin
+    COMMAND "${CMAKE_CXX_COMPILER}" --target=aarch64-none-elf "--ld-path=${CMAKE_LINKER}" -std=c++26 -Oz -ffreestanding
+      -fno-exceptions -fno-rtti -nostdlib -Wl,--oformat=binary "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/exefs.ld"
+      "${CMAKE_CURRENT_SOURCE_DIR}/exefs.s" "${CMAKE_CURRENT_SOURCE_DIR}/exefs.guest.cpp" -o exefs.bin
+    DEPENDS exefs.s exefs.guest.cpp exefs.ld VERBATIM)
+  add_custom_target(session-gpu-exefs ALL DEPENDS exefs.bin)
+  add_test(NAME tests/session-gpu/exefs
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/exefs.py" "$<TARGET_FILE:lichii-run>")
+  set_tests_properties(tests/session-gpu/exefs PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
+    FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 90)
   add_custom_command(OUTPUT window.nro
     COMMAND "${CMAKE_CXX_COMPILER}" --target=aarch64-none-elf "--ld-path=${CMAKE_LINKER}" -std=c++26 -Oz -ffreestanding
       -fno-exceptions -fno-rtti -nostdlib -Wl,--oformat=binary "-Wl,-T,${CMAKE_CURRENT_SOURCE_DIR}/window.ld"
