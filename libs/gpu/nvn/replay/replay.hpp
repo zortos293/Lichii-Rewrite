@@ -11,6 +11,7 @@ class Resources {
 public:
     virtual ~Resources() = default;
     virtual std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) = 0;
+    virtual bool IsVirtual(u64, u64) const { return false; }
     virtual std::optional<Pinned<SampledImage>> Texture(u64 handle) = 0;
     virtual std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) = 0;
     virtual u64 Generation(BufferRange range) = 0;

@@ -48,6 +48,9 @@ struct Vulkan final : Mappings {
 
     Renderer& Get() { return *renderer; }
     std::optional<Pinned<u64>> MapPool(const Pool& pool) override {
+        if (!pool.description.storage.address) {
+            return Pinned<u64>{kGpu + 0x100000, {}};
+        }
         mapping = std::make_shared<Lease>(*arena, *renderer, pool.description.storage);
         renderer->Map(pool.id, pool.description.storage);
         if (renderer->Failure()) {
@@ -246,6 +249,125 @@ TEST_CASE("Submitted A64 buffer slices keep pool storage until Vulkan writeback"
         REQUIRE(m.arena->Base()[kStorage + i] == (offset >= 0x400 && offset < 0xc00 ? 0x5c : 0xa5));
     }
     CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("Reusable image copies retire with their pool, not with a different command pool") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 commands = kPool + 0x200;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {commands, kBuilder}) == 1);
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, commands, 0xc000, 4096});
+    const auto gpu = m.Call("nvnMemoryPoolGetBufferAddress", {commands});
+    auto* bytes = m.arena->Base();
+    constexpr std::array<i32, 6> region{0, 0, 0, 8, 6, 1};
+    std::memcpy(bytes + kBuilder, region.data(), sizeof(region));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, gpu, kFirst, 0, kBuilder});
+    m.Call("nvnCommandBufferCopyTextureToTexture", {kCommand, kFirst, 0, kBuilder, kSecond, 0, kBuilder});
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kSecond, 0, kBuilder, gpu + 4096});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(bytes + kBuilder, &list, sizeof(list));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyCommands", {kCommand, 1, kBuilder});
+    const auto copy = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    constexpr u64 length = 8 * 6 * 4;
+    auto* source = bytes + kReadStorage;
+    const auto submit = [&](int value) {
+        REQUIRE(m.trace.renderer->WillWrite({kReadStorage, length}));
+        std::memset(source, value, length);
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    };
+    submit(0x42);
+    m.Drain();
+    REQUIRE(std::memcmp(source, source + 4096, length) == 0);
+    submit(0x81);
+    SECTION("Close after completion") {
+        m.Drain();
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+    }
+    SECTION("Close before issue") {
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+        CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Drain();
+    }
+    REQUIRE(m.trace.completions == 2);
+    REQUIRE(std::memcmp(source, source + 4096, length) == 0);
+    REQUIRE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    REQUIRE(m.arena->Map(kStorage, 0x10000, T::Normal, P::ReadWrite).Ok());
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    for (auto stale : {list, copy}) {
+        std::memcpy(bytes + kBuilder, &stale, sizeof(stale));
+        m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+        CHECK(m.error == Error::InvalidHandle);
+    }
+}
+
+TEST_CASE("Vulkan copies follow virtual remaps at submit and retain the submitted physical page") {
+    GuestMachine<Vulkan> m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 page = 0x10000, storage = 0x100000, virt = kSecond, physical = kFirst;
+    REQUIRE(m.arena->Map(storage, 2 * page, T::Normal, P::ReadWrite).Ok());
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    const auto pool = [&](u64 object, u64 data, u64 size, u64 flags) {
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, data, size});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {object, kBuilder}) == 1);
+    };
+    pool(kPool, kStorage, page, 0x22);
+    pool(physical, storage, 2 * page, 0x10a);
+    pool(virt, 0, 2 * page, 0x221);
+    const auto gpu = m.Call("nvnMemoryPoolGetBufferAddress", {virt});
+    const auto map = [&](u64 offset) {
+        const std::array<u64, 5> mapping{physical, offset, 0, page, 0};
+        std::memcpy(m.arena->Base() + kBuilder, mapping.data(), sizeof(mapping));
+        REQUIRE(m.Call("nvnMemoryPoolMapVirtual", {virt, 1, kBuilder}) == 1);
+    };
+    const auto copy = [&](u64 src, u64 dst) {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, src, dst, 1024});
+        return m.Call("nvnCommandBufferEndRecording", {kCommand});
+    };
+    const auto submit = [&](u64 list) {
+        std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    };
+    auto* data = m.arena->Base() + storage;
+    auto* read = m.arena->Base() + kStorage;
+    std::memset(data, 0x5a, 2 * page);
+    for (u32 i = 0; i < 1024; ++i) {
+        data[page + 256 + i] = static_cast<u8>(i * 17);
+    }
+    map(page);
+    const auto list = copy(gpu + 256, kGpu);
+    submit(list);
+    map(0);
+    m.Drain();
+    REQUIRE(std::memcmp(data + page + 256, read, 1024) == 0);
+    submit(list);
+    m.Drain();
+    REQUIRE(std::memcmp(data + 256, read, 1024) == 0);
+    REQUIRE(m.trace.renderer->WillWrite({kStorage, 1024}));
+    std::memset(read, 0x37, 1024);
+    submit(copy(kGpu, gpu + 256));
+    m.Call("nvnMemoryPoolFinalize", {virt});
+    m.Call("nvnMemoryPoolFinalize", {physical});
+    CHECK_FALSE(m.arena->Unmap(storage, 2 * page).Ok());
+    m.Drain();
+    REQUIRE(m.trace.completions == 3);
+    CHECK(data[255] == 0x5a);
+    CHECK(data[1280] == 0x5a);
+    REQUIRE(std::memcmp(data + 256, read, 1024) == 0);
+    CHECK(m.arena->Unmap(storage, 2 * page).Ok());
 }
 
 TEST_CASE("An in-list fence exposes the first Vulkan copy before the second copy issues") {

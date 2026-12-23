@@ -59,7 +59,10 @@ snapshot cache hit. These are host work limits, not NVN memory charges.
   words up to 128 bytes. Submission checks `push_constants` against this range and copies
   the values. A descriptor maps one NVN kind, stage and slot to a renderer set, binding and array
   element. Mark storage descriptors that shaders can write. Queue bindings persist until replaced
-  or closed. Zero-sized buffer binds remove a slot. A missing required binding fails submission.
+  or closed. Direct buffers keep their leases. Virtual bindings keep the guest GPU address and
+  size instead. Each draw or dispatch resolves them during submission and pins the current
+  physical range in that batch. A later remap cannot redirect submitted work.
+  Zero-sized buffer binds remove a slot. A missing required binding fails submission.
 - `Generation` queries the pinned range by pool identity, not by guest address. `Written` records
   a copy, clear or shader storage write in replay order. Advance generations for overlapping
   ranges only. This is not a notice of GPU completion. Mapping, CPU coherence and landing GPU

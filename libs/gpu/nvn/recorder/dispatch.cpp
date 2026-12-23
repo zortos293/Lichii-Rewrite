@@ -147,14 +147,7 @@ Result Recorder::Execute(const Binding& args) {
         if (!pool) {
             return std::unexpected(Error::InvalidObject);
         }
-        const auto range = pool->description.storage;
-        Retire(range);
-        for (auto& [_, buffer] : buffers_) {
-            if (buffer.pool == pool->id) {
-                buffer.command = {{}, 0, buffer.command.callback};
-                buffer.pool = {};
-            }
-        }
+        Retire(*pool);
     } else if constexpr (fn == DeviceFinalizeCommandHandle) {
         if (!Release(Handle{args.handle})) {
             return std::unexpected(Error::InvalidHandle);
