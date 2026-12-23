@@ -1,0 +1,16 @@
+BasedOnStyle: LLVM
+ColumnLimit: 110
+IndentWidth: 4
+AccessModifierOffset: -4
+ConstructorInitializerIndentWidth: 4
+ContinuationIndentWidth: 4
+AllowShortFunctionsOnASingleLine: Inline
+AlwaysBreakTemplateDeclarations: Yes
+DerivePointerAlignment: false
+PointerAlignment: Left
+FixNamespaceComments: true
+IncludeBlocks: Preserve
+InsertNewlineAtEOF: true
+SortIncludes: CaseSensitive
+SpacesInLineCommentPrefix:
+  Minimum: 1

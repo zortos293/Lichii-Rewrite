@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.28)
+project(dependency_case LANGUAGES NONE)
+include("@PROJECT_SOURCE_DIR@/cmake/dependencies.cmake")
+lichii_dependency(package)
+if(TARGET package)
+  message(STATUS "dependency accepted")
+endif()

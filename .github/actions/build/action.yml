@@ -1,0 +1,68 @@
+name: Build and test a preset
+description: Restores the toolchain and compiler cache, then runs tools/setup and one CMake workflow preset.
+
+inputs:
+  component:
+    description: What tools/setup installs
+    required: true
+  presets:
+    description: CMake workflow presets to run, separated by spaces
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: paths
+      shell: bash
+      run: |
+        case "$RUNNER_OS" in
+          Windows) home="$(cygpath -m "$USERPROFILE")" ;;
+          *) home="$HOME" ;;
+        esac
+        echo "toolchain=$home/.local/share/lichii-toolchain" >> "$GITHUB_OUTPUT"
+        echo "ccache=$home/lichii-ccache" >> "$GITHUB_OUTPUT"
+
+    - id: toolchain
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.paths.outputs.toolchain }}
+        key: toolchain-${{ runner.os }}-${{ runner.arch }}-${{ inputs.component }}-${{ hashFiles('cmake/toolchain.json', 'tools/setup.py') }}
+
+    - id: ccache
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ steps.paths.outputs.ccache }}
+        key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.component }}-${{ github.sha }}
+        restore-keys: ccache-${{ runner.os }}-${{ runner.arch }}-${{ inputs.component }}-
+
+    - name: Set up the toolchain
+      shell: bash
+      run: |
+        case "$RUNNER_OS" in
+          Linux) tools/setup.sh ${{ inputs.component }} ;;
+          *) python3 tools/setup.py ${{ inputs.component }} ;;
+        esac
+
+    - name: Build and test
+      shell: bash
+      env:
+        CCACHE_DIR: ${{ steps.paths.outputs.ccache }}
+        CCACHE_MAXSIZE: 500M
+      run: |
+        for preset in ${{ inputs.presets }}; do
+          cmake --workflow --preset "$preset"
+        done
+        "$(sed -n 's/^LICHII_CCACHE:FILEPATH=//p' build/*/CMakeCache.txt | head -1)" --show-stats
+
+    # Only main writes the caches. Entries of a pull request help nobody else and push out shared ones.
+    - if: github.ref == 'refs/heads/main' && steps.toolchain.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ steps.paths.outputs.toolchain }}
+        key: ${{ steps.toolchain.outputs.cache-primary-key }}
+
+    - if: github.ref == 'refs/heads/main' && steps.ccache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ steps.paths.outputs.ccache }}
+        key: ${{ steps.ccache.outputs.cache-primary-key }}

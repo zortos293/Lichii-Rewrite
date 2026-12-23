@@ -1,0 +1,60 @@
+# Every job here must pass before a merge. Jobs that only report are in report.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: Format and lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Layers, macros, title ids and other rules
+        run: python3 tools/lint/lint.py
+      - name: Every rule catches a planted violation
+        run: python3 tools/lint/test_lint.py
+      - name: Contract headers change in their own pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: origin/${{ github.base_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+        run: python3 tools/lint/contract_change.py --base "$BASE" --title "$TITLE"
+      - uses: actions/cache/restore@v5
+        with:
+          path: ~/.local/share/lichii-toolchain
+          key: toolchain-Linux-X64-linux-${{ hashFiles('cmake/toolchain.json', 'tools/setup.py') }}
+      - name: Format
+        run: tools/setup.sh linux && tools/format.sh --check
+
+  linux:
+    name: Linux x86-64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/build
+        with:
+          component: linux
+          presets: linux linux-asan
+
+  windows-cross:
+    name: Windows cross build, tests under Wine
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/build
+        with:
+          component: windows-cross
+          presets: windows-cross
