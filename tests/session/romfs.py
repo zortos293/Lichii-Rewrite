@@ -58,6 +58,19 @@ def run(status, *args, error=None):
         assert "build_ids" not in result, result
 
 
+def test_metadata():
+    unsupported = root / "unsupported"
+    unsupported.mkdir()
+    npdm = metadata(program)
+    npdm[0x100] = 1
+    (unsupported / "main.npdm").write_bytes(npdm)
+    (unsupported / "rtld").write_bytes(module(code, 0))
+    (unsupported / "main").write_bytes(module(code, 1))
+    for option in ("--romfs-dir", "--romfs"):
+        run(1, "--exefs", str(unsupported), option, str(root / "missing"),
+            error="ExeFS requires unsigned main.npdm metadata")
+
+
 def test_directory():
     folder = root / "plain tree"
     folder.mkdir()
@@ -70,6 +83,7 @@ def test_directory():
     run(2, *directory, str(app / "main"))
     run(2, *args, *directory, "--result", str(folder / "output"))
     assert not (folder / "output").exists()
+    expect(b"")
     run(1, *args, "--romfs-dir", str(romfs), error="RomFS directory")
     sub = folder / "zzz tree"
     sub.mkdir()
@@ -159,6 +173,7 @@ with tempfile.TemporaryDirectory(dir=".") as work:
     if sys.argv[1] == "--directory":
         sys.argv.pop(1)
         romfs.write_bytes(image(b"existing"))
+        test_metadata()
         test_directory()
         sys.exit(0)
     first = image(b"a\x00b\xff\x01\x02\x03!")

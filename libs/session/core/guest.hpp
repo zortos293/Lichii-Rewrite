@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -22,6 +23,7 @@ enum class WindowPolicy { Optional, RequireIfRequested };
 struct GuestOptions {
     u32 memory_gb = 4;
     GuestInput input = GuestInput::Nro;
+    std::function<std::optional<Fatal>()> mount_romfs;
 };
 
 class Guest {

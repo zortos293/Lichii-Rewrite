@@ -28,6 +28,9 @@ std::string LoadError(os::loader::Error error, std::string_view format) {
     case Unsupported:
         return std::format("Unsupported {} format", format);
     case ProtectedOrOpaque:
+        if (format == "ExeFS") {
+            return "ExeFS requires unsigned main.npdm metadata";
+        }
         return std::format("Expected a plain {}", format);
     case TooLarge:
         return std::format("{} exceeds loader limits", format);
@@ -142,6 +145,11 @@ std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service:
         }
         if (boot.title_id && boot.title_id != image->title.process.program_id) {
             return Fatal{FatalKind::CannotLoad, "ExeFS program ID does not match the selected title", {}};
+        }
+        if (options.mount_romfs) {
+            if (auto error = options.mount_romfs()) {
+                return error;
+            }
         }
         return StartImage(std::move(*image), std::move(services));
     }
