@@ -14,6 +14,7 @@
 #include "base/assert.hpp"
 #include "cpu/aot/builder.hpp"
 #include "cpu/fault/fault.hpp"
+#include "cpu/images/registry.hpp"
 #include "cpu/snx/bridge.h"
 
 namespace lichii::cpu {
@@ -55,9 +56,11 @@ std::vector<u64> Offsets(const CodeImage& image) {
     return offsets;
 }
 
+using Pages = std::map<u64, std::unique_ptr<LxSnxPage, FreePage>>;
+
 struct Engine {
     std::unique_ptr<LxSnxCode, FreeCode> handle;
-    std::map<u64, std::unique_ptr<LxSnxPage, FreePage>> pages;
+    Pages pages;
     u64 initial_bytes;
     std::atomic<bool> full{};
 
@@ -71,10 +74,34 @@ struct Engine {
     }
 };
 
+struct Mapping {
+    std::vector<LxSnxModule*> modules;
+    Pages retired_pages;
+
+    ~Mapping() {
+        for (auto* module : modules)
+            lx_snx_module_free(module);
+    }
+
+    void Invalidate(u64 address, u64 size, Engine& engine) {
+        for (auto* module : modules)
+            lx_snx_module_invalidate(module, address, size, Engine::Retire, &engine);
+    }
+
+    void Detach(Pages& pages, u64 start, u64 end) {
+        auto page = pages.lower_bound(start);
+        while (page != pages.end() && page->first < end)
+            retired_pages.insert(retired_pages.end(), pages.extract(page++));
+    }
+};
+
+using Pins = std::vector<std::shared_ptr<Mapping>>;
+
 struct Image {
     u64 size;
     std::vector<u64> offsets;
-    bool startup;
+    std::shared_ptr<Mapping> dynamic;
+    u64 changed{};
 
     LxSnxImage Bridge(u64 address) const {
         return {.address = address, .size = size, .entries = offsets.data(), .entry_count = offsets.size()};
@@ -93,13 +120,8 @@ struct Code {
     u64 jit_budget{};
     u64 functions{};
     u64 cached{};
-    std::vector<LxSnxModule*> modules;
+    Mapping initial;
     std::shared_ptr<Engine> current;
-
-    ~Code() {
-        for (auto* module : modules)
-            lx_snx_module_free(module);
-    }
 
     std::expected<void, std::string> StartEngine() {
         auto engine = std::make_shared<Engine>();
@@ -112,7 +134,7 @@ struct Code {
         engine->initial_bytes = lx_snx_stats(engine->handle.get()).code_bytes;
         if (current) {
             for (const auto& [base, image] : images) {
-                if (!image.startup) {
+                if (image.dynamic) {
                     const auto added = image.Bridge(base);
                     if (lx_snx_map(engine->handle.get(), &added) != 0)
                         return std::unexpected("cannot restore a mapped image");
@@ -133,32 +155,49 @@ struct Code {
     }
 
     bool Publish(u64 expected, LxSnxModule* module) {
-        const std::scoped_lock lock(mutex);
-        if (expected != generation || !module)
+        if (!module)
             return false;
-        modules.push_back(module);
+        u64 start, end;
+        lx_snx_module_range(module, &start, &end);
+        const std::scoped_lock lock(mutex);
+        const auto first = images.find(start);
+        if (expected > generation || first == images.end())
+            return false;
+        const auto& image = first->second;
+        if (image.dynamic) {
+            if (image.changed > expected || start + image.size != end)
+                return false;
+            image.dynamic->modules.push_back(module);
+        } else {
+            for (auto it = first; it != images.end() && it->first < end; ++it)
+                if (!it->second.dynamic && it->second.changed > expected)
+                    return false;
+            initial.modules.push_back(module);
+        }
         if (lx_snx_module_cached(module))
             ++cached;
         return true;
     }
 
-    bool Contains(u64 pc) const {
+    const Image* Find(u64 pc) const {
         const auto after = images.upper_bound(pc);
         if (after == images.begin())
-            return false;
+            return nullptr;
         const auto& [base, image] = *std::prev(after);
-        return pc - base < image.size;
+        return pc - base < image.size ? &image : nullptr;
     }
 
-    LxSnxLookup Resolve(Engine& engine, LxSnxThread* thread, u64 pc) {
+    LxSnxLookup Resolve(Engine& engine, Pins& pins, LxSnxThread* thread, u64 pc) {
         if (pc % 4)
             return LX_SNX_UNMAPPED;
         const u64 base = pc - pc % kPageSize;
         for (;;) {
             std::shared_lock lock(mutex);
-            if (&engine != current.get())
+            if (&engine != current.get() ||
+                std::ranges::any_of(pins, [](const auto& pin) { return !pin->retired_pages.empty(); }))
                 return LX_SNX_RESTART;
-            if (!Contains(pc))
+            const auto* image = Find(pc);
+            if (!image)
                 return LX_SNX_UNMAPPED;
             const auto page = engine.pages.find(base);
             if (page == engine.pages.end() || engine.full.load(std::memory_order_relaxed)) {
@@ -175,6 +214,9 @@ struct Code {
                 }
                 continue;
             }
+            if (image->dynamic && !std::ranges::contains(pins, image->dynamic))
+                pins.push_back(image->dynamic);
+            const auto& modules = image->dynamic ? image->dynamic->modules : initial.modules;
             const auto result =
                 lx_snx_resolve(thread, pc, page->second.get(), modules.data(), modules.size());
             if (result == LX_SNX_JIT) {
@@ -189,8 +231,16 @@ struct Code {
 
     void Retire(u64 address, u64 size) {
         ++generation;
-        for (auto* module : modules)
-            lx_snx_module_invalidate(module, address, size, Engine::Retire, current.get());
+        for (auto& [base, image] : images) {
+            if (base >= address + size)
+                break;
+            if (base + image.size <= address)
+                continue;
+            image.changed = generation;
+            if (image.dynamic)
+                image.dynamic->Invalidate(address, size, *current);
+        }
+        initial.Invalidate(address, size, *current);
         lx_snx_invalidate(current->handle.get(), address, size, Engine::Retire, current.get());
         Engine::Retire(current.get(), address, address + size);
     }
@@ -235,6 +285,7 @@ public:
             if (exception.kind == Exception::Kind::DataAbort || next == Next::Exit)
                 break;
         }
+        pins_.clear();
         engine_.reset();
         registers = Load();
         g_in_run = false;
@@ -249,6 +300,7 @@ private:
         auto& thread = From(context);
         do {
             const fault::HostScope host;
+            thread.pins_.clear();
             thread.engine_ = thread.code_->Acquire();
         } while (!lx_snx_run(thread.handle_.get(), thread.engine_->handle.get()));
     }
@@ -290,6 +342,7 @@ private:
 
     std::shared_ptr<Code> code_;
     std::shared_ptr<Engine> engine_;
+    Pins pins_;
     Host& host_;
     std::unique_ptr<LxSnxThread, FreeThread> handle_;
 };
@@ -312,7 +365,7 @@ constexpr LxSnxCallbacks RecompiledThread::kCallbacks{
         [](void* context, u64 pc) {
             const fault::HostScope host;
             auto& thread = From(context);
-            return thread.code_->Resolve(*thread.engine_, thread.handle_.get(), pc);
+            return thread.code_->Resolve(*thread.engine_, thread.pins_, thread.handle_.get(), pc);
         },
     .code_changed =
         [](void* context, u64 address, u64 size) {
@@ -330,26 +383,29 @@ public:
             return valid;
         const std::scoped_lock lock(code_->mutex);
         const auto next = code_->images.lower_bound(image.address);
-        if (code_->Contains(image.address) ||
+        if (code_->Find(image.address) ||
             (next != code_->images.end() && next->first < image.address + image.size))
             return std::unexpected(std::format("code at {:#x} overlaps other code", image.address));
-        const auto entry =
-            code_->images.emplace_hint(next, image.address, Image{image.size, Offsets(image), false});
+        const auto entry = code_->images.emplace_hint(
+            next, image.address, Image{image.size, Offsets(image), std::make_shared<Mapping>()});
         const auto bridged = entry->second.Bridge(image.address);
         if (lx_snx_map(code_->current->handle.get(), &bridged) != 0) {
             code_->images.erase(entry);
             return std::unexpected(std::format("cannot add code at {:#x}", image.address));
         }
-        ++code_->generation;
+        entry->second.changed = ++code_->generation;
         return {};
     }
 
     void Unmap(u64 address) override {
+        std::shared_ptr<Mapping> removed;
         const std::scoped_lock lock(code_->mutex);
         const auto entry = code_->images.find(address);
-        LICHII_ASSERT(entry != code_->images.end() && !entry->second.startup);
+        LICHII_ASSERT(entry != code_->images.end() && entry->second.dynamic);
         code_->Retire(address, entry->second.size);
         lx_snx_unmap(code_->current->handle.get(), address);
+        removed = std::move(entry->second.dynamic);
+        removed->Detach(code_->current->pages, address, address + entry->second.size);
         code_->images.erase(entry);
     }
 
@@ -384,7 +440,7 @@ public:
     std::expected<void, std::string> CompileAhead() override {
         std::array<char, 256> error{};
         const std::scoped_lock lock(code_->mutex);
-        if (!code_->modules.empty())
+        if (!code_->initial.modules.empty())
             return std::unexpected("already compiled");
         std::vector<LxSnxModule*> modules;
         for (std::size_t i = 0; i < code_->startup.size(); ++i) {
@@ -400,7 +456,7 @@ public:
         }
         if (modules.empty())
             return std::unexpected("no function entries");
-        code_->modules = std::move(modules);
+        code_->initial.modules = std::move(modules);
         return {};
     }
 
@@ -439,7 +495,7 @@ std::expected<std::unique_ptr<ProcessImpl>, std::string> CreateProcess(const Pro
     code->jit_budget = jit_budget;
     for (const CodeImage& module : modules) {
         const auto entry = code->images.emplace_hint(code->images.end(), module.address,
-                                                     Image{module.size, Offsets(module), true});
+                                                     Image{module.size, Offsets(module), {}});
         code->startup.push_back(entry->second.Bridge(module.address));
     }
     code->config = {
@@ -465,9 +521,13 @@ RecompiledProcess::Create(const ProcessConfig& config, u64 jit_budget) {
 
 std::expected<std::unique_ptr<Process>, std::string> Process::Create(const ProcessConfig& config) {
     auto process = CreateProcess(config, RecompiledProcess::kJitBudget);
-    if (process)
-        (*process)->StartBuilder(config);
-    return process;
+    if (!process)
+        return std::unexpected(process.error());
+    auto* core = process->get();
+    core->StartBuilder(config);
+    return images::Attach(
+        std::move(*process), config, [core] { return core->Generation(); },
+        [core](u64 generation, LxSnxModule* module) { return core->Publish(generation, module); });
 }
 
 } // namespace lichii::cpu

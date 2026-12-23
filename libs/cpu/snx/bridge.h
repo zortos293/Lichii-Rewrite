@@ -72,6 +72,7 @@ typedef void (*LxSnxRetire)(void* context, uint64_t start, uint64_t end);
 void lx_snx_invalidate(LxSnxCode* code, uint64_t address, uint64_t size, LxSnxRetire retire, void* context);
 LxSnxModule* lx_snx_compile_ahead(LxSnxCode* code, size_t index, char* error, size_t error_size);
 void lx_snx_module_free(LxSnxModule* module);
+void lx_snx_module_range(const LxSnxModule* module, uint64_t* start, uint64_t* end);
 int lx_snx_module_cached(const LxSnxModule* module);
 void lx_snx_module_invalidate(LxSnxModule* module, uint64_t address, uint64_t size, LxSnxRetire retire,
                               void* context);
