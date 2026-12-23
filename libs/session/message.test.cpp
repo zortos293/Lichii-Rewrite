@@ -156,7 +156,9 @@ TEST_CASE("a value outside its range is refused") {
     }
     CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES + 1, 1, 1, 1.0f, 0}})) ==
           bad);
-    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_NONE, 1, 1, 0.0f, 0}})) == bad);
+    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES, 1, 1, 0.0f, 0}})) ==
+          bad);
+    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{}})) != bad);
 }
 
 TEST_CASE("a count larger than the message is refused without allocating for it") {

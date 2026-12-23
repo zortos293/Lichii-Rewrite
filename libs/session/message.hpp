@@ -55,7 +55,9 @@ struct SetSurface {
     f32 scale;
     u64 handle;
     bool operator==(const SetSurface&) const = default;
-    bool IsValid() const { return kind <= LX_SURFACE_SHARED_IMAGES && scale > 0; }
+    bool IsValid() const {
+        return kind == LX_SURFACE_NONE || (kind <= LX_SURFACE_SHARED_IMAGES && scale > 0);
+    }
 };
 
 // The answer of a frontend that cannot show the applet. Always accepted.
