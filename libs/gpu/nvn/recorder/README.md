@@ -52,6 +52,18 @@ written. Handles are opaque IDs, not guest or host pointers. A handle survives b
 but not explicit handle release, pool retirement over its ranges or a write into a charged range.
 Adding a window alone does not overwrite a recording.
 
+The immediate backend has no tiled cache or ZCull metadata. Its
+[cache actions and optimization hints](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1830-L1904)
+require an open command buffer but charge no command or control bytes. A tile
+flush is not a guest barrier. [Stencil cull criteria](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1961-L1969)
+do not set stencil tests. Even with color reduction enabled, the renderer
+blends normally instead of skipping work at an alpha threshold.
+
+Supported tile axes are independent [powers of two from 16 through 16384](https://github.com/devkitPro/deko3d/blob/373bfd43d8b2d805fa2eb7d406dbb823032df958/source/maxwell/gpu_3d_state.cpp#L292-L303).
+The recorder accepts byte-sized subtile overrides, with zero allowed only when disabled.
+The [Maxwell register fields](https://github.com/NVIDIA/open-gpu-doc/blob/9fdf5c4062007929d9f4e6cbad9c9771fe61b880/classes/3d/clb197.h)
+hold byte-sized stencil references, masks and thresholds for six color classes.
+
 The guest supplies `ImageResolver` to look up a texture and its optional
 [view](../texture/README.md#texture-views) **during** the call, while guest pages are pinned.
 `SetRenderTargets` reads an array of color view pointers and a direct depth view pointer.
@@ -66,6 +78,14 @@ alone detaches depth. Float target clears require a full channel mask. Integer t
 clears and explicit texture clears take a nonempty four-bit mask. The recorder
 copies all four components with their original type. A texture clear also retains
 its own in-bounds rectangle and surface. It does not bind that surface for later draws.
+
+A color-only RGBA8 UNORM target can also have four samples. Replay checks the
+multisample enable and count at the clear, so either state can be rebound first.
+Draws still require a single sample. The [four downsample calls](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1578-L1602)
+record a 200-byte image copy with both leases. Tiled and untiled calls have
+the same result. They require null or default views, a four-sample source and
+a disjoint single-sample destination with the same RGBA8 format and extent.
+Ordinary texture copies still reject multisampled endpoints.
 
 The [reference clear records](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1603-L1674)
 charge 48 bytes for a float target, 32 for an integer target or buffer fill and
@@ -119,6 +139,11 @@ queue, renderer, CPU callback bridge or direct guest driver command decoder runs
 
 ## Draw state
 
+`SetPointSize` and `SetLineWidth` each record one positive, finite float from
+the first floating-point argument register on both ABIs. Each consumes
+[12 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1764-L1803).
+The renderer checks device limits when a draw uses the size.
+
 `SetDepthRange` and `SetDepthRanges(0, 1, …)` record two floats by value. Either
 endpoint can be larger, but both must be in [0, 1]. Other slots and counts fail
 recording. `SetDepthBounds` takes an ordered interval when enabled.
@@ -150,7 +175,7 @@ for the range call. These are [reference charges](https://github.com/scarletnx/S
 
 Only target zero is active. The recorder rejects other blend targets, advanced blending,
 logic operations other than copy, alpha comparisons other than always, polygon offset enables,
-multiple samples, separate raster sample counts, coverage modulation, coverage-to-color,
+sample counts other than zero, one or four, separate raster sample counts, coverage modulation, coverage-to-color,
 coverage truncation, active alpha-to-coverage dithering and programmable sample locations or grids.
 Unused sample positions and disabled advanced-blend parameters have no effect. Unsupported
 enumerants fail the bind instead of selecting a default.

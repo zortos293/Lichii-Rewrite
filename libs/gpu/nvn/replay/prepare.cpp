@@ -146,10 +146,20 @@ struct Builder {
                     viewport.y += viewport.height;
                     viewport.height = -viewport.height;
                 }
-                command.graphics = GraphicsSelection{{*vertex, *fragment}, inputs.near_zero};
                 if (!inputs.graphics_layout) {
                     return std::unexpected(MissingResource);
                 }
+                auto selected = vertex;
+                if (queue.viewport_swizzle != shader::kIdentitySwizzle) {
+                    if (!inputs.specialize_vertex) {
+                        return std::unexpected(MissingResource);
+                    }
+                    selected = inputs.specialize_vertex(*vertex, queue.viewport_swizzle);
+                    if (!selected) {
+                        return std::unexpected(MissingResource);
+                    }
+                }
+                command.graphics = GraphicsSelection{{*selected, *fragment}, inputs.near_zero};
                 for (auto hash : command.graphics->hashes) {
                     if (auto status = Bind(inputs.graphics_layout(hash), false, command.bindings); !status) {
                         return status;
@@ -157,6 +167,9 @@ struct Builder {
                 }
                 batch.commands.emplace_back(std::move(command));
                 return {};
+            }
+            if (queue.viewport_swizzle != shader::kIdentitySwizzle) {
+                return std::unexpected(MissingResource);
             }
         }
         auto& bindings = command.bindings;
@@ -279,6 +292,11 @@ struct Builder {
             batch.leases.push_back(pin.owner);
             bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, pin.value});
         }
+        return {};
+    }
+
+    Status Record(const SetViewportSwizzle& swizzle) {
+        queue.viewport_swizzle = swizzle.axes;
         return {};
     }
 
@@ -458,7 +476,23 @@ struct Builder {
     }
 
     Status Record(const BindMultisample& bind) {
+        queue.multisample = bind;
         queue.raster.alpha_to_coverage = bind.alpha_to_coverage;
+        return {};
+    }
+
+    Status Record(SetRasterizerDiscard discard) {
+        queue.raster.discard = discard.enabled;
+        return {};
+    }
+
+    Status Record(SetDepthClamp clamp) {
+        queue.raster.depth_clamp = clamp.enabled;
+        return {};
+    }
+
+    Status Record(SetProvokingVertex vertex) {
+        queue.raster.provoking_vertex = vertex.mode;
         return {};
     }
 
@@ -487,6 +521,16 @@ struct Builder {
 
     Status Record(const BindDepthStencil& bind) {
         queue.depth_stencil = bind.state;
+        return {};
+    }
+
+    Status Record(const SetPointSize& point) {
+        queue.raster.point_size = point.size;
+        return {};
+    }
+
+    Status Record(const SetLineWidth& line) {
+        queue.raster.line_width = line.width;
         return {};
     }
 
@@ -625,6 +669,10 @@ struct Builder {
             }
         }
         draw.raster = queue.raster;
+        if (queue.multisample.samples > 1 || (draw.state.color && draw.state.color->image.samples != 1)) {
+            Unimplemented("nvnCommandBufferDraw multisample");
+            return std::unexpected(InvalidCommand);
+        }
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
@@ -820,6 +868,10 @@ struct Builder {
         if (!state.color) {
             return std::unexpected(MissingResource);
         }
+        const auto& ms = queue.multisample;
+        if (std::max(1u, ms.samples) != state.color->image.samples || (ms.samples > 1 && !ms.enabled)) {
+            return std::unexpected(InvalidCommand);
+        }
         const auto format = state.color->image.format;
         if ((format == Format::Rgba8Unorm && !std::holds_alternative<std::array<f32, 4>>(clear.value)) ||
             (format == Format::Rgba8Uint && !std::holds_alternative<std::array<u32, 4>>(clear.value)) ||
@@ -898,14 +950,14 @@ struct Builder {
         }
         const auto& color = *state.color;
         const auto to = BlitBounds(draw.destination, color.image);
-        if (!to) {
+        if (!to || queue.multisample.samples > 1) {
             return UnsupportedTextureDraw();
         }
         const auto [x0, y0, x1, y1] = draw.destination;
         if (x0 >= x1 || y0 >= y1) {
             return {};
         }
-        if (!inputs.upper_left || queue.blend.value_or(color.blend) ||
+        if (!inputs.upper_left || queue.raster.discard || queue.blend.value_or(color.blend) ||
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||

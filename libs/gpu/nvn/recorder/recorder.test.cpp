@@ -144,6 +144,31 @@ TEST_CASE("A32 render enables retain the full report address and charge the driv
     CHECK(condition.address == 0x89abcdef12345670);
 }
 
+TEST_CASE("A32 immediate rendering policies consume no command or control bytes", "[policy]") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetTiledCacheTileSize", 16, 16384);
+    for (u32 action = 1; action <= 6; ++action) {
+        f.Cmd("SetTiledCacheAction", action);
+    }
+    for (u32 format = 0; format < 6; ++format) {
+        f.Cmd("SetColorReductionThresholds", format, 0, 255);
+    }
+    for (u32 on : {1u, 0u}) {
+        f.Cmd("OverrideSubtileSize", on, on ? 8 : 0);
+        f.Cmd("SetColorReductionEnable", on);
+        f.Cmd("SetZCullZF32CompressionEnable", on);
+    }
+    f.Cmd("SetStencilCullCriteria", 1, 255, 0);
+    f.Counts(0, 16);
+    const auto commands = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(commands);
+    CHECK(commands->empty());
+    f.Counts(0, 24);
+    CHECK(f.requests.empty());
+}
+
 TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
     Fixture<> f;
     f.Init();
@@ -416,6 +441,32 @@ TEST_CASE("Counted draws with no capacity leave room for restart state") {
     CHECK_FALSE(std::get<SetPrimitiveRestart>(list->back()).index);
 }
 
+TEST_CASE("Raster switches charge separate command costs on both ABIs") {
+    const auto check = []<class Word>(Fixture<Word>& f) {
+        f.Init();
+        f.Cmd("BeginRecording");
+        f.Cmd("SetRasterizerDiscard", 1);
+        f.Counts(4, 16);
+        f.Cmd("SetDepthClamp", 1);
+        f.Counts(12, 16);
+        f.Cmd("SetProvokingVertexMode", 0);
+        f.Counts(28, 16);
+        f.Cmd("SetProvokingVertexMode", 1);
+        f.Counts(44, 16);
+        const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+        REQUIRE(list);
+        REQUIRE(list->size() == 4);
+        CHECK(std::get<SetRasterizerDiscard>(list->at(0)).enabled);
+        CHECK(std::get<SetDepthClamp>(list->at(1)).enabled);
+        CHECK(std::get<SetProvokingVertex>(list->at(2)).mode == ProvokingVertex::First);
+        CHECK(std::get<SetProvokingVertex>(list->at(3)).mode == ProvokingVertex::Last);
+    };
+    Fixture<u32> a32;
+    Fixture<u64> a64;
+    check(a32);
+    check(a64);
+}
+
 TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 command bytes") {
     Fixture<u32> f;
     f.Init();
@@ -438,6 +489,21 @@ TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 comm
     CHECK(f.memory.Read<u32>(f.kCommands + 24) == 0xbadbad00u);
 }
 
+TEST_CASE("A32 point size and line width read the float register and each cost twelve bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetPointSize", {{f.kBuffer}, {2.5f}});
+    f.Counts(12, 16);
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kBuffer}, {3.5f}});
+    f.Counts(24, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    CHECK(std::get<SetPointSize>(list->front()).size == 2.5f);
+    CHECK(std::get<SetLineWidth>(list->back()).width == 3.5f);
+}
+
 TEST_CASE("A32 numbered bounds read a complete rectangle before charging command bytes") {
     Fixture<u32> f;
     f.Init();
@@ -458,6 +524,33 @@ TEST_CASE("A32 numbered bounds read a complete rectangle before charging command
     REQUIRE(f.memory.Write(f.kData, std::array<f32, 4>{0.5f, 2, 8, 6}));
     f.Cmd("SetViewports", 0, 1, f.kData);
     f.Counts(60, 16);
+}
+
+template <class Word>
+void CheckViewportSwizzles() {
+    Fixture<Word> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    constexpr auto name = "nvnCommandBufferSetViewportSwizzles";
+    const auto result = f.recorder.Invoke(name, Frame<Word>{{f.kBuffer, 0, 1, f.kBase + 0x4000 - 15}});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == Error::InvalidMemory);
+    f.Counts(0, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array<u32, 4>{7, 4, 1, 1}));
+    f.Cmd("SetViewportSwizzles", 0, 1, f.kData);
+    REQUIRE(f.memory.Write(f.kData, std::array<u32, 4>{0, 2, 4, 6}));
+    f.Counts(80, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 1);
+    using enum shader::ViewportAxis;
+    CHECK(std::get<SetViewportSwizzle>(records->front()).axes ==
+          shader::ViewportSwizzle{NegativeW, PositiveZ, NegativeX, NegativeX});
+}
+
+TEST_CASE("Viewport swizzles snapshot signed axes on both guest ABIs") {
+    CheckViewportSwizzles<u32>();
+    CheckViewportSwizzles<u64>();
 }
 
 TEST_CASE("DrawTexture checks both rectangles before charging a 48-byte record") {
@@ -922,6 +1015,9 @@ TEST_CASE("Failed NVN resolution, unsupported adapters and bad guest ranges stop
     bad("nvnCommandBufferAddControlMemory", {{f.kBuffer, ~u64{}, 1}}, Error::InvalidMemory);
     f.Cmd("BeginRecording");
     bad("nvnCommandBufferBeginRecording", frame, Error::InvalidState);
+    for (auto mode : {2u, ~0u}) {
+        bad("nvnCommandBufferSetProvokingVertexMode", {{f.kBuffer, mode}}, Error::Unsupported);
+    }
     bad("nvnCommandBufferCallCommands", {{f.kBuffer, 2, f.kHandles}}, Error::InvalidHandle);
     bad("nvnCommandBufferCopyCommands", {{f.kBuffer, ~u64{}, f.kHandles}}, Error::InvalidMemory);
     bad("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 6, 256, 250, 8, f.kData}}, Error::InvalidMemory);

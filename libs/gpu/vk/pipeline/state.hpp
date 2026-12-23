@@ -40,8 +40,14 @@ struct Face {
     auto operator<=>(const Face&) const = default;
 };
 
+struct SpanGrid {
+    u32 scale_x, scale_y, quarters, width, height, provoking;
+    auto operator<=>(const SpanGrid&) const = default;
+};
+
 struct State {
     VkPrimitiveTopology topology{};
+    u32 patch_control_points{};
     bool restart{};
     std::vector<Stream> streams;
     std::vector<Input> inputs;
@@ -54,14 +60,17 @@ struct State {
     VkCullModeFlags cull{};
     VkFrontFace front{};
     bool discard{}, clamp{};
+    bool provoking_last{};
     float line_width{}, bias{}, bias_clamp{}, slope{};
     std::optional<VkCompareOp> depth_test;
     bool depth_write{};
     std::optional<std::array<float, 2>> bounds;
     std::optional<std::array<Face, 2>> faces;
+    std::optional<SpanGrid> spans;
     auto operator<=>(const State&) const = default;
 };
 
+bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology topology);
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology);
 void CheckVertexInputs(std::span<const u32> words, std::span<const Input> inputs);
 void CheckFormats(const Device& device, const State& state);

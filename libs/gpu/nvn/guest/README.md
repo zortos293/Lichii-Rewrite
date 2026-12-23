@@ -160,6 +160,11 @@ reads 24, including eight trailing bytes that do not affect the stage. Both
 replace the stage set and serial only after all checks and the guest record
 write succeed. A failed replacement preserves the previous set.
 
+`ProgramSetSampleShading` accepts only [mode zero](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2204-L2229):
+the shader determines sample frequency. Forced modes are unsupported.
+`ProgramGetSubtileSize` returns zero for a live program, regardless of any
+command buffer override.
+
 Each A64 entry pairs a GPU address with a guest control pointer. The adapter checks
 the control words, stage, offsets, and Maxwell header against the full range of a
 live shader-code pool. It snapshots the 20-word header, instructions, and bank 1
@@ -176,6 +181,11 @@ The adapter checks the table, call arrays, and targets before replacing any map.
 It stores the maps but does not execute subroutine choices. A stage with subroutines
 cannot produce a translation request.
 
+[`CommandBufferSetProgramSubroutines`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1937-L1950)
+checks the live program, stage, signed index range and choice pointer. A present
+stage without subroutine declarations has no map to receive the choices.
+The recorder neither reads the array nor charges bytes for that selection.
+
 `CommandBufferBindProgram` selects vertex (bit 0), fragment (bit 1), or both.
 For each selected stage it checks the live shader pool and compares the header,
 code and constants with the saved bytes. Generation alone is not conclusive:
@@ -188,6 +198,13 @@ integer inputs, integer targets, user clip mask or early fragment tests. The cod
 address comes from that stage. Translation supplies an immutable shader ID only
 after each resource maps to a supported binding. On a hash match the guest
 compares the complete SPIR-V and binding layout, including the source slots.
+
+The base vertex module also owns the checked stage snapshot and host
+capabilities. The guest compares those inputs before sharing that module.
+At each draw, a nonidentity viewport swizzle selects a variant of the base
+module, not of the previous draw. A miss translates the saved bytes and
+lowers the resulting bindings before replay asks for their layout. No guest
+shader memory is read after recording to select a variant.
 
 The translator reports one set per stage. Uniform banks 3 through 17 map to
 [guest slots 0 through 14](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1190-L1200).

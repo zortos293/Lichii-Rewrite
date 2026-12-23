@@ -70,6 +70,20 @@ TEST_CASE("A feedback layout belongs to the shader but capture belongs to one dr
     CHECK(active.feedback->counter == counter);
 }
 
+TEST_CASE("Patch size belongs to the draw and patch registration requires renderer support") {
+    DrawState state{};
+    CHECK(state.patch_control_points == 0);
+    state.patch_control_points = 4;
+    const auto draw = state;
+    state.patch_control_points = 3;
+    CHECK(draw.patch_control_points == 4);
+
+    FakeRenderer renderer;
+    const auto result = renderer.RegisterPatches({}, {}, {}, {}, 128);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == "tessellation unavailable");
+}
+
 TEST_CASE("A renderer without ordered queries distinguishes absence from zero") {
     FakeRenderer renderer;
     CHECK_FALSE(renderer.SamplesPassed(QueueId{1}));

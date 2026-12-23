@@ -411,7 +411,10 @@ TEST_CASE("The renderer exposes the enabled capabilities of each importable stag
     CHECK(renderer.ShaderCaps(Vertex) == device.ShaderCaps(VK_SHADER_STAGE_VERTEX_BIT));
     CHECK(renderer.ShaderCaps(Fragment) == device.ShaderCaps(VK_SHADER_STAGE_FRAGMENT_BIT));
     CHECK(renderer.ShaderCaps(Compute) == device.ShaderCaps(VK_SHADER_STAGE_COMPUTE_BIT));
-    for (const auto stage : {TessControl, TessEvaluation, Geometry, Task, Mesh}) {
+    REQUIRE(device.features.tessellationShader);
+    CHECK(renderer.ShaderCaps(TessEvaluation) ==
+          device.ShaderCaps(VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT));
+    for (const auto stage : {TessControl, Geometry, Task, Mesh}) {
         CHECK_FALSE(renderer.ShaderCaps(stage));
     }
 }

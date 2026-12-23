@@ -2,6 +2,7 @@
 
 #include "gpu/vk/device/check.hpp"
 #include "gpu/vk/image/format.hpp"
+#include "gpu/vk/pipeline/spans.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,8 @@ namespace {
 
 VkPrimitiveTopology Primitive(Topology topology) {
     switch (topology) {
+    case Topology::Points:
+        return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
     case Topology::Lines:
         return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
     case Topology::LineStrip:
@@ -25,9 +28,15 @@ VkPrimitiveTopology Primitive(Topology topology) {
         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     case Topology::TriangleFan:
         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    case Topology::Patches:
+        return VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
     default:
         Unsupported("primitive topology");
     }
+}
+
+bool SupportedSize(float size, VkBool32 enabled, const float (&range)[2]) {
+    return size == 1 || (enabled && std::isfinite(size) && size > 0 && size >= range[0] && size <= range[1]);
 }
 
 Equation Blend(BlendEquation eq) {
@@ -176,9 +185,34 @@ void Attachments(State& state, const DrawState& draw, const Capabilities& caps) 
 
 } // namespace
 
+bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology topology) {
+    if (draw.raster.provoking_vertex == ProvokingVertex::First) {
+        return false;
+    }
+    const bool supported =
+        caps.provoking.provokingVertexLast &&
+        (!draw.feedback || (caps.provoking.transformFeedbackPreservesProvokingVertex &&
+                            (topology != Topology::TriangleFan || caps.feedback_preserves_fan)));
+    if (!supported && draw.raster.provoking_vertex == ProvokingVertex::Last) {
+        Unsupported("last provoking vertex");
+    }
+    return supported;
+}
+
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology) {
     State state;
     state.topology = Primitive(topology);
+    if (topology == Topology::Patches) {
+        if (!caps.features.tessellationShader || !draw.patch_control_points ||
+            draw.patch_control_points > std::min(32u, caps.properties.limits.maxTessellationPatchSize) ||
+            draw.feedback || (draw.indices && draw.indices->restart)) {
+            Unsupported("tessellation patch state");
+        }
+        state.patch_control_points = draw.patch_control_points;
+    }
+    if (draw.alpha_test != Compare::Always) {
+        Unsupported("alpha test");
+    }
     if (draw.indices) {
         const auto type = draw.indices->type;
         if (type == IndexType::U8 && !caps.index_type_uint8) {
@@ -186,26 +220,41 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
         }
         if (draw.indices->restart) {
             const auto cut = type == IndexType::U8 ? 0xffu : type == IndexType::U16 ? 0xffffu : ~0u;
-            if (*draw.indices->restart != cut || topology == Topology::Lines ||
-                topology == Topology::Triangles) {
+            if (*draw.indices->restart != cut || topology == Topology::Points ||
+                topology == Topology::Lines || topology == Topology::Triangles) {
                 Unsupported("primitive restart");
             }
             state.restart = true;
         }
     }
+    state.provoking_last = ProvokingLast(caps, draw, topology);
+    if (draw.raster.conservative) {
+        state.spans = Grid(caps, draw, topology, state.provoking_last);
+    } else if (draw.raster.subpixel_bias != SubpixelBias{} ||
+               draw.raster.dilation > Dilation::ThreeQuarterPixel) {
+        Unsupported("subpixel precision or dilation");
+    }
     VertexInput(state, draw, caps.properties.limits);
     Attachments(state, draw, caps);
     const auto& raster = draw.raster;
-    if (raster.provoking_vertex == ProvokingVertex::Last) {
-        Unsupported("last provoking vertex");
+    const auto& limits = caps.properties.limits;
+    const bool points = topology == Topology::Points;
+    const bool lines = topology == Topology::Lines || topology == Topology::LineStrip;
+    const bool polygons = !points && !lines;
+    if (points && !SupportedSize(raster.point_size, caps.features.largePoints, limits.pointSizeRange)) {
+        Unsupported("point size");
     }
-    if (draw.viewports.size() > 1 || raster.conservative || raster.point_size != 1 ||
-        (raster.depth_clamp && !caps.features.depthClamp) ||
+    if (polygons && raster.polygon == PolygonMode::Point && raster.point_size != 1) {
+        Unsupported("polygon point size");
+    }
+    state.line_width = lines || (polygons && raster.polygon == PolygonMode::Line) ? raster.line_width : 1;
+    if (!SupportedSize(state.line_width, caps.features.wideLines, limits.lineWidthRange)) {
+        Unsupported("line width");
+    }
+    if (draw.viewports.size() > 1 || (raster.depth_clamp && !caps.features.depthClamp) ||
         (raster.polygon != PolygonMode::Fill && !caps.features.fillModeNonSolid) ||
-        (raster.line_width != 1 && !caps.features.wideLines) ||
-        (raster.bias_clamp != 0 && !caps.features.depthBiasClamp) || !std::isfinite(raster.line_width) ||
-        raster.line_width <= 0 || !std::isfinite(raster.depth_bias) || !std::isfinite(raster.slope_factor) ||
-        !std::isfinite(raster.bias_clamp)) {
+        (raster.bias_clamp != 0 && !caps.features.depthBiasClamp) || !std::isfinite(raster.depth_bias) ||
+        !std::isfinite(raster.slope_factor) || !std::isfinite(raster.bias_clamp)) {
         Unsupported("raster state");
     }
     state.polygon = static_cast<VkPolygonMode>(raster.polygon);
@@ -213,7 +262,6 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     state.front = raster.clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.discard = raster.discard;
     state.clamp = raster.depth_clamp;
-    state.line_width = raster.line_width;
     state.bias = raster.depth_bias;
     state.bias_clamp = raster.bias_clamp;
     state.slope = raster.slope_factor;
@@ -266,6 +314,12 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     viewport.viewportCount = viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT provoking{};
+    if (state.provoking_last) {
+        provoking.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+        provoking.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+        raster.pNext = &provoking;
+    }
     raster.polygonMode = state.polygon;
     raster.cullMode = state.cull;
     raster.frontFace = state.front;
@@ -320,6 +374,9 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dynamic.dynamicStateCount = states.size();
     dynamic.pDynamicStates = states.data();
+    VkPipelineTessellationStateCreateInfo tessellation{};
+    tessellation.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
+    tessellation.patchControlPoints = state.patch_control_points;
     VkGraphicsPipelineCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.pNext = &rendering;
@@ -327,12 +384,15 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     info.pStages = stages.data();
     info.pVertexInputState = &vertex;
     info.pInputAssemblyState = &assembly;
-    info.pViewportState = &viewport;
+    info.pTessellationState = state.patch_control_points ? &tessellation : nullptr;
     info.pRasterizationState = &raster;
-    info.pMultisampleState = &ms;
-    info.pDepthStencilState = &depth;
-    info.pColorBlendState = &blend;
-    info.pDynamicState = &dynamic;
+    if (!state.discard) {
+        info.pViewportState = &viewport;
+        info.pMultisampleState = &ms;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+    }
     info.layout = layout;
     return CreateHandle<VkPipeline>("graphics pipeline", device.Api().vkCreateGraphicsPipelines,
                                     device.Handle(), cache, 1u, &info, nullptr);

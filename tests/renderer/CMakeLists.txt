@@ -18,10 +18,32 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endfunction()
   stream_shader(vert kVertex)
   stream_shader(frag kFragment)
-  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc
-    DEPS gpu/vk/renderer os/kernel/memory)
+  stream_shader(flat.frag kFlat)
+  stream_shader(tese kEvaluation)
+  stream_shader(point.tese kPointEvaluation)
+  stream_shader(patch.vert kPatchVertex)
+  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc stream.tese.inc
+    stream.patch.vert.inc stream.point.tese.inc stream.flat.frag.inc
+    DEPS gpu/vk/renderer gpu/vk/pipeline os/kernel/memory LINK SPIRV-Tools-static)
   target_include_directories(test-tests-renderer-vertex PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(tests/renderer/vertex PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
+    FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD;VUID-" TIMEOUT 30)
+
+  foreach(stage IN ITEMS vert frag)
+    add_custom_command(OUTPUT "span.${stage}.inc"
+      COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/span.${stage}"
+        --vn "kSpan_${stage}" -o "span.${stage}.inc"
+      DEPENDS "span.${stage}" VERBATIM)
+  endforeach()
+  add_custom_command(OUTPUT depth-write.inc
+    COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/depth-write.frag"
+      --vn kDepthWrite -o depth-write.inc
+    DEPENDS depth-write.frag VERBATIM)
+  lichii_test(conservative SOURCES conservative.test.cpp span.vert.inc span.frag.inc stream.frag.inc depth-write.inc
+    DEPS gpu/vk/renderer os/kernel/memory)
+  target_include_directories(test-tests-renderer-conservative PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(tests/renderer/conservative PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD;VUID-" TIMEOUT 30)
 endif()

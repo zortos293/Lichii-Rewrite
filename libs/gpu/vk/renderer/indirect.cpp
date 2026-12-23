@@ -2,6 +2,7 @@
 // Copyright 2026 the ScarletNX contributors
 #include "gpu/vk/renderer/renderer.hpp"
 
+#include "gpu/vk/pipeline/state.hpp"
 #include "gpu/vk/renderer/target.hpp"
 #include "gpu/vk/renderer/vertex.hpp"
 
@@ -89,7 +90,8 @@ Selection Select(Buffers& buffers, IndexBuffer& indices, const BufferRange& rang
     return {buffers.View(*selected), width};
 }
 
-u32 Expand(std::span<std::byte> output, const Direct& draw, Selection indices, std::optional<u32> restart) {
+u32 Expand(std::span<std::byte> output, const Direct& draw, Selection indices, std::optional<u32> restart,
+           bool last) {
     u32 written{};
     std::array<u32, 4> quad{};
     u32 vertices{};
@@ -101,7 +103,8 @@ u32 Expand(std::span<std::byte> output, const Direct& draw, Selection indices, s
         }
         quad[vertices++] = index;
         if (vertices == 4) {
-            const std::array triangles{quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]};
+            const auto triangles = last ? std::array{quad[0], quad[1], quad[3], quad[1], quad[2], quad[3]}
+                                        : std::array{quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]};
             std::memcpy(output.data() + written * sizeof(u32), triangles.data(), sizeof(triangles));
             written += 6;
             vertices = 0;
@@ -119,6 +122,7 @@ void VulkanRenderer::DrawIndirect(DrawState state, Topology topology, const Indi
         throw Error{"stale indirect index range", VK_ERROR_MEMORY_MAP_FAILED};
     }
     const bool quads = topology == Topology::Quads;
+    const bool last = quads && pipeline::ProvokingLast(Caps(), state, topology);
     if (quads) {
         u64 bytes{};
         for (const auto& draw : draws) {
@@ -158,7 +162,7 @@ void VulkanRenderer::DrawIndirect(DrawState state, Topology topology, const Indi
         };
         if (quads) {
             const auto out = quad_indices_->Bytes().subspan(first * sizeof(u32));
-            const auto count = Expand(out, draw, selected, indices ? indices->restart : std::nullopt);
+            const auto count = Expand(out, draw, selected, indices ? indices->restart : std::nullopt, last);
             api.vkCmdBindIndexBuffer(commands_, quad_indices_->Handle(), 0, VK_INDEX_TYPE_UINT32);
             emit(first, count);
             first += count;

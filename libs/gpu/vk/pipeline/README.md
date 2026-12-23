@@ -26,14 +26,22 @@ private payload. Do not pass guest bytes, downloaded data or a partially written
 4. On the single graphics queue owner, bind `Pipeline::handle` with `vkCmdBindPipeline`.
    Allocate descriptor sets from `sets` in set-number order, including empty layouts at
    gaps. Populate them from the specialized resource lists and current bindings. Use
-   `layout` for sets and push constants, with both vertex and fragment stage bits for
-   graphics or the compute bit for compute. Bind the current vertex and index buffers.
+   `layout` for sets and push constants, with `Pipeline::stages` for the push range.
+   Bind the current vertex and index buffers.
 5. For graphics, begin dynamic rendering with compatible attachments, including null
-   slots, and set one viewport, scissor and the blend constants. Record the draw. For
+   slots. Unless rasterization is discarded, set one viewport, scissor and the blend
+   constants. Record the draw even for discard. For
    compute, record the dispatch outside rendering. The renderer owns commands, barriers,
    resource lifetime, submission and completion. Pipeline creation never touches a queue.
 6. Join prewarm workers, retire GPU work, release the cache, then release the device.
    All returned handles, pointers and spans are borrowed until cache destruction.
+
+Static discard keeps the program layout but omits the fragment stage. The graphics key
+includes discard, depth clamp and the effective provoking vertex. Each draw starts its own
+command buffer and rendering instance, so first and last never share a pass, even if
+`provokingVertexModePerPipeline` is false. Last uses `VK_EXT_provoking_vertex`. During
+capture it also requires [preserved vertex order](https://docs.vulkan.org/spec/latest/chapters/vertexpostproc.html#vertexpostproc-transform-feedback),
+including the separate triangle fan property for fans.
 
 The cache builds whole pipelines. G1 does not enable graphics pipeline libraries.
 `Policy().Applies("vkCreateGraphicsPipelines")` serializes compilation on affected
@@ -41,14 +49,72 @@ drivers. The push-window exclusion limits graphics push ranges to 128 bytes ther
 The layout follows the translator's [descriptor kinds](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/pipeline.c#L704-L715)
 and [storage image dimensions](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm86_translate.c#L3743-L3745).
 
-The graphics path accepts lines, line strips, triangles, triangle strips and fans with
-vertex and fragment stages. It rejects other topologies, multiviewport, conservative
-rasterization, dual-source blending, non-unit instance divisors and nonstandard restart.
+The graphics path accepts points, lines, line strips, triangles, triangle strips and fans with
+vertex and fragment stages. Patch lists also require an evaluation module. Pass it
+as the last argument to `Graphics`. The cache keys it and the control-point count,
+not the level values. On a miss, the pipeline checks the interstage locations and
+component limits before generating a [pass-through control stage](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/tess_passthrough.c).
+Each invocation copies its position and the float4 varyings read by evaluation.
+Invocation zero copies two inner levels from push bytes 56–63 and four outer levels
+from bytes 64–79. Guest control shaders, evaluation `PointMode`, patch restart,
+feedback, per-patch user varyings and other per-vertex built-ins are not supported
+on this path.
+
+The graphics path rejects other topologies, multiviewport, dual-source blending,
+non-unit instance divisors and nonstandard restart.
 Byte indices require [device support](../device/README.md#choosing-a-device).
 It checks enabled features, descriptor limits, vertex and attachment
 formats and storage image format features. The image owner must also check actual usage
 combinations, dimensions, sampled views and filtering. Import expects trusted translator
 output, not arbitrary SPIR-V. There is no eviction, filesystem store or guest API here.
+
+For point lists, the [translated vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L3404-L3409)
+writes `PointSize`. The fixed size comes from push byte 48, not the pipeline key.
+Line lists, strips and wireframe polygons use a static line width in the key.
+Non-unit sizes require the corresponding device feature and must fit the reported
+range. Non-unit point sizes for polygons and point-list restart are unsupported.
+
+## Conservative coverage on software Vulkan
+
+For direct, filled triangle lists the renderer can insert a private geometry
+stage between the translated vertex and fragment stages. It requires a CPU
+device with eight subpixel bits, geometry shaders, 64-bit integers and vertex
+pipeline atomics. This is a **simulated grid**, not a measurement of console
+rounding or a request for the native conservative raster extension.
+
+The viewport must cover a single-sample RGBA8 target from the origin with
+negative height. Both dimensions must be powers of two no larger than 64.
+No culling, blending, depth/stencil, feedback or other active shader stages.
+Each transformed triangle must be inside the clip volume with unit W, constant
+Z and nonzero area after snapping. The shader rounds the signed offset from
+the viewport center to the nearest even grid value before adding the center.
+Grid scales, dimensions, dilation and the flat vertex select the pipeline.
+
+For each row, the geometry stage intersects the pixel boxes with the triangle
+using both box axes and all three edge normals. A box radius of half a pixel
+plus dilation includes exact edge and corner contact. Four invocations each
+emit at most 16 one-row strips (64 vertices, 768 components). Each primitive
+keeps its own spans. The original fragment shader runs on every hit, including
+overlaps. Location 0 must be constant smooth float4 and location 1 flat float4.
+The interface check rejects unknown instructions, interpolation and side effects.
+An implicit texture sample is allowed only in a block entered solely when a
+known uniform word is zero. The renderer checks the uploaded word on every
+draw and refuses active sampling.
+
+The geometry stage writes errors to a private storage buffer at set 2, binding 0.
+After the fence the renderer checks this word before publishing the draw's
+readback or precise sample query. An unsupported primitive fails the whole draw.
+
+`conservative.spv` contains only the host shader in `conservative.geom`.
+Unlike the Linux test shaders, production builds embed it and need no GLSL
+compiler. To verify the checked-in module offline with glslang 15.1.0:
+
+```sh
+cd libs/gpu/vk/pipeline
+glslangValidator -V --target-env vulkan1.3 -g0 conservative.geom -o /tmp/conservative.spv
+spirv-val --target-env vulkan1.3 /tmp/conservative.spv
+cmp conservative.spv /tmp/conservative.spv
+```
 
 ## Check reuse
 
