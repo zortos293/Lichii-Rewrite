@@ -1,1 +1,1 @@
-lichii_library(DEPS base)
+lichii_library(SOURCES foreground.cpp DEPS base)

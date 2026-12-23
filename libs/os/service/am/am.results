@@ -6,6 +6,7 @@
 module am 128
 2 NotAvailable Ryubing
 3 NoMessages Ryubing
+22 Canceled libnx
 37 TitleIdNotFound Ryubing
 503 OutOfBounds Ryubing
 511 OpenedAsWrongType Ryubing
