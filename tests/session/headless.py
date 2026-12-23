@@ -17,6 +17,7 @@ def run(code, *options, result=True, core="fake"):
         assert data == json.loads(completed.stdout), completed
         assert data["exit_code"] == code
         assert data["core"] == core, data
+        assert data["relaunches"] == 0, data
         return data
 
 
@@ -81,6 +82,7 @@ for mode in ([], ["--in-process"]):
         run(1, *args, str(nro), core="real")
         homebrew(nro, 0xd4200000)
         run(1, *mode, "--until-exit", str(nro), core="real")
+        run(1, *args, str(nro), core="real")
         homebrew(nro, 0x14000000)
         run(4, *mode, "--until-exit", "--timeout-ms", "1500", str(nro), core="real")
         assert run(0, *fixture)["frames"] == 0

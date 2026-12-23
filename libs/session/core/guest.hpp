@@ -18,13 +18,18 @@ public:
     ~Guest();
 
     std::optional<Fatal> Start(const Boot& boot, std::shared_ptr<os::service::ServiceRegistry> services);
+    bool IsAmberlith() const { return amberlith_; }
+    std::optional<Fatal> Restart(std::shared_ptr<os::service::ServiceRegistry> services);
     bool WaitUntil(std::chrono::steady_clock::time_point deadline);
     void Stop();
     std::optional<Fatal> Join();
     SessionSnapshot Snapshot() const;
 
 private:
+    std::optional<Fatal> StartImage(std::shared_ptr<os::service::ServiceRegistry> services);
     struct Run;
+    std::vector<u8> source_;
+    bool amberlith_ = false;
     std::unique_ptr<Run> run_;
     SessionSnapshot snapshot_{};
     std::optional<Fatal> failure_;

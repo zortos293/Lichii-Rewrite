@@ -112,6 +112,7 @@ struct Inbox {
 
 struct Result {
     bool real = false;
+    u32 relaunches = 0;
     u32 frames = 0;
     u32 cancelled = 0;
     std::optional<SessionSnapshot> snapshot;
@@ -119,8 +120,8 @@ struct Result {
 
     std::string Json(int code) const {
         return std::format(
-            R"({{"core":"{}","exit_code":{},"child_code":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
-            real ? "real" : "fake", code, child_code, frames, cancelled,
+            R"({{"core":"{}","exit_code":{},"child_code":{},"relaunches":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
+            real ? "real" : "fake", code, child_code, relaunches, frames, cancelled,
             snapshot ? snapshot->settings.size() : 0, snapshot ? snapshot->played_ms : 0);
     }
 };
@@ -211,11 +212,19 @@ int Run(const Options& options, Result& result) {
             std::println(stderr, "{}", fatal->message);
             fatal_error = true;
         } else if (auto* reply = std::get_if<DebugReply>(&event)) {
-            if (!result.real || options.sdmc.empty() || reply->id != headless::kCard ||
-                reply->json != headless::kReport || !report.empty() || reply->attachment.empty()) {
+            if (!result.real || options.sdmc.empty() || reply->id != headless::kCard || !report.empty()) {
                 break;
             }
-            report = std::move(reply->attachment);
+            if (reply->json == headless::kRelaunch) {
+                ++result.relaunches;
+                const std::string reason(reply->attachment.begin(), reply->attachment.end());
+                std::println(stderr, "Amberlith: launch {} faulted ({}); resuming from the journal",
+                             result.relaunches, reason);
+            } else if (reply->json == headless::kReport && !reply->attachment.empty()) {
+                report = std::move(reply->attachment);
+            } else {
+                break;
+            }
         } else if (auto* snapshot = std::get_if<SessionSnapshot>(&event)) {
             result.snapshot = std::move(*snapshot);
         } else if (const auto* state = std::get_if<State>(&event)) {

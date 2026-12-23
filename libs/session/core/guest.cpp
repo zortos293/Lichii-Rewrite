@@ -5,6 +5,8 @@
 #include <fstream>
 #include <utility>
 
+#include <picosha2.h>
+
 #include "base/unimplemented.hpp"
 #include "base/version.hpp"
 #include "os/loader/loader.hpp"
@@ -58,12 +60,10 @@ std::string_view FaultName(cpu::Exception::Kind kind) {
 } // namespace
 
 struct Guest::Run {
-    Run(std::vector<u8> bytes, os::loader::Loaded image, os::Ref<os::Process> process,
+    Run(os::loader::Loaded image, os::Ref<os::Process> process,
         std::shared_ptr<os::service::ServiceRegistry> services)
-        : source(std::move(bytes)), loaded(std::move(image)), guest(std::move(process), std::move(services)) {
-    }
+        : loaded(std::move(image)), guest(std::move(process), std::move(services)) {}
 
-    std::vector<u8> source;
     os::loader::Loaded loaded;
     os::svc::Guest guest;
     Clock::time_point started = Clock::now();
@@ -78,6 +78,7 @@ std::optional<Fatal> Guest::Start(const Boot& boot,
         return Fatal{FatalKind::EmulatorError, "Guest already running", {}};
     }
     failure_.reset();
+    amberlith_ = false;
     snapshot_ = {};
     snapshot_.lichii_version = kVersion;
     if (boot.title_id != 0) {
@@ -93,11 +94,33 @@ std::optional<Fatal> Guest::Start(const Boot& boot,
     if (size <= 0 || size > 512 * 1024 * 1024) {
         return Fatal{FatalKind::CannotLoad, "Expected a readable NRO of at most 512 MiB", {}};
     }
-    std::vector<u8> bytes(static_cast<size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size)) {
+    source_.resize(static_cast<size_t>(size));
+    if (!file.seekg(0).read(reinterpret_cast<char*>(source_.data()), size)) {
         return Fatal{FatalKind::CannotLoad, "Cannot read NRO", {}};
     }
-    auto loaded = os::loader::LoadNro(bytes);
+    amberlith_ = size == 3950232 && picosha2::hash256_hex_string(source_) ==
+                                        "ffc37a1fc0d219eafcfe3fc857f356e3364307360f660b2c55ad01c314687b52";
+    return StartImage(std::move(services));
+} catch (const std::filesystem::filesystem_error& error) {
+    return Fatal{FatalKind::CannotLoad, "Invalid NRO path", error.code().message()};
+} catch (const std::bad_alloc&) {
+    return Fatal{FatalKind::OutOfMemory, "Not enough memory to read the guest", {}};
+} catch (const std::exception& error) {
+    return Fatal{FatalKind::EmulatorError, "Cannot read guest", error.what()};
+}
+
+std::optional<Fatal> Guest::Restart(std::shared_ptr<os::service::ServiceRegistry> services) {
+    if (!amberlith_ || run_ || !failure_ || failure_->kind != FatalKind::GuestCrash) {
+        return Fatal{FatalKind::EmulatorError, "No interrupted Amberlith run", {}};
+    }
+    failure_.reset();
+    snapshot_.build_ids.clear();
+    snapshot_.unimplemented.clear();
+    return StartImage(std::move(services));
+}
+
+std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegistry> services) try {
+    auto loaded = os::loader::LoadNro(source_);
     if (!loaded) {
         return Fatal{FatalKind::CannotLoad, std::string{LoadError(loaded.error())}, {}};
     }
@@ -113,16 +136,13 @@ std::optional<Fatal> Guest::Start(const Boot& boot,
     if (!process) {
         return Fatal{FatalKind::EmulatorError, "Cannot create guest process", process.error()};
     }
-    auto run =
-        std::make_unique<Run>(std::move(bytes), std::move(*loaded), std::move(*process), std::move(services));
+    auto run = std::make_unique<Run>(std::move(*loaded), std::move(*process), std::move(services));
     const auto& title = run->loaded.title;
     if (auto result = run->guest.Start(run->loaded.registers, title.priority, title.core); !result.Ok()) {
         return Fatal{FatalKind::EmulatorError, "Cannot start guest thread", os::Describe(result)};
     }
     run_ = std::move(run);
     return {};
-} catch (const std::filesystem::filesystem_error& error) {
-    return Fatal{FatalKind::CannotLoad, "Invalid NRO path", error.code().message()};
 } catch (const std::bad_alloc&) {
     return Fatal{FatalKind::OutOfMemory, "Not enough memory to start the guest", {}};
 } catch (const std::exception& error) {
@@ -143,7 +163,7 @@ std::optional<Fatal> Guest::Join() {
     if (run_) {
         run_->guest.Join();
         const auto elapsed = Clock::now() - run_->started;
-        snapshot_.played_ms =
+        snapshot_.played_ms +=
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
         if (auto fault = run_->guest.Fault()) {
             failure_ = Fatal{FatalKind::GuestCrash, std::string{FaultName(fault->kind)},

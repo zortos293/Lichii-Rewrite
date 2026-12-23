@@ -18,6 +18,7 @@ inline constexpr u32 kCard = 2;
 inline constexpr u32 kSimulation = 3;
 inline constexpr std::string_view kModePrefix = R"({"method":"session.sd","mode_hex":")";
 inline constexpr auto kReport = R"({"file":"report.jsonl"})";
+inline constexpr auto kRelaunch = R"({"event":"amberlith.relaunch"})";
 inline constexpr size_t kMaxMode = 1024;
 inline constexpr size_t kMaxReport = 32 * 1024 * 1024;
 

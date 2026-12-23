@@ -24,7 +24,7 @@ TEST_CASE("only the selected SD mode and synthetic report cross the session boun
     REQUIRE(command);
     const auto card = Card::Prepare(std::get<DebugRequest>(*command).json);
     REQUIRE(card);
-    REQUIRE(card->services->Contains("fsp-srv"));
+    REQUIRE(card->Services()->Contains("fsp-srv"));
     CHECK_FALSE(card->sd->Open("/unrelated", 1));
     auto mode = card->sd->Open("/amberlith/mode", 1);
     REQUIRE(mode);
@@ -33,7 +33,7 @@ TEST_CASE("only the selected SD mode and synthetic report cross the session boun
     REQUIRE((*mode)->Read(0, buffer, count).Ok());
     CHECK(count == 4);
     CHECK(buffer == std::array<u8, 4>{'c', 'p', 'u', '\n'});
-    CHECK_FALSE(card->Report());
+    CHECK_FALSE(card->Report(false));
     REQUIRE(card->sd->Create("/amberlith/runs", Kind::Directory).Ok());
     REQUIRE(card->sd->Create("/amberlith/runs/21c75b5", Kind::Directory).Ok());
     REQUIRE(card->sd->Create("/amberlith/last-run", Kind::File).Ok());
@@ -43,7 +43,8 @@ TEST_CASE("only the selected SD mode and synthetic report cross the session boun
     REQUIRE(file);
     REQUIRE((*file)->Write(0, std::array<u8, 3>{'{', '}', '\n'}).Ok());
     file->reset();
-    const auto report = card->Report();
+    CHECK_FALSE(card->Report(true));
+    const auto report = card->Report(false);
     REQUIRE(report);
     const auto event = DecodeToFrontend(Encode(ToFrontend{*report}).value());
     REQUIRE(event);

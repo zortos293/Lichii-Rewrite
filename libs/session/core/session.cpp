@@ -7,6 +7,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "session/core/card.hpp"
 #include "session/core/fake.hpp"
@@ -140,7 +141,7 @@ private:
             return fake_.Load(boot);
         }
         if (card_) {
-            return guest_->Start(boot, card_->services);
+            return guest_->Start(boot, card_->Services());
         }
         auto services = std::make_shared<os::service::ServiceRegistry>();
         os::service::InstallFamilies(*services);
@@ -150,7 +151,8 @@ private:
     void Run() {
         auto pulse = Clock::now() + 100ms;
         auto frame = Clock::now();
-        bool exited = false;
+        bool restarting = false;
+        bool completed = false;
         std::unique_lock lock{mutex_};
         for (;;) {
             if (fault_ == Fault::Crash) {
@@ -172,12 +174,12 @@ private:
                 const auto bytes = Encode(event).value();
                 host_.on_event(host_.user, bytes.data(), bytes.size());
                 lock.lock();
-            } else if (boot_) {
-                auto boot = std::move(*boot_);
-                boot_.reset();
+            } else if (state_ == SessionState::Loading) {
+                const auto boot = std::exchange(boot_, {});
                 lock.unlock();
-                auto error = Load(boot);
+                auto error = restarting ? guest_->Restart(card_->Services()) : Load(*boot);
                 lock.lock();
+                restarting = false;
                 if (state_ != SessionState::Stopping) {
                     if (error) {
                         events_.emplace_back(std::move(*error));
@@ -185,27 +187,21 @@ private:
                     } else {
                         events_.emplace_back(Progress{ProgressStage::Loading, 1, 1});
                         Transition(SessionState::Running);
-                        awaiting_user_ = !guest_ && boot.user == UserId{};
+                        awaiting_user_ = !guest_ && boot->user == UserId{};
                         if (awaiting_user_) {
                             events_.emplace_back(AppletRequest{kRequest, UserRequest{}});
                         }
                     }
                 }
             } else if (state_ == SessionState::Stopping) {
-                if (guest_) {
+                if (guest_ && !completed) {
                     lock.unlock();
-                    if (!exited) {
-                        guest_->Stop();
-                    }
-                    auto error = guest_->Join();
+                    guest_->Stop();
+                    guest_->Join();
                     lock.lock();
-                    if (error) {
-                        events_.emplace_back(std::move(*error));
-                        exited = false;
-                    }
                 }
-                if (exited && card_ && !closing_) {
-                    if (auto report = card_->Report()) {
+                if (completed && card_ && !closing_) {
+                    if (auto report = card_->Report(guest_->IsAmberlith())) {
                         events_.emplace_back(std::move(*report));
                     }
                 }
@@ -215,11 +211,26 @@ private:
                 return;
             } else if (guest_ && state_ == SessionState::Running) {
                 lock.unlock();
-                exited = guest_->WaitUntil(Clock::now() + 20ms);
+                const bool exited = guest_->WaitUntil(Clock::now() + 20ms);
+                auto error = exited ? guest_->Join() : std::nullopt;
                 lock.lock();
-                if (exited) {
-                    StopGame();
+                if (!exited || state_ != SessionState::Running) {
+                    continue;
                 }
+                if (error && error->kind == FatalKind::GuestCrash && card_ && guest_->IsAmberlith() &&
+                    card_->Resume()) {
+                    const auto reason = error->message + ": " + error->details;
+                    events_.emplace_back(
+                        DebugReply{headless::kCard, headless::kRelaunch, {reason.begin(), reason.end()}});
+                    restarting = true;
+                    Transition(SessionState::Loading);
+                    continue;
+                }
+                completed = !error;
+                if (error) {
+                    events_.emplace_back(std::move(*error));
+                }
+                StopGame();
             } else {
                 const bool playing = state_ == SessionState::Running && !awaiting_user_;
                 if (playing && fake_exit_) {

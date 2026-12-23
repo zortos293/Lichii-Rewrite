@@ -51,6 +51,16 @@ CLI exports only `amberlith/runs/21c75b5/report.jsonl`, up to 32 MiB. A missing,
 report fails the run. Accept a result only if the command and JSON exit codes are zero, `core` is
 `real` and the fresh guest report passes validation.
 
+Only the pinned Amberlith NRO can resume after a guest CPU fault. The worker keeps the original
+NRO bytes and the same virtual card. It creates a new process and service registry for each
+attempt. The guest reads its own journal, marks the interrupted case and resumes. The launcher
+does not edit the report or add a ban. `relaunches` in the session result counts these retries.
+
+All launches share the original deadline. The worker stops at 16 relaunches, a repeated case,
+an unchanged or invalid journal, a changed mode, or a fault outside a recorded case. A timeout,
+host crash or normal exit never triggers a retry. The journal and crash list stay on the virtual
+card. The CLI exports the report only after normal completion with a matching journal footer.
+
 ## Frontend integration
 
 Use `lichii::session::Launch(path_to_lichii_run, host)` from `session/transport/launcher.hpp`. A client
