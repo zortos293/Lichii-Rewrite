@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
+// SPDX-FileCopyrightText: 2021 yuzu Emulator Project
+// SPDX-FileCopyrightText: 2021 Skyline Team and Contributors
+// SPDX-FileCopyrightText: 2022 yuzu Emulator Project
+// SPDX-FileCopyrightText: 2022 Skyline Team and Contributors
+// Ioctl layouts and behaviour from ScarletNX src/nx/hle/services/nvdrv* at e1ceb819bd2b48d1.
+#include "os/service/nv/register.hpp"
+
+#include <bit>
+#include <limits>
+
+#include "base/unimplemented.hpp"
+#include "os/kernel/kernel.results.hpp"
+#include "os/service/nv/nvdrv.swipc.hpp"
+
+namespace lichii::os::service::nv {
+namespace {
+
+using In = ipc::InBuffer<u8>;
+using Out = ipc::OutBuffer<u8>;
+using nns::nvdrv::INvDrvServices;
+
+constexpr u32 kOk = 0;
+constexpr u32 kNotImplemented = 1;
+constexpr u32 kNotInitialized = 3;
+constexpr u32 kBadParameter = 4;
+constexpr u32 kInsufficientMemory = 6;
+constexpr u32 kInvalidState = 8;
+constexpr u32 kBadValue = 11;
+constexpr u32 kFileOperationFailed = 0x30003;
+
+enum class Device { Nvmap, ControlGpu };
+
+struct File {
+    Device device;
+    std::array<Ref<Event>, 3> events{};
+};
+
+struct Allocation {
+    u64 address;
+    u32 alignment;
+    u32 kind;
+    bool uncached;
+};
+
+struct Mapping {
+    u32 size;
+    u32 refs = 1;
+    std::optional<Allocation> allocation{};
+};
+
+struct Driver final : INvDrvServices {
+    explicit Driver(Process& owner) : client(owner) {}
+
+    Result Initialize(u32 size, Ref<Process> process, Ref<TransferMemory> memory, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        if (process.Get() != &client || !memory || &memory->Owner() != &client || !size ||
+            size != memory->Size() || (size | memory->Address()) % 4096 != 0 ||
+            !client.Memory().Access(memory->Address(), size, MemoryPermission::None)) {
+            error = kBadParameter;
+        } else if (transfer && transfer != memory) {
+            error = kInvalidState;
+        } else {
+            transfer = std::move(memory);
+            error = kOk;
+        }
+        return kSuccess;
+    }
+
+    Result SetAruid(ipc::AppletResourceUserId id, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        if (!transfer) {
+            error = kNotInitialized;
+        } else if (aruid && *aruid != id) {
+            error = kInvalidState;
+        } else {
+            aruid = id;
+            error = kOk;
+        }
+        return kSuccess;
+    }
+
+    Result SetGraphicsFirmwareMemoryMarginEnabled(u64 enabled) override {
+        const std::scoped_lock lock{mutex};
+        if (!transfer || enabled > 1) {
+            return result::svc::kInvalidState;
+        }
+        firmware_margin = enabled != 0;
+        return kSuccess;
+    }
+
+    Result Open(In path, u32& fd, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        fd = std::numeric_limits<u32>::max();
+        if (!transfer) {
+            error = kNotInitialized;
+            return kSuccess;
+        }
+        std::array<char, 64> bytes{};
+        if (!path.Count() || path.Count() > bytes.size()) {
+            error = kBadParameter;
+            return kSuccess;
+        }
+        std::memcpy(bytes.data(), path.Bytes().data(), path.Count());
+        std::string_view name{bytes.data(), path.Count()};
+        if (name.back() == '\0') {
+            name.remove_suffix(1);
+        }
+        Device device;
+        if (name == "/dev/nvmap") {
+            device = Device::Nvmap;
+        } else if (name == "/dev/nvhost-ctrl-gpu" && client.Info().platform == Platform::Switch) {
+            device = Device::ControlGpu;
+        } else {
+            Unimplemented("nns::nvdrv::INvDrvServices::Open");
+            error = kFileOperationFailed;
+            return kSuccess;
+        }
+        for (u32 slot = 1; slot < files.size(); ++slot) {
+            if (!files[slot]) {
+                files[slot] = File{device};
+                fd = slot;
+                error = kOk;
+                return kSuccess;
+            }
+        }
+        error = kFileOperationFailed;
+        return kSuccess;
+    }
+
+    Result Close(u32 fd, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        error = Check(fd);
+        if (!error) {
+            files[fd].reset();
+        }
+        return kSuccess;
+    }
+
+    Result QueryEvent(u32 fd, u32 id, u32& error, Ref<Event>& event) override {
+        const std::scoped_lock lock{mutex};
+        error = Check(fd);
+        if (error) {
+            return kSuccess;
+        }
+        auto& file = *files[fd];
+        if (file.device != Device::ControlGpu || !id || id > file.events.size()) {
+            error = kBadParameter;
+            return kSuccess;
+        }
+        auto& slot = file.events[id - 1];
+        if (!slot) {
+            slot = MakeRef<Event>();
+        }
+        event = slot;
+        return kSuccess;
+    }
+
+    Result Ioctl(u32 fd, u32 request, In input, Out output, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        error = Check(fd);
+        if (!error) {
+            error = files[fd]->device == Device::Nvmap ? Nvmap(request, input, output)
+                                                       : Control(request, input, output);
+        }
+        return kSuccess;
+    }
+
+    Result Ioctl2(u32 fd, u32, In, In, Out, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        error = Check(fd);
+        if (!error) {
+            Unimplemented("nns::nvdrv::INvDrvServices::Ioctl2");
+            error = kNotImplemented;
+        }
+        return kSuccess;
+    }
+
+    Result Ioctl3(u32 fd, u32 request, In input, Out output, Out extra, u32& error) override {
+        const std::scoped_lock lock{mutex};
+        error = Check(fd);
+        if (!error) {
+            if (files[fd]->device != Device::ControlGpu || request != kTpcMasks) {
+                Unimplemented("nns::nvdrv::INvDrvServices::Ioctl3");
+                error = kNotImplemented;
+            } else if (extra.Count() < sizeof(u32)) {
+                error = kBadParameter;
+            } else {
+                error = Control(request, input, output);
+                if (!error) {
+                    std::memcpy(extra.Bytes().data(), &kTpcMask, sizeof(kTpcMask));
+                }
+            }
+        }
+        return kSuccess;
+    }
+
+private:
+    static constexpr u32 kTpcMasks = 0xc0184706;
+    static constexpr u32 kTpcMask = 3;
+
+    u32 Check(u32 fd) const {
+        if (!transfer) {
+            return kNotInitialized;
+        }
+        return fd < files.size() && files[fd] ? kOk : kInvalidState;
+    }
+
+    static u32 Control(u32 request, In input, Out output) {
+        if (request == 0x80044701) {
+            constexpr u32 kZcullContextSize = 1;
+            if (output.Count() < sizeof(u32)) {
+                return kBadParameter;
+            }
+            std::memcpy(output.Bytes().data(), &kZcullContextSize, sizeof(u32));
+            return kOk;
+        }
+        if (request != kTpcMasks) {
+            Unimplemented("nns::nvdrv::INvDrvServices::Ioctl::ControlGpu");
+            return kNotImplemented;
+        }
+        std::array<u32, 6> args{};
+        if (input.Count() < sizeof(args) || output.Count() < sizeof(args)) {
+            return kBadParameter;
+        }
+        std::memcpy(args.data(), input.Bytes().data(), sizeof(args));
+        args[4] = kTpcMask;
+        std::memcpy(output.Bytes().data(), args.data(), sizeof(args));
+        return kOk;
+    }
+
+    u32 Nvmap(u32 request, In input, Out output) {
+        const u32 size = (request >> 16) & 0x3fff;
+        std::array<u32, 8> args{};
+        if (size > sizeof(args) || input.Count() < size || output.Count() < size || !size) {
+            return kBadParameter;
+        }
+        std::memcpy(args.data(), input.Bytes().data(), size);
+        const u32 error = MapCommand(request, args);
+        if (!error) {
+            std::memcpy(output.Bytes().data(), args.data(), size);
+        }
+        return error;
+    }
+
+    u32 MapCommand(u32 request, std::array<u32, 8>& args) {
+        constexpr u32 kCreate = 0xc0080101;
+        constexpr u32 kFromId = 0xc0080103;
+        constexpr u32 kAlloc = 0xc0200104;
+        constexpr u32 kFree = 0xc0180105;
+        constexpr u32 kParam = 0xc00c0109;
+        constexpr u32 kGetId = 0xc008010e;
+        if (request == kCreate) {
+            if (!args[0]) {
+                return kBadParameter;
+            }
+            if (mappings.size() >= 8191 || !next_handle) {
+                return kInsufficientMemory;
+            }
+            args[1] = next_handle++;
+            mappings.emplace(args[1], Mapping{args[0]});
+            return kOk;
+        }
+        if (request != kFromId && request != kAlloc && request != kFree && request != kParam &&
+            request != kGetId) {
+            Unimplemented("nns::nvdrv::INvDrvServices::Ioctl::Nvmap");
+            return kNotImplemented;
+        }
+        const auto it = mappings.find(request == kGetId ? args[1] : args[0]);
+        if (it == mappings.end()) {
+            return kBadValue;
+        }
+        auto& map = it->second;
+        switch (request) {
+        case kFromId:
+            if (map.refs == std::numeric_limits<u32>::max()) {
+                return kInsufficientMemory;
+            }
+            ++map.refs;
+            args[1] = it->first;
+            break;
+        case kGetId:
+            args[0] = it->first;
+            break;
+        case kAlloc: {
+            const u64 address = args[6] | (static_cast<u64>(args[7]) << 32);
+            const u32 align = std::max(args[3], 4096u);
+            if (map.allocation || !std::has_single_bit(align) || !address || address % align ||
+                !client.Memory().Access(address, map.size, MemoryPermission::ReadWrite)) {
+                return kBadParameter;
+            }
+            map.allocation = Allocation{address, align, args[4] & 0xff, (args[2] & 2) != 0};
+            break;
+        }
+        case kParam: {
+            const auto& a = map.allocation;
+            const std::array<u32, 6> values{map.size,
+                                            a ? a->alignment : 4096u,
+                                            a ? static_cast<u32>(a->address) : 0,
+                                            a ? 0x40000000u : 0,
+                                            a ? a->kind : 0,
+                                            0};
+            if (!args[1] || args[1] > values.size()) {
+                return kBadParameter;
+            }
+            args[2] = values[args[1] - 1];
+            break;
+        }
+        case kFree:
+            std::fill_n(args.begin() + 2, 4, 0u);
+            if (!--map.refs) {
+                if (map.allocation) {
+                    const auto& allocation = *map.allocation;
+                    std::memcpy(&args[2], &allocation.address, sizeof(u64));
+                    args[4] = map.size;
+                    args[5] = allocation.uncached;
+                }
+                mappings.erase(it);
+            }
+            break;
+        }
+        return kOk;
+    }
+
+    Process& client;
+    std::mutex mutex;
+    Ref<TransferMemory> transfer;
+    std::optional<ipc::AppletResourceUserId> aruid;
+    bool firmware_margin = false;
+    std::array<std::optional<File>, 256> files;
+    std::map<u32, Mapping> mappings;
+    u32 next_handle = 1;
+};
+
+} // namespace
+
+void Register(ServiceRegistry& registry) {
+    registry.Register(INvDrvServices::kInfo,
+                      [](Process& client) { return std::make_shared<Driver>(client); });
+}
+
+} // namespace lichii::os::service::nv

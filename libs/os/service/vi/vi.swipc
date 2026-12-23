@@ -39,7 +39,7 @@ interface nn::visrv::sf::IApplicationDisplayService {
     [1000] ListDisplays(array<nn::vi::DisplayInfo, 6> displays) -> i64 count;
     [1010] OpenDisplay(nn::vi::DisplayName name) -> u64 display_id;
     [1011] OpenDefaultDisplay() -> u64 display_id;
-    @stub [1020] CloseDisplay(u64 display_id);
+    [1020] CloseDisplay(u64 display_id);
     @stub [1101] SetDisplayEnabled(b8 enabled, u64 display_id);
     [1102] GetDisplayResolution(u64 display_id) -> (i64 width, i64 height);
     [2020] OpenLayer(nn::vi::DisplayName display_name, u64 layer_id, aruid aruid, buffer<u8, 6> native_window)
@@ -48,7 +48,7 @@ interface nn::visrv::sf::IApplicationDisplayService {
     [2030] CreateStrayLayer(u32 layer_flags, u64 display_id, buffer<u8, 6> native_window)
         -> (u64 layer_id, i64 native_window_size);
     [2031] DestroyStrayLayer(u64 layer_id);
-    @stub [2101] SetLayerScalingMode(u32 scaling_mode, u64 layer_id);
+    [2101] SetLayerScalingMode(u32 scaling_mode, u64 layer_id);
     [2102] ConvertScalingMode(u32 mode) -> u64 converted;
     @stub [2450] GetIndirectLayerImageMap(i64 width, i64 height, u64 consumer_handle, aruid aruid,
                                           buffer<u8, 0x46> image) -> (i64 size, i64 stride);
@@ -69,6 +69,9 @@ interface nn::visrv::sf::ISystemDisplayService {
 
 interface nn::visrv::sf::IManagerDisplayService {
     [2010] CreateManagedLayer(u32 layer_flags, u64 display_id, nn::applet::AppletResourceUserId aruid) -> u64 layer_id;
+    [2011] DestroyManagedLayer(u64 layer_id);
+    [2012] CreateStrayLayer(u32 layer_flags, u64 display_id, buffer<u8, 6> native_window)
+        -> (u64 layer_id, i64 native_window_size);
     [2300] AcquireLayerTexturePresentingEvent(u64 layer_id) -> handle<copy, event> event;
     [2302] GetDisplayHotplugEvent(u64 display_id) -> handle<copy, event> event;
     [2303] GetDisplayModeChangedEvent(u64 display_id) -> handle<copy, event> event;
@@ -79,7 +82,7 @@ interface nn::visrv::sf::IManagerDisplayService {
 
 interface nns::hosbinder::IHOSBinderDriver {
     [0] TransactParcel(i32 binder_id, u32 code, buffer<u8, 5> parcel, buffer<u8, 6> reply, u32 flags);
-    @stub [1] AdjustRefcount(i32 binder_id, i32 add_value, i32 type);
+    [1] AdjustRefcount(i32 binder_id, i32 add_value, i32 type);
     [2] GetNativeHandle(i32 binder_id, u32 type_id) -> handle<copy, event> event;
     [3] TransactParcelAuto(i32 binder_id, u32 code, buffer<u8, 0x21> parcel, buffer<u8, 0x22> reply, u32 flags);
 }
