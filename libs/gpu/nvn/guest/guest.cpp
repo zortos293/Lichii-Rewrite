@@ -19,6 +19,41 @@ constexpr u64 kStride = 2 * sizeof(u32);
 constexpr u64 kDevice = 0x4e564e44;
 constexpr u32 kHandleLimit = 1 << 18;
 
+enum class DeviceInfo : u32 {
+    Major = 0,
+    Minor = 1,
+    ReservedTextureDescriptors = 0x11,
+    ReservedSamplerDescriptors = 0x12,
+    CommandAlignment = 0x13,
+    ControlAlignment = 0x14,
+    MinCommandSize = 0x15,
+    MinControlSize = 0x16,
+    ShaderCodePadding = 0x4e,
+};
+
+std::optional<u32> DeviceInteger(DeviceInfo item, u32 minor) {
+    switch (item) {
+    case DeviceInfo::Major:
+        return 55;
+    case DeviceInfo::Minor:
+        return minor;
+    case DeviceInfo::ReservedTextureDescriptors:
+    case DeviceInfo::ReservedSamplerDescriptors:
+        return 256;
+    case DeviceInfo::CommandAlignment:
+        return 4;
+    case DeviceInfo::ControlAlignment:
+        return 8;
+    case DeviceInfo::MinCommandSize:
+        return 512;
+    case DeviceInfo::MinControlSize:
+        return 256;
+    case DeviceInfo::ShaderCodePadding:
+        return 1024;
+    }
+    return {};
+}
+
 struct QueueBuilder {
     u64 device;
     i32 flags;
@@ -98,7 +133,7 @@ Result Guest::Lookup(u64 name) const {
 }
 
 bool Guest::Device(u64 address) const {
-    return address && address == device_ && memory_.Read<u64>(address) == kDevice;
+    return address && address == device_.address && memory_.Read<u64>(address) == kDevice;
 }
 
 Guest::Queue* Guest::FindQueue(u64 address) {
@@ -207,34 +242,73 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         if (*flags) {
             return Unsupported(fn);
         }
-        if (device_) {
+        if (device_.address) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(args.d.address, kDevice)) {
             return std::unexpected(Error::InvalidMemory);
         }
-        device_ = args.d.address;
+        device_ = DeviceState{args.d.address};
         return give(1);
     } else if constexpr (fn == DeviceGetInteger) {
         if (args.d.address && !Device(args.d.address)) {
             return std::unexpected(Error::InvalidObject);
         }
-        const auto item = static_cast<u32>(args.what);
-        if (item > 1) {
+        const auto value = DeviceInteger(static_cast<DeviceInfo>(args.what), api55_minor_);
+        if (!value) {
             return Unsupported(fn);
         }
-        if (!memory_.Write(args.out.address, item == 0 ? 55u : api55_minor_)) {
+        if (!memory_.Write(args.out.address, *value)) {
             return std::unexpected(Error::InvalidMemory);
         }
+    } else if constexpr (fn == DeviceApplyDeferredFinalizes || fn == DeviceSetIntermediateShaderCache) {
+        if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+    } else if constexpr (fn == DeviceGetWindowOriginMode || fn == DeviceGetDepthMode ||
+                         fn == DeviceSetWindowOriginMode || fn == DeviceSetDepthMode) {
+        if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        constexpr bool origin = fn == DeviceGetWindowOriginMode || fn == DeviceSetWindowOriginMode;
+        auto& mode = origin ? device_.upper_left : device_.near_zero;
+        if constexpr (fn == DeviceGetWindowOriginMode || fn == DeviceGetDepthMode) {
+            return give(mode);
+        } else {
+            const auto value = static_cast<u32>(args.mode);
+            if (value > 1) {
+                return Unsupported(fn);
+            }
+            mode = value != 0;
+        }
+    } else if constexpr (fn == DeviceRegisterFastClearColor || fn == DeviceRegisterFastClearColori ||
+                         fn == DeviceRegisterFastClearColorui || fn == DeviceRegisterFastClearDepth ||
+                         fn == DeviceRegisterFastClearStencil) {
+        if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn != DeviceRegisterFastClearDepth && fn != DeviceRegisterFastClearStencil) {
+            constexpr u32 format = fn == DeviceRegisterFastClearColor    ? 0x25
+                                   : fn == DeviceRegisterFastClearColori ? 0x28
+                                                                         : 0x27;
+            if (static_cast<u32>(args.format) != format) {
+                return Unsupported(fn);
+            }
+            if (memory_.ReadBytes({args.color.address, 4 * sizeof(u32)}).empty()) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+        }
+        return give(1);
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
-            !textures_.Empty()) {
+            !textures_.Empty() || recorder_.HasBuffers()) {
             return std::unexpected(Error::InvalidState);
         }
-        if (!memory_.Write(device_, u64{})) {
+        if (!memory_.Write(device_.address, u64{})) {
             return std::unexpected(Error::InvalidMemory);
         }
-        device_ = 0;
+        recorder_.RetireLists();
+        device_ = {};
     } else if constexpr (fn == QueueBuilderSetDevice) {
         if (!Device(args.d.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -483,6 +557,28 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::DeviceInitialize{});
     case DeviceGetInteger:
         return route(a64::DeviceGetInteger{});
+    case DeviceApplyDeferredFinalizes:
+        return route(a64::DeviceApplyDeferredFinalizes{});
+    case DeviceSetIntermediateShaderCache:
+        return route(a64::DeviceSetIntermediateShaderCache{});
+    case DeviceSetWindowOriginMode:
+        return route(a64::DeviceSetWindowOriginMode{});
+    case DeviceGetWindowOriginMode:
+        return route(a64::DeviceGetWindowOriginMode{});
+    case DeviceSetDepthMode:
+        return route(a64::DeviceSetDepthMode{});
+    case DeviceGetDepthMode:
+        return route(a64::DeviceGetDepthMode{});
+    case DeviceRegisterFastClearColor:
+        return route(a64::DeviceRegisterFastClearColor{});
+    case DeviceRegisterFastClearColori:
+        return route(a64::DeviceRegisterFastClearColori{});
+    case DeviceRegisterFastClearColorui:
+        return route(a64::DeviceRegisterFastClearColorui{});
+    case DeviceRegisterFastClearDepth:
+        return route(a64::DeviceRegisterFastClearDepth{});
+    case DeviceRegisterFastClearStencil:
+        return route(a64::DeviceRegisterFastClearStencil{});
     case DeviceFinalize:
         return route(a64::DeviceFinalize{});
     case MemoryPoolInitialize:

@@ -122,6 +122,11 @@ public:
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle,
                                                                       SnapshotBudget& remaining) const;
     [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
+    [[nodiscard]] bool HasBuffers() const { return !buffers_.empty(); }
+    void RetireLists() {
+        occupied_.clear();
+        lists_.clear();
+    }
 
 private:
     struct Window {

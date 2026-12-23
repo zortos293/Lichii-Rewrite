@@ -34,6 +34,34 @@ are a [trace](../../../../tests/nvn/guest.test.cpp) and
    Void calls preserve X0. Boolean, 32-bit, pointer and 64-bit results use the generated
    signatures. Floating returns, A32 execution and guest refill callbacks are unsupported.
 
+## Device lifetime
+
+`DeviceInitialize` accepts one live API 55 device with zero flags. A builder can
+round-trip other flags, but initializing a debug or deferred-finalize device
+reports `Unsupported`. `DeviceGetInteger` answers the API version, reserved
+descriptor counts, command and control alignments and minimum sizes, and shader
+code padding. Other items report `Unsupported` without writing the output.
+
+On this release path, `DeviceApplyDeferredFinalizes` has no deferred objects to
+free. `DeviceSetIntermediateShaderCache` addresses an offline compiler, not the
+renderer or its caches. Both validate the live device and preserve X0. Neither
+submits work, waits for it, releases a mapping nor changes a recording.
+`DeviceFinalizeCommandHandle` retires the handle immediately. Already submitted
+snapshots and their leases live until completion.
+
+Close queues and finalize syncs, command buffers, textures and pools before
+`DeviceFinalize`. A closed recording can outlive its command buffer. Successful
+device teardown discards remaining recordings without reusing their handles.
+
+Origin and depth queries start at lower left and near = −w. The two mode setters
+change device state, not the renderer's viewport or clip transform. Fast-clear
+registrations accept depth, stencil and matching RGBA8, RGBA8I and RGBA8UI
+color hints. They do not clear or compress an image.
+
+References: [ScarletNX device behavior and constants](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L74-L216),
+Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_command.c#L730-L747)
+and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
+
 ## Map resources
 
 Session supplies three `Mappings` operations. Keep the backend alive longer than `Guest`.
@@ -86,6 +114,14 @@ and open recording containing a barrier. The NRO's
 [Finish](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/drawpath_nvn.c#L187-L199)
 ends recording, submits the guest stack's handle array and waits for the queue.
 This is not a boot, the full NVN suite or a rendered frame.
+
+The device test enters the compiled
+[initialization and version checks](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3803-L3841)
+after report setup and stops at each `ReportCase`. It supplies a scratch stack
+and procedure table base. For `DeviceAskedRecorded`, it sets the two scene modes
+through guest calls, supplies the table and device pointers on that stack and
+reads the flags, modes and five Boolean results before `KitBegin`. It does not
+run the scene or judge its draw.
 
 The [suite](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L4059-L4070)
 runs scene, command and layer-own cases before the looked-up path. Those direct
