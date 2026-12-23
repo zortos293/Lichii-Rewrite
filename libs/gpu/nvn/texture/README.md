@@ -38,7 +38,8 @@ are 0, 16,384 and 20,480 bytes. The next layer starts at 24,576, not 21,504.
 and retains the original pool lease. A null view starts at level zero. A 2D view can
 select one 2D array layer. Buffer copies use the region's Z offset relative to that
 selection. Each command copies one layer or volume slice.
-The current color paths require an effective RGBA8 UNORM format. They do not sample
+Color clears and readback support RGBA8 UNORM, UINT and SINT. Draws still require
+an effective RGBA8 UNORM target. They do not sample
 through the view's swizzle, select stencil, or render multiple layers or volume slices.
 
 ## Storage limits
@@ -49,13 +50,13 @@ inferred array stride. For a 64×64 RGBA8 target the three-level chain occupies
 16,384 + 4,096 + 1,024 = 21,504 bytes at 512-byte alignment. A 16×16 D32F allocation uses a
 64 KiB page even though the level occupies only 1,024 bytes.
 
-Supported storage is single-sample RGBA8, BGRA8 and D32F, block-linear 1D, 2D, 2D array or
+Supported storage is single-sample RGBA8, RGBA8UI, RGBA8I, BGRA8 and D32F, block-linear 1D, 2D, 2D array or
 3D, or pitched 2D. Display is a storage flag, not presentation. Builder queries can round-trip
 other state, including a GL name and packaged data pointer. Initialization refuses GL imports,
 packaged data uploads, compression metadata, stencil mode and sparse or multisampled images.
 
 `TextureGetNvRmSurfaceNVX` writes the 0x58-byte level-zero description for RGBA8 and
-BGRA8, including pitch, GOB height, pool offset and the API 55 color code. The size is
+BGRA8 UNORM only, including pitch, GOB height, pool offset and the API 55 color code. The size is
 for one plane, not the entire mip chain. These guest-backed pools have no registered
 nvmap handle, so that field is zero. This does not enable a video decoder import.
 

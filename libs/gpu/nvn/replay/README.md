@@ -212,7 +212,15 @@ Unsupported cases fail submission instead of dropping masks, clipping or filteri
 The [reference raster path](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17167-L17181)
 also handles fragment operations outside this subset.
 
-Replay applies recorded row strides in queue order, including nested lists.
+Target clears use the current scissor and require a matching float, signed or
+unsigned color type. [Explicit texture clears](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1412-L1468)
+issue the same renderer operation with a separate target and rectangle. Neither
+changes the queue's bindings. [Buffer clears](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_copy.c#L827-L846)
+resolve the full range at submission and stage repeated words against the upload
+budget. They issue as ordered buffer copies rather than attachment clears.
+
+Replay applies recorded row and image strides in queue order, including nested lists.
+Image stride is the spacing between slices. Only single-slice copies are supported.
 Each copy keeps the pitch active at that point. A rejected submission leaves the
 previous queue state intact. RGBA8 buffer ranges end at the last copied texel,
 not at the next row start. An undersized pitch, overlapping buffer copy or

@@ -21,6 +21,10 @@ Format PixelFormat(i32 format) {
     switch (format) {
     case 0x25:
         return Format::Rgba8Unorm;
+    case 0x27:
+        return Format::Rgba8Uint;
+    case 0x28:
+        return Format::Rgba8Sint;
     case 0x9a:
         return Format::Bgra8Unorm;
     case 0x34:

@@ -405,6 +405,16 @@ struct Builder {
         return {};
     }
 
+    Status Upload(BufferRange destination, std::span<const std::byte> data) {
+        auto source = resources.Upload(data);
+        if (!source || !Valid(*source, data.size())) {
+            return std::unexpected(MissingResource);
+        }
+        batch.leases.push_back(std::move(source->owner));
+        batch.commands.emplace_back(CopyCall{batch.submission, source->value, destination});
+        return {};
+    }
+
     Status Record(const UpdateUniform& update) {
         if (update.data.empty()) {
             return {};
@@ -413,13 +423,19 @@ struct Builder {
         if (!destination) {
             return std::unexpected(destination.error());
         }
-        auto source = resources.Upload(update.data);
-        if (!source || !Valid(*source, update.data.size())) {
-            return std::unexpected(MissingResource);
+        return Upload(destination->value, update.data);
+    }
+
+    Status Record(const ClearBuffer& clear) {
+        if (!budget.Charge(0, clear.size)) {
+            return std::unexpected(LimitExceeded);
         }
-        batch.leases.push_back(std::move(source->owner));
-        batch.commands.emplace_back(CopyCall{batch.submission, source->value, destination->value});
-        return {};
+        auto destination = Buffer(clear.address, clear.size);
+        if (!destination) {
+            return std::unexpected(destination.error());
+        }
+        const std::vector<u32> words(clear.size / sizeof(u32), clear.word);
+        return Upload(destination->value, std::as_bytes(std::span{words}));
     }
 
     Status Record(const BindBlend& bind) {
@@ -683,18 +699,33 @@ struct Builder {
         return {};
     }
 
-    Status Record(const ClearColorF& clear) {
+    Status Record(const gpu::ClearColor& clear) {
         if (!state.color) {
             return std::unexpected(MissingResource);
         }
+        const auto format = state.color->image.format;
+        if ((format == Format::Rgba8Unorm && !std::holds_alternative<std::array<f32, 4>>(clear.value)) ||
+            (format == Format::Rgba8Uint && !std::holds_alternative<std::array<u32, 4>>(clear.value)) ||
+            (format == Format::Rgba8Sint && !std::holds_alternative<std::array<i32, 4>>(clear.value))) {
+            return std::unexpected(InvalidCommand);
+        }
         batch.commands.emplace_back(
-            Clear{{gpu::ClearColor{0, clear.rgba}, state.viewport ? state.viewport->scissor : std::nullopt},
-                  state});
+            Clear{{clear, state.viewport ? state.viewport->scissor : std::nullopt}, state});
         return {};
     }
 
-    Status Record(const SetCopyRowStride& stride) {
-        queue.row_stride = stride.bytes;
+    Status Record(const ClearTexture& clear) {
+        const auto& region = clear.image.value;
+        Rendering texture{};
+        texture.color = ColorTarget{region.image};
+        texture.color_owner = clear.image.owner;
+        SetClip(texture.viewport, region.region);
+        batch.commands.emplace_back(Clear{{clear.color, region.region}, std::move(texture)});
+        return {};
+    }
+
+    Status Record(const SetCopyStride& stride) {
+        (stride.kind == SetCopyStride::Kind::Row ? queue.row_stride : queue.image_stride) = stride.bytes;
         return {};
     }
 
