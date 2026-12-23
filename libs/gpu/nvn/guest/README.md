@@ -49,7 +49,7 @@ submits work, waits for it, releases a mapping nor changes a recording.
 `DeviceFinalizeCommandHandle` retires the handle immediately. Already submitted
 snapshots and their leases live until completion.
 
-Close queues and finalize syncs, command buffers, textures and pools before
+Close queues and finalize syncs, command buffers, buffers, textures and pools before
 `DeviceFinalize`. A closed recording can outlive its command buffer. Successful
 device teardown discards remaining recordings without reusing their handles.
 
@@ -63,6 +63,18 @@ Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5f
 and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
 
 ## Map resources
+
+On Switch 1, `MemoryPoolMap` returns the guest storage address, not the GPU
+address. A buffer adds its offset to each base separately. Neither map returns
+a pointer for `CPU_NO_ACCESS`. A flush takes a writable view of the exact slice
+so the session invalidates its upload generation. An invalidate takes a read view
+so the session lands pending renderer writes. Neither operation submits a list.
+
+Setting a native handle clears the builder's storage and setting storage clears
+the handle. Native-backed initialization is unsupported. Buffer builder defaults
+preserve the device, unlike pool builder defaults. A live buffer pins its slice.
+After pool finalization the buffer can still be finalized, but it cannot address
+a new pool at the old guest location. Submitted copies hold their own leases.
 
 Session supplies three `Mappings` operations. Keep the backend alive longer than `Guest`.
 
@@ -171,6 +183,13 @@ The trace test also enters [TextureBuilderCase and TextureViewCase](https://gith
 at `0xe63b8` and `0xe8098`. The Vulkan test continues with [BringLevels and LevelsCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L741-L905)
 at `0xef95c` and `0xea508`. The guest copies different pictures to the 64×64, 32×32 and
 16×16 levels and checks all 24,576 readback bytes, including the 3,072-byte tail.
+
+The Vulkan test enters the compiled [pool cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L924-L1017)
+at `0xe94a8` and `0xea228`, [native handle builder case](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1195-L1222)
+at `0xe2788` and [buffer cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1584-L1713)
+at `0xe98a8` and `0xeb9b8`. The harness supplies live registers and the stack after
+report setup. The guest compares both 4 KiB pages after the first copy and the
+entire pool, including bytes outside both 2 KiB slices, after the second.
 
 The default Linux `tests/nvn/readback` needs no NRO. It uses synthetic A64 calls to
 check scissored clears, target switches, strided uploads and mirrored subrectangles

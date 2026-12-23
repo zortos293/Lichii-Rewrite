@@ -60,6 +60,41 @@ struct QueueBuilder {
     i32 priority;
 };
 
+struct BufferBuilder {
+    u64 device, pool{};
+    i64 offset{};
+    u64 size{};
+    PoolId id{};
+};
+static_assert(sizeof(BufferBuilder) <= 0x28);
+
+template <class Binding>
+Outcome MappedAccess(Memory memory, GuestRange storage, i32 flags, const Binding& args, Frame<u64>& frame) {
+    using enum Function;
+    constexpr auto fn = Binding::kFunction;
+    constexpr i32 kCpuNoAccess = 1;
+    if constexpr (fn == MemoryPoolMap || fn == BufferMap) {
+        if (flags & kCpuNoAccess) {
+            ReturnA64<Binding>(frame.core[0], 0);
+        } else if (memory.View(storage).empty()) {
+            return std::unexpected(Error::InvalidMemory);
+        } else {
+            ReturnA64<Binding>(frame.core[0], storage.address);
+        }
+    } else {
+        if ((flags & kCpuNoAccess) || args.offset < 0 || !args.size || args.size > storage.size ||
+            static_cast<u64>(args.offset) > storage.size - args.size) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        const GuestRange range{storage.address + static_cast<u64>(args.offset), args.size};
+        constexpr bool flush = fn == MemoryPoolFlushMappedRange || fn == BufferFlushMappedRange;
+        if (flush ? memory.View(range).empty() : memory.ReadBytes(range).empty()) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+    }
+    return {};
+}
+
 std::string_view Name(Function fn) {
     return kNames[static_cast<u16>(fn)];
 }
@@ -312,7 +347,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         return give(1);
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
-            !textures_.Empty() || recorder_.HasBuffers() || window_) {
+            !textures_.Empty() || !buffers_.empty() || recorder_.HasBuffers() || window_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_.address, u64{})) {
@@ -395,7 +430,8 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         }
         return give(1);
     } else if constexpr (fn == MemoryPoolFinalize || fn == MemoryPoolGetBufferAddress ||
-                         fn == MemoryPoolMap) {
+                         fn == MemoryPoolMap || fn == MemoryPoolFlushMappedRange ||
+                         fn == MemoryPoolInvalidateMappedRange) {
         const auto* pool = recorder_.FindPool(args.p.address);
         if (!pool) {
             return std::unexpected(Error::InvalidObject);
@@ -406,18 +442,107 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
                 return std::unexpected(result.error());
             }
             resources_.Close(id);
-        } else if constexpr (fn == MemoryPoolMap) {
-            const auto range = pool->description.storage;
-            if (memory_.View(range).empty()) {
-                return std::unexpected(Error::InvalidMemory);
-            }
-            return give(range.address);
-        } else {
+        } else if constexpr (fn == MemoryPoolGetBufferAddress) {
             const auto gpu = resources_.Address(id);
             if (!gpu) {
                 return std::unexpected(Error::InvalidObject);
             }
             return give(*gpu);
+        } else {
+            return MappedAccess(memory_, pool->description.storage, pool->description.flags, args, frame);
+        }
+    } else if constexpr (fn == BufferBuilderSetDefaults || fn == BufferBuilderSetDevice ||
+                         fn == BufferBuilderSetStorage || fn == BufferBuilderGetDevice ||
+                         fn == BufferBuilderGetMemoryPool || fn == BufferBuilderGetMemoryOffset ||
+                         fn == BufferBuilderGetSize || fn == BufferInitialize) {
+        auto builder = memory_.Read<BufferBuilder>(args.b.address);
+        if (!builder) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        if constexpr (fn == BufferBuilderSetDefaults) {
+            *builder = BufferBuilder{builder->device};
+        } else if constexpr (fn == BufferBuilderSetDevice) {
+            if (!Device(args.d.address)) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            builder->device = args.d.address;
+        } else if constexpr (fn == BufferBuilderSetStorage) {
+            const auto* pool = recorder_.FindPool(args.pool.address);
+            if (!pool) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            *builder = {builder->device, args.pool.address, args.offset, args.size, pool->id};
+        } else if constexpr (fn == BufferBuilderGetDevice) {
+            return give(builder->device);
+        } else if constexpr (fn == BufferBuilderGetMemoryPool) {
+            return give(builder->pool);
+        } else if constexpr (fn == BufferBuilderGetMemoryOffset) {
+            return give(static_cast<u64>(builder->offset));
+        } else if constexpr (fn == BufferBuilderGetSize) {
+            return give(builder->size);
+        } else {
+            const auto* pool = recorder_.FindPool(builder->pool);
+            if (!Device(builder->device) || !pool || pool->description.device != builder->device ||
+                pool->id != builder->id || buffers_.contains(args.buf.address)) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            const auto base = resources_.Address(pool->id);
+            if (!base || !builder->size || !pool->Slice(builder->offset, builder->size)) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            const auto offset = static_cast<u64>(builder->offset);
+            auto storage = resources_.Buffer(*base + offset, builder->size);
+            if (!storage || storage->value.pool != pool->id || storage->value.offset != offset ||
+                storage->value.size != builder->size) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            if (!next_buffer_) {
+                return std::unexpected(Error::LimitExceeded);
+            }
+            if (!memory_.Write(args.buf.address, next_buffer_)) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            buffers_.emplace(args.buf.address, Buffer{next_buffer_++, builder->pool, std::move(*storage)});
+            return give(1);
+        }
+        if (!memory_.Write(args.b.address, *builder)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+    } else if constexpr (fn == BufferFinalize || fn == BufferGetMemoryPool || fn == BufferGetMemoryOffset ||
+                         fn == BufferGetSize || fn == BufferGetAddress || fn == BufferMap ||
+                         fn == BufferFlushMappedRange || fn == BufferInvalidateMappedRange) {
+        const auto it = buffers_.find(args.buf.address);
+        if (it == buffers_.end() || memory_.Read<u64>(args.buf.address) != it->second.serial) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn == BufferFinalize) {
+            if (!memory_.Write(args.buf.address, u64{})) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            buffers_.erase(it);
+        } else {
+            const auto& buffer = it->second;
+            const auto& range = buffer.storage.value;
+            const auto* pool = recorder_.FindPool(buffer.pool);
+            if (!pool || pool->id != range.pool || !Device(pool->description.device)) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            if constexpr (fn == BufferGetMemoryPool) {
+                return give(buffer.pool);
+            } else if constexpr (fn == BufferGetMemoryOffset) {
+                return give(range.offset);
+            } else if constexpr (fn == BufferGetSize) {
+                return give(range.size);
+            } else if constexpr (fn == BufferGetAddress) {
+                const auto base = resources_.Address(pool->id);
+                if (!base) {
+                    return std::unexpected(Error::InvalidObject);
+                }
+                return give(*base + range.offset);
+            } else {
+                const GuestRange storage{pool->description.storage.address + range.offset, range.size};
+                return MappedAccess(memory_, storage, pool->description.flags, args, frame);
+            }
         }
     } else if constexpr (fn == TextureInitialize) {
         const auto builder = memory_.Read<TextureBuilder>(args.b.address);
@@ -611,6 +736,42 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::MemoryPoolGetBufferAddress{});
     case MemoryPoolMap:
         return route(a64::MemoryPoolMap{});
+    case MemoryPoolFlushMappedRange:
+        return route(a64::MemoryPoolFlushMappedRange{});
+    case MemoryPoolInvalidateMappedRange:
+        return route(a64::MemoryPoolInvalidateMappedRange{});
+    case BufferBuilderSetDevice:
+        return route(a64::BufferBuilderSetDevice{});
+    case BufferBuilderSetDefaults:
+        return route(a64::BufferBuilderSetDefaults{});
+    case BufferBuilderSetStorage:
+        return route(a64::BufferBuilderSetStorage{});
+    case BufferBuilderGetDevice:
+        return route(a64::BufferBuilderGetDevice{});
+    case BufferBuilderGetMemoryPool:
+        return route(a64::BufferBuilderGetMemoryPool{});
+    case BufferBuilderGetMemoryOffset:
+        return route(a64::BufferBuilderGetMemoryOffset{});
+    case BufferBuilderGetSize:
+        return route(a64::BufferBuilderGetSize{});
+    case BufferInitialize:
+        return route(a64::BufferInitialize{});
+    case BufferFinalize:
+        return route(a64::BufferFinalize{});
+    case BufferGetMemoryPool:
+        return route(a64::BufferGetMemoryPool{});
+    case BufferGetMemoryOffset:
+        return route(a64::BufferGetMemoryOffset{});
+    case BufferGetSize:
+        return route(a64::BufferGetSize{});
+    case BufferGetAddress:
+        return route(a64::BufferGetAddress{});
+    case BufferMap:
+        return route(a64::BufferMap{});
+    case BufferFlushMappedRange:
+        return route(a64::BufferFlushMappedRange{});
+    case BufferInvalidateMappedRange:
+        return route(a64::BufferInvalidateMappedRange{});
     case TextureInitialize:
         return route(a64::TextureInitialize{});
     case QueueBuilderSetDevice:

@@ -47,6 +47,10 @@ private:
         QueueId id;
         std::optional<Submission> tail{};
     };
+    struct Buffer {
+        u64 serial, pool;
+        Pinned<BufferRange> storage;
+    };
     struct Sync {
         struct Available {};
         u64 id;
@@ -86,6 +90,8 @@ private:
     Textures textures_{memory_};
     Replay replay_;
     DeviceState device_{};
+    u64 next_buffer_{1};
+    std::unordered_map<u64, Buffer> buffers_;
     u32 next_queue_{1};
     u64 next_sync_{1};
     std::unordered_map<u64, Queue> queues_;

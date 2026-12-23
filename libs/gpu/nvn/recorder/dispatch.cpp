@@ -85,15 +85,33 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidMemory);
         }
     } else if constexpr (fn == MemoryPoolBuilderSetStorage || fn == MemoryPoolBuilderSetDevice ||
-                         fn == MemoryPoolBuilderSetFlags || fn == MemoryPoolInitialize) {
+                         fn == MemoryPoolBuilderSetFlags || fn == MemoryPoolBuilderSetNativeHandleNVX ||
+                         fn == MemoryPoolBuilderGetDevice || fn == MemoryPoolBuilderGetMemory ||
+                         fn == MemoryPoolBuilderGetSize || fn == MemoryPoolBuilderGetFlags ||
+                         fn == MemoryPoolInitialize) {
         auto builder = memory_.Read<PoolBuilder>(args.b.address);
         if (!builder) {
             return std::unexpected(Error::InvalidMemory);
         }
         if constexpr (fn == MemoryPoolInitialize) {
+            if (builder->native_handle) {
+                return Unsupported(fn);
+            }
             return pools_.Initialize(args.p.address, *builder);
+        } else if constexpr (fn == MemoryPoolBuilderGetDevice) {
+            return builder->device;
+        } else if constexpr (fn == MemoryPoolBuilderGetMemory) {
+            return builder->storage.address;
+        } else if constexpr (fn == MemoryPoolBuilderGetSize) {
+            return builder->storage.size;
+        } else if constexpr (fn == MemoryPoolBuilderGetFlags) {
+            return static_cast<u32>(builder->flags);
         } else if constexpr (fn == MemoryPoolBuilderSetStorage) {
             builder->storage = {args.memory.address, args.size};
+            builder->native_handle = 0;
+        } else if constexpr (fn == MemoryPoolBuilderSetNativeHandleNVX) {
+            builder->storage = {};
+            builder->native_handle = static_cast<u32>(args.handle);
         } else if constexpr (fn == MemoryPoolBuilderSetDevice) {
             builder->device = args.d.address;
         } else if constexpr (fn == MemoryPoolBuilderSetFlags) {
@@ -102,10 +120,13 @@ Result Recorder::Execute(const Binding& args) {
         if (!memory_.Write(args.b.address, *builder)) {
             return std::unexpected(Error::InvalidMemory);
         }
-    } else if constexpr (fn == MemoryPoolGetFlags) {
+    } else if constexpr (fn == MemoryPoolGetFlags || fn == MemoryPoolGetSize) {
         const auto* pool = pools_.Find(args.p.address);
         if (!pool) {
             return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn == MemoryPoolGetSize) {
+            return pool->description.storage.size;
         }
         return static_cast<u32>(pool->description.flags);
     } else if constexpr (fn == MemoryPoolFinalize) {
@@ -356,8 +377,14 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::MemoryPoolBuilderSetDevice{}, a64::MemoryPoolBuilderSetDevice{});
     route(a32::MemoryPoolBuilderSetFlags{}, a64::MemoryPoolBuilderSetFlags{});
     route(a32::MemoryPoolBuilderSetStorage{}, a64::MemoryPoolBuilderSetStorage{});
+    route(a32::MemoryPoolBuilderSetNativeHandleNVX{}, a64::MemoryPoolBuilderSetNativeHandleNVX{});
+    route(a32::MemoryPoolBuilderGetDevice{}, a64::MemoryPoolBuilderGetDevice{});
+    route(a32::MemoryPoolBuilderGetMemory{}, a64::MemoryPoolBuilderGetMemory{});
+    route(a32::MemoryPoolBuilderGetSize{}, a64::MemoryPoolBuilderGetSize{});
+    route(a32::MemoryPoolBuilderGetFlags{}, a64::MemoryPoolBuilderGetFlags{});
     route(a32::MemoryPoolInitialize{}, a64::MemoryPoolInitialize{});
     route(a32::MemoryPoolGetFlags{}, a64::MemoryPoolGetFlags{});
+    route(a32::MemoryPoolGetSize{}, a64::MemoryPoolGetSize{});
     route(a32::MemoryPoolFinalize{}, a64::MemoryPoolFinalize{});
     route(a32::DeviceFinalizeCommandHandle{}, a64::DeviceFinalizeCommandHandle{});
     route(a32::CommandBufferInitialize{}, a64::CommandBufferInitialize{});
