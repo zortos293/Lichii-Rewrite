@@ -42,20 +42,17 @@ bool Overlap(BufferRange a, BufferRange b) {
 
 bool Guest::Present() {
     auto& window = *window_;
-    auto& slot = window.slots[window.presenting];
-    auto image = slot.image.value;
+    auto& call = *window.pending;
     try {
-        image.storage.generation = resources_.Generation(image.storage);
+        call.image.storage.generation = resources_.Generation(call.image.storage);
     } catch (const MappedResources::MissingGeneration&) {
         return false;
     }
-    const PresentCall call{
-        *window.pending, DisplayId{1}, image, {0, 0, image.extent.width, image.extent.height}};
     if (!display_->Present(window.binder, call)) {
         return false;
     }
     window.pending.reset();
-    slot.acquired = false;
+    window.slots[window.presenting].acquired = false;
     return true;
 }
 
@@ -197,20 +194,41 @@ Outcome Guest::WindowCall(const Binding& args, Frame<u64>& frame) {
             window_.reset();
             return {};
         } else if constexpr (fn == WindowGetPresentInterval) {
-            return give(1);
+            return give(window.interval);
+        } else if constexpr (fn == WindowSetPresentInterval) {
+            if (args.interval != 1 && args.interval != 2) {
+                return std::unexpected(Error::Unsupported);
+            }
+            window.interval = static_cast<u32>(args.interval);
+        } else if constexpr (fn == WindowSetCrop) {
+            const auto extent = window.slots.front().image.value.extent;
+            if (args.x < 0 || args.y < 0 || args.width <= 0 || args.height <= 0 ||
+                i64{args.x} + args.width > extent.width || i64{args.y} + args.height > extent.height) {
+                return std::unexpected(Error::InvalidState);
+            }
+            window.crop = {args.x, args.y, static_cast<u32>(args.width), static_cast<u32>(args.height)};
+        } else if constexpr (fn == WindowGetCrop) {
+            static_assert(sizeof(Rect) == 16);
+            if (!memory_.Write(args.rect.address, window.crop)) {
+                return std::unexpected(Error::InvalidMemory);
+            }
         } else if constexpr (fn == WindowGetNativeWindow) {
             return give(window.native);
         } else if constexpr (fn == WindowGetNumTextures) {
             return give(window.slots.size());
         } else if constexpr (fn == WindowGetNumActiveTextures) {
             return give(window.active);
+        } else if constexpr (fn == WindowSetNumActiveTextures) {
+            const auto count = static_cast<u32>(window.slots.size());
+            const auto active = static_cast<u32>(args.n);
+            window.active = active && active < count ? active : count;
         } else {
             if (display_->ResolveWindow(memory_, window.native) != window.binder) {
                 return std::unexpected(Error::InvalidObject);
             }
             if constexpr (fn == QueuePresentTexture) {
                 auto* queue = FindQueue(args.q.address);
-                if (!queue || args.index < 0 || static_cast<u32>(args.index) >= window.active) {
+                if (!queue || args.index < 0 || static_cast<u32>(args.index) >= window.slots.size()) {
                     return std::unexpected(Error::InvalidObject);
                 }
                 const auto index = static_cast<u32>(args.index);
@@ -221,8 +239,12 @@ Outcome Guest::WindowCall(const Binding& args, Frame<u64>& frame) {
                     return std::unexpected(result.error());
                 }
                 window.presenting = index;
-                window.pending = queue->tail;
-                return Wait{*window.pending, {}};
+                const auto& image = window.slots[index].image.value;
+                const auto crop =
+                    window.crop.width ? window.crop : Rect{0, 0, image.extent.width, image.extent.height};
+                window.pending =
+                    PresentCall{*queue->tail, DisplayId{1}, image, crop, ColorSpace::Srgb, window.interval};
+                return Wait{*queue->tail, {}};
             } else {
                 Sync* sync{};
                 if constexpr (fn == WindowAcquireTexture) {
@@ -298,12 +320,20 @@ Outcome Guest::InvokeWindow(Function fn, Frame<u64>& frame) {
         return route(a64::WindowSetDebugLabel{});
     case WindowGetPresentInterval:
         return route(a64::WindowGetPresentInterval{});
+    case WindowSetPresentInterval:
+        return route(a64::WindowSetPresentInterval{});
+    case WindowSetCrop:
+        return route(a64::WindowSetCrop{});
+    case WindowGetCrop:
+        return route(a64::WindowGetCrop{});
     case WindowGetNativeWindow:
         return route(a64::WindowGetNativeWindow{});
     case WindowGetNumTextures:
         return route(a64::WindowGetNumTextures{});
     case WindowGetNumActiveTextures:
         return route(a64::WindowGetNumActiveTextures{});
+    case WindowSetNumActiveTextures:
+        return route(a64::WindowSetNumActiveTextures{});
     case WindowAcquireTexture:
         return route(a64::WindowAcquireTexture{});
     case QueueAcquireTexture:
