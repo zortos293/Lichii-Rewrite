@@ -81,5 +81,47 @@ TEST_CASE("The guest hint and resolved GOB order vary independently on the same 
     CHECK(changed != native);
 }
 
+TEST_CASE("An identity-only sampled image differs from an explicit default sampler") {
+    const ImageView image{{PoolId{3}, 0, 64, 1}, Format::Rgba8Unorm, {4, 4}, Linear{16}};
+    const SampledImage unresolved{image, SamplerId{7}};
+    CHECK_FALSE(unresolved.description);
+    const SampledImage resolved{image, unresolved.sampler, SamplerDescription{}};
+    CHECK(resolved != unresolved);
+    REQUIRE(resolved.description);
+    CHECK((*resolved.description == SamplerDescription{SamplerFilter::Nearest,
+                                                       SamplerFilter::Nearest,
+                                                       SamplerMipFilter::None,
+                                                       SamplerAddress::Repeat,
+                                                       SamplerAddress::Repeat,
+                                                       SamplerAddress::Repeat,
+                                                       0,
+                                                       1000,
+                                                       0,
+                                                       {0, 0, 0, 0}}));
+}
+
+TEST_CASE("A binding keeps its sampler settings after the source changes and expires") {
+    const ImageView image{{PoolId{3}, 0, 64, 1}, Format::Rgba8Unorm, {4, 4}, Linear{16}};
+    const SamplerDescription settings{.min_filter = SamplerFilter::Linear,
+                                      .mip_filter = SamplerMipFilter::Linear,
+                                      .address_u = SamplerAddress::MirroredRepeat,
+                                      .address_v = SamplerAddress::ClampToEdge,
+                                      .address_w = SamplerAddress::ClampToBorder,
+                                      .lod_min = 0.5f,
+                                      .lod_max = 3,
+                                      .lod_bias = -0.25f,
+                                      .border_color = {0, 1, 0, 1}};
+    const auto binding = [&] {
+        SampledImage source{image, SamplerId{9}, settings};
+        Binding copy{0, 1, 0, source};
+        source.description->border_color[1] = 0;
+        CHECK(source != std::get<SampledImage>(copy.resource));
+        return copy;
+    }();
+    const auto& snapshot = std::get<SampledImage>(binding.resource);
+    CHECK((snapshot == SampledImage{image, SamplerId{9}, settings}));
+    CHECK((snapshot != SampledImage{image, SamplerId{10}, settings}));
+}
+
 } // namespace
 } // namespace lichii::gpu
