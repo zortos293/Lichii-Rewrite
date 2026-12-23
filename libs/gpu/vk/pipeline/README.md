@@ -41,15 +41,16 @@ drivers. The push-window exclusion limits graphics push ranges to 128 bytes ther
 The layout follows the translator's [descriptor kinds](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/pipeline.c#L704-L715)
 and [storage image dimensions](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm86_translate.c#L3743-L3745).
 
-The graphics path accepts lines, line strips, triangles, triangle strips and fans with
+The graphics path accepts points, lines, line strips, triangles, triangle strips and fans with
 vertex and fragment stages. Patch lists also require an evaluation module. Pass it
 as the last argument to `Graphics`. The cache keys it and the control-point count,
 not the level values. On a miss, the pipeline checks the interstage locations and
 component limits before generating a [pass-through control stage](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/tess_passthrough.c).
 Each invocation copies its position and the float4 varyings read by evaluation.
 Invocation zero copies two inner levels from push bytes 56–63 and four outer levels
-from bytes 64–79. Guest control shaders, point mode, patch restart, feedback, per-patch user
-varyings and other per-vertex built-ins are not supported on this path.
+from bytes 64–79. Guest control shaders, evaluation `PointMode`, patch restart,
+feedback, per-patch user varyings and other per-vertex built-ins are not supported
+on this path.
 
 The graphics path rejects other topologies, multiviewport, conservative
 rasterization, dual-source blending, non-unit instance divisors and nonstandard restart.
@@ -58,6 +59,12 @@ It checks enabled features, descriptor limits, vertex and attachment
 formats and storage image format features. The image owner must also check actual usage
 combinations, dimensions, sampled views and filtering. Import expects trusted translator
 output, not arbitrary SPIR-V. There is no eviction, filesystem store or guest API here.
+
+For point lists, the [translated vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L3404-L3409)
+writes `PointSize`. The fixed size comes from push byte 48, not the pipeline key.
+Line lists, strips and wireframe polygons use a static line width in the key.
+Non-unit sizes require the corresponding device feature and must fit the reported
+range. Non-unit point sizes for polygons and point-list restart are unsupported.
 
 ## Check reuse
 

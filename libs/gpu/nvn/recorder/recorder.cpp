@@ -101,6 +101,12 @@ Cost Count(const CopyImages&) {
 Cost Count(const DrawTexture&) {
     return {48};
 }
+Cost Count(const SetPointSize&) {
+    return {12};
+}
+Cost Count(const SetLineWidth&) {
+    return {12};
+}
 Cost Count(const ClearDepthStencil&) {
     return {0};
 }
