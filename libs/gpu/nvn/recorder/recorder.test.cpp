@@ -75,9 +75,6 @@ TEST_CASE("Stencil charges each selected face and raster setters retain their op
     f.Counts(16, 16);
     f.Cmd("SetSampleMask", 0xfffffffe);
     f.Run("nvnCommandBufferSetPolygonOffsetClamp", {{f.kBuffer}, {-2.f, 3.f, .125f}});
-    const auto invalid = f.recorder.Invoke("nvnCommandBufferSetStencilRef", Frame<u64>{{f.kBuffer, 4, 7}});
-    REQUIRE_FALSE(invalid);
-    CHECK(invalid.error() == Error::Unsupported);
     f.Counts(16 + 16 + 24, 16);
     const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
     REQUIRE(list);
@@ -926,6 +923,7 @@ TEST_CASE("Failed NVN resolution, unsupported adapters and bad guest ranges stop
     bad("nvnCommandBufferAddControlMemory", {{f.kBuffer, ~u64{}, 1}}, Error::InvalidMemory);
     f.Cmd("BeginRecording");
     bad("nvnCommandBufferBeginRecording", frame, Error::InvalidState);
+    bad("nvnCommandBufferSetStencilRef", {{f.kBuffer, 4, 7}}, Error::Unsupported);
     bad("nvnCommandBufferCallCommands", {{f.kBuffer, 2, f.kHandles}}, Error::InvalidHandle);
     bad("nvnCommandBufferCopyCommands", {{f.kBuffer, ~u64{}, f.kHandles}}, Error::InvalidMemory);
     bad("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 6, 256, 250, 8, f.kData}}, Error::InvalidMemory);
