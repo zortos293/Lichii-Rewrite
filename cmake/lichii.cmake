@@ -115,3 +115,18 @@ function(lichii_test name)
   endif()
   add_test(NAME "${folder}/${name}" COMMAND ${target})
 endfunction()
+
+# lichii_fuzzer(name [SOURCES ...] [DEPS ...]): a libFuzzer program, built by the linux-asan preset.
+#   CTest runs it for a fixed number of inputs. Run it by hand for longer.
+function(lichii_fuzzer name)
+  if(NOT BUILD_TESTING OR NOT LICHII_SANITIZE MATCHES "fuzzer-no-link")
+    return()
+  endif()
+  cmake_parse_arguments(PARSE_ARGV 1 arg "" "" "SOURCES;DEPS")
+  cmake_path(RELATIVE_PATH CMAKE_CURRENT_SOURCE_DIR BASE_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    OUTPUT_VARIABLE folder)
+  string(REPLACE "/" "-" target "fuzz-${folder}-${name}")
+  lichii_program(${target} SOURCES ${arg_SOURCES} DEPS ${arg_DEPS})
+  target_link_options(${target} PRIVATE -fsanitize=fuzzer)
+  add_test(NAME "${folder}/${name}-fuzz" COMMAND ${target} -runs=300000 -max_len=512 -seed=1)
+endfunction()

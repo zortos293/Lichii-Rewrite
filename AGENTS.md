@@ -11,7 +11,7 @@ On Ubuntu 24.04:
 ```sh
 tools/setup.sh                              # once, and after cmake/toolchain.json changes
 cmake --workflow --preset linux             # configure, build, test
-cmake --workflow --preset linux-asan        # the same with ASan and UBSan
+cmake --workflow --preset linux-asan        # the same with ASan, UBSan and fuzzers
 cmake --workflow --preset windows-cross     # Windows build, tests under Wine
 ```
 
@@ -82,6 +82,7 @@ One folder, one CMake target, one owner at a time. Many threads work in parallel
    lichii_test(wire SOURCES wire.test.cpp DEPS os/ipc)
    ```
 
+   `lichii_fuzzer(name SOURCES name.fuzz.cpp DEPS ...)` adds a libFuzzer program that `linux-asan` runs.
    If it has subfolders, end with `lichii_add_folders(.)`.
 3. Tests sit beside the code as `*.test.cpp` and use Catch2. Tests that span units go in `tests/`.
 

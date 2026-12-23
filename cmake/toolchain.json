@@ -67,14 +67,10 @@
         "bin/llvm-cov",
         "bin/clang-format",
         "lib/clang",
-        "include/c++",
         "bin/ld64.lld",
         "bin/llvm-install-name-tool",
         "bin/llvm-libtool-darwin",
-        "bin/llvm-lipo",
-        "lib/libc++.a",
-        "lib/libc++abi.a",
-        "lib/libunwind.a"
+        "bin/llvm-lipo"
       ],
       "archives": {
         "macos-aarch64": [
