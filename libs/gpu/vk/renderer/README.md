@@ -86,9 +86,10 @@ image before a Vulkan buffer-to-image copy. Readback copies the rectangle into p
 staging, then writes only the guest texels after its fence, optionally reversing Y.
 For a 3D image, staging holds the whole mip. Upload changes one slice before sending
 the volume to Vulkan. Readback selects one slice with the image's Z offset.
-Equal-sized image rectangles use a nearest Vulkan blit with optional X and Y source
-reversal. Both images stay alive through completion. No scaling, filtered copies,
-mirrored uploads or X-mirrored readbacks.
+Image rectangles use a nearest Vulkan blit with optional scaling and X and Y
+source reversal. Both images stay alive through completion. NVN texture copies
+still require equal extents. `DrawTexture` can scale a source rectangle.
+No linear filtering, mirrored uploads or X-mirrored readbacks.
 
 ### Vertex streams and viewport
 

@@ -262,9 +262,8 @@ void VulkanRenderer::Copy(const CopyCall& call) {
             const auto& to = std::get<ImageRegion>(call.destination);
             check(from);
             check(to);
-            if (from.image.extent.depth != 1 || to.image.extent.depth != 1 || call.buffer_row_stride ||
-                from.region.width != to.region.width || from.region.height != to.region.height) {
-                throw Error{"unscaled image copy", VK_ERROR_FEATURE_NOT_PRESENT};
+            if (from.image.extent.depth != 1 || to.image.extent.depth != 1 || call.buffer_row_stride) {
+                throw Error{"2D image blit", VK_ERROR_FEATURE_NOT_PRESENT};
             }
             BeginTarget(to.image, 0);
             copy_source_ = std::make_unique<Target>(*device_);
