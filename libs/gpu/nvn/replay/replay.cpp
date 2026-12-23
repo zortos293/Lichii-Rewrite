@@ -123,6 +123,9 @@ bool Replay::Close(QueueId queue) {
 
 std::expected<Submission, ReplayError> Replay::Submit(QueueId queue, const Recorder& recorder,
                                                       std::span<const Handle> handles, Inputs inputs) {
+    if (failed_) {
+        return std::unexpected(ReplayError::InvalidMemory);
+    }
     const auto it = queues_.find(queue);
     if (it == queues_.end() || it->second.closed) {
         return std::unexpected(ReplayError::InvalidQueue);
@@ -158,6 +161,9 @@ std::expected<Submission, ReplayError> Replay::Submit(QueueId queue, const Recor
 }
 
 std::size_t Replay::Pump() {
+    if (failed_) {
+        return 0;
+    }
     std::size_t count{};
     for (auto& [_, stream] : queues_) {
         while (!stream.pending.empty()) {
@@ -167,6 +173,20 @@ std::size_t Replay::Pump() {
             auto& batch = stream.pending.front();
             if (!std::ranges::all_of(batch.waits, [this](Submission wait) { return Finished(wait); })) {
                 break;
+            }
+            if (const auto& wait = batch.event_wait) {
+                if (!stream.issued.empty()) {
+                    break;
+                }
+                const auto word = wait->word.Read();
+                if (!word) {
+                    failed_ = true;
+                    return count;
+                }
+                const auto delta = *word - wait->value;
+                if (wait->greater_equal_wrap ? delta >= 0x80000000u : delta != 0) {
+                    break;
+                }
             }
             const auto submission = batch.submission;
             for (auto wait : batch.waits) {
@@ -185,11 +205,16 @@ std::size_t Replay::Pump() {
 
 bool Replay::Complete(Submission submission) {
     const auto it = queues_.find(submission.queue);
-    if (it == queues_.end() || it->second.issued.empty() ||
+    if (failed_ || it == queues_.end() || it->second.issued.empty() ||
         it->second.issued.front().submission.id != submission.id) {
         return false;
     }
     auto& stream = it->second;
+    const auto& signal = stream.issued.front().event_signal;
+    if (signal && !signal->word.Signal(signal->add, signal->value)) {
+        failed_ = true;
+        return false;
+    }
     stream.issued.pop_front();
     ++stream.finished;
     return true;

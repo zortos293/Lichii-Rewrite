@@ -62,12 +62,14 @@ these pages from guest argument access and requires all uploads to retire and un
 before returning. A GPU address is not a host pointer or a staging address.
 
 Only the owner pumps the adapter. It consumes Vulkan completions outside `Pump`,
-after fence and writeback, and checks each `Complete`. Call pins are gone before
-`Resume`. Current waits only target earlier submissions. An unresolved dependency
-fails the call rather than polling with the producer paused. Supporting a future
-guest producer requires parking the waiter outside the pause. Renderer, resource
-or adapter failures stop the guest. The worker joins before the process releases
-its arena.
+after fence and writeback, and checks each `Complete`. Pins cover these operations
+and are gone before `Resume`. When an event blocks a queue, the owner keeps the
+submission target and a weak reference to a one-shot result. The caller leaves the
+scheduler pause and IPC lock before parking on that result. A producer can then run
+on the same core. A completion before the caller parks is retained. A finite sync
+wait can expire without retiring any work, and Stop cancels even an infinite wait.
+No register or call-memory borrow survives the handoff. Renderer, resource or
+adapter failures stop the guest. The worker joins before the process releases its arena.
 
 ## Verification
 
@@ -76,7 +78,9 @@ The synthetic A64 program in `tests/session-gpu/guest.s` starts at its NRO entry
 rejects an out-of-range SVC, looks up NVN calls, checks a queue fence, reads back a
 uniform upload and tests pool protection before and after finalization. Another core
 issues rejected IPC requests and resizes its heap. Additional modes test stopping a
-live caller, a bad pointer and a failed renderer mapping.
+live caller, a bad pointer and a failed renderer mapping. Event modes check a 50 ms
+wait against the guest tick counter, a same-core CPU producer releasing a queued add,
+and Stop during an unbounded wait.
 
 `tests/session-gpu/window` compiles a separate synthetic C++26 A64 NRO. It opens VI
 over HIPC, waits on refresh, constructs a libnx-layout prefix from the returned

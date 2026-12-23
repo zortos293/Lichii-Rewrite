@@ -47,12 +47,26 @@ struct Programs {
     Shaders graphics, compute;
 };
 
+struct EventWait {
+    EventWord word;
+    u32 value;
+    bool greater_equal_wrap;
+};
+
+struct EventSignal {
+    EventWord word;
+    u32 value;
+    bool add;
+};
+
 struct Batch {
     Submission submission;
     std::vector<Submission> waits;
     std::shared_ptr<Programs> programs;
     std::vector<std::variant<Draw, Dispatch, Clear, CopyCall, BarrierKind>> commands;
     std::vector<Lease> leases;
+    std::optional<EventWait> event_wait;
+    std::optional<EventSignal> event_signal;
     bool fenced{};
 };
 

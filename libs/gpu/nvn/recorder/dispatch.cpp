@@ -220,6 +220,24 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, DispatchCompute{args.x, args.y, args.z});
         } else if constexpr (fn == CommandBufferBarrier) {
             return Append(buffer, Barrier{args.bits});
+        } else if constexpr (fn == CommandBufferSignalEvent || fn == CommandBufferWaitEvent) {
+            const auto mode = static_cast<u32>(args.mode);
+            if (mode > 1) {
+                return Unsupported(fn);
+            }
+            using Kind = EventCommand::Kind;
+            auto kind = mode ? Kind::GreaterEqualWrap : Kind::Equal;
+            if constexpr (fn == CommandBufferSignalEvent) {
+                if (static_cast<i32>(args.location) != 2 || args.flags) {
+                    return Unsupported(fn);
+                }
+                kind = mode ? Kind::Add : Kind::Write;
+            }
+            const auto* event = FindEvent(args.e.address);
+            if (!event) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            return Append(buffer, EventCommand{kind, args.e.address, event->serial, args.value});
         } else if constexpr (fn == CommandBufferFenceSync || fn == CommandBufferWaitSync) {
             if constexpr (fn == CommandBufferFenceSync) {
                 if (static_cast<i32>(args.condition) != 0 || args.flags) {
@@ -423,6 +441,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
+    route(a32::CommandBufferSignalEvent{}, a64::CommandBufferSignalEvent{});
+    route(a32::CommandBufferWaitEvent{}, a64::CommandBufferWaitEvent{});
     route(a32::CommandBufferFenceSync{}, a64::CommandBufferFenceSync{});
     route(a32::CommandBufferWaitSync{}, a64::CommandBufferWaitSync{});
     route(a32::CommandBufferSetRenderTargets{}, a64::CommandBufferSetRenderTargets{});

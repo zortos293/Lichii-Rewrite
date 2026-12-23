@@ -4,6 +4,7 @@
 #include <format>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 #include "base/log.hpp"
 #include "gpu/nvn/api/bindings.hpp"
@@ -77,7 +78,7 @@ public:
 
     ~Owner() override { renderer_->LandWrites({}); }
 
-    void Call(cpu::Registers& regs) {
+    std::shared_ptr<os::svc::ThunkWait> Call(cpu::Registers& regs) {
         const auto fn = driver_->Trap(regs.pc, nvn::Guest::kSvc);
         if (!fn) {
             throw std::runtime_error{"invalid NVN thunk"};
@@ -88,12 +89,12 @@ public:
             frame.core[i] = regs.x[i];
             frame.fp[i] = std::bit_cast<f32>(static_cast<u32>(regs.v[i].low));
         }
+        pins_.emplace(arena_);
         if (*fn != nvn::Function::QueueFinish && *fn != nvn::Function::SyncWait) {
             Drain();
         }
-        pins_.emplace(arena_);
+        const auto start = os::Clock::now();
         const auto result = driver_->Invoke(*fn, frame);
-        pins_.reset();
         Check();
         if (!result) {
             throw std::runtime_error{std::format("{}: NVN error {}", name, int(result.error()))};
@@ -103,14 +104,38 @@ public:
         } else {
             Drain();
         }
-        if (*result && !driver_->Resume(**result, frame, false)) {
-            throw std::runtime_error{std::format("{}: unresolved submission", name)};
-        }
+        pins_.reset();
         if (uploads_.failed || uploads_.active || !renderer_->WillWrite({0, limit_})) {
             throw std::runtime_error{std::format("{}: cannot return memory to CPU", name)};
         }
         next_upload_ = arena_.Regions().kernel.End();
+        std::erase_if(pending_, [&](const Pending& pending) {
+            const auto wake = pending.wake.lock();
+            if (!wake) {
+                return true;
+            }
+            nvn::Frame<u64> saved{{pending.x0}};
+            if (!driver_->Resume(pending.wait, saved, false)) {
+                return false;
+            }
+            wake->Complete(saved.core[0]);
+            return true;
+        });
+        if (*result && !driver_->Resume(**result, frame, false)) {
+            const auto wait = **result;
+            auto deadline = os::kNoDeadline;
+            if (wait.timeout_ns && *wait.timeout_ns <= std::numeric_limits<i64>::max()) {
+                const std::chrono::nanoseconds duration{*wait.timeout_ns};
+                if (duration < deadline - start) {
+                    deadline = start + duration;
+                }
+            }
+            auto wake = std::make_shared<os::svc::ThunkWait>(deadline, nvn::Wait::kTimeoutExpired);
+            pending_.push_back({wait, frame.core[0], wake});
+            return wake;
+        }
         regs.x[0] = frame.core[0];
+        return {};
     }
 
 private:
@@ -254,6 +279,12 @@ private:
     u64 upload_id_{std::numeric_limits<u64>::max()};
     u64 next_upload_{arena_.Regions().kernel.End()};
     Uploads uploads_;
+    struct Pending {
+        nvn::Wait wait;
+        u64 x0;
+        std::weak_ptr<os::svc::ThunkWait> wake;
+    };
+    std::vector<Pending> pending_;
     std::optional<Pins> pins_;
     Pins* mapping_{};
     std::unique_ptr<vk::VulkanRenderer> renderer_;
@@ -315,17 +346,18 @@ os::svc::Thunks Graphics::Calls() {
         return {};
     }
     return {base_, nvn::Guest::Code().size_bytes(), nvn::Guest::kSvc,
-            [this](cpu::Registers& regs) -> std::expected<void, std::string> {
+            [this](cpu::Registers& regs) -> os::svc::Thunks::Outcome {
                 if (!owner_.joinable()) {
                     owner_ = std::thread{[this] { Serve(); }};
                 }
                 request_ = &regs;
                 ready_.release();
                 done_.acquire();
+                request_ = nullptr;
                 if (!failure_.empty()) {
                     return std::unexpected(failure_);
                 }
-                return {};
+                return std::exchange(deferred_, {});
             }};
 }
 
@@ -378,7 +410,7 @@ void Graphics::Serve() {
                     owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_),
                                   *display_, windowed ? &window : nullptr);
                 }
-                owner->Call(*request_);
+                deferred_ = owner->Call(*request_);
             } catch (const std::exception& error) {
                 failure_ = error.what();
                 Log(LogLevel::Error, "NVN", "{}", failure_);

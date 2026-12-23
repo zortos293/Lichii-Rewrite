@@ -73,6 +73,25 @@ struct SyncCommand {
     Kind kind;
     u64 address, id;
 };
+struct EventWord {
+    Memory memory;
+    Pinned<u64> address;
+
+    [[nodiscard]] std::optional<u32> Read() const { return memory.Read<u32>(address.value); }
+    [[nodiscard]] bool Signal(bool add, u32 value) const;
+};
+struct PoolEvent {
+    u64 serial, pool;
+    PoolId id;
+    i64 offset;
+    EventWord word;
+};
+struct EventCommand {
+    enum class Kind { Write, Add, Equal, GreaterEqualWrap };
+    Kind kind;
+    u64 address, serial;
+    u32 value;
+};
 struct ClearDepthStencil {
     f32 depth;
     bool depth_mask;
@@ -97,7 +116,7 @@ struct Call {
 using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindTexture,
                  BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand>;
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand>;
 
 enum class Error {
     UnknownFunction,
@@ -112,6 +131,7 @@ enum class Error {
 using Result = std::expected<u64, Error>;
 using ImageResolver = std::function<std::expected<Pinned<ImageView>, Error>(u64 texture, u64 view)>;
 using SyncResolver = std::function<Sync*(u64 address)>;
+using EventResolver = std::function<const PoolEvent*(u64 address)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;
@@ -136,9 +156,10 @@ using Refill = std::function<void(Request)>;
 
 class Recorder {
 public:
-    explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {}, SyncResolver sync = {})
+    explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {}, SyncResolver sync = {},
+                      EventResolver event = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
-          sync_{std::move(sync)} {}
+          sync_{std::move(sync)}, event_{std::move(event)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -148,6 +169,7 @@ public:
                                                                       SnapshotBudget& remaining) const;
     [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
     [[nodiscard]] Sync* FindSync(u64 address) const { return sync_ ? sync_(address) : nullptr; }
+    [[nodiscard]] const PoolEvent* FindEvent(u64 address) const { return event_ ? event_(address) : nullptr; }
     [[nodiscard]] bool HasBuffers() const { return !buffers_.empty(); }
     void RetireLists() {
         occupied_.clear();
@@ -208,6 +230,7 @@ private:
     Refill refill_;
     ImageResolver image_;
     SyncResolver sync_;
+    EventResolver event_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;

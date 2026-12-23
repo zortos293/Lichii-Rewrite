@@ -110,6 +110,13 @@ struct BufferBuilder {
 };
 static_assert(sizeof(BufferBuilder) <= 0x28);
 
+struct EventBuilder {
+    u64 pool;
+    i64 offset;
+    PoolId id;
+};
+static_assert(sizeof(EventBuilder) <= 0x20);
+
 template <class Binding>
 Outcome MappedAccess(Memory memory, GuestRange storage, i32 flags, const Binding& args, Frame<u64>& frame) {
     using enum Function;
@@ -166,7 +173,8 @@ Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, 
       recorder_{memory,
                 {},
                 [this](u64 address, u64 view) { return textures_.Surface(address, view); },
-                [this](u64 address) { return FindSync(address); }},
+                [this](u64 address) { return FindSync(address); },
+                [this](u64 address) { return FindEvent(address); }},
       resources_{mappings}, replay_{renderer, resources_}, display_(display) {}
 
 u64 Guest::Address(Function fn) const {
@@ -233,6 +241,15 @@ Sync* Guest::FindSync(u64 address) {
     return &it->second;
 }
 
+const PoolEvent* Guest::FindEvent(u64 address) const {
+    const auto it = events_.find(address);
+    if (it == events_.end() || memory_.Read<u64>(address) != it->second.serial) {
+        return nullptr;
+    }
+    const auto* pool = recorder_.FindPool(it->second.pool);
+    return pool && pool->id == it->second.id ? &it->second : nullptr;
+}
+
 Result Guest::Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs) {
     const auto result = replay_.Submit(queue.id, recorder_, handles, inputs);
     if (!result) {
@@ -261,7 +278,11 @@ std::expected<std::size_t, Error> Guest::Pump() {
         return std::unexpected(Error::InvalidMemory);
     }
     try {
-        return replay_.Pump();
+        const auto count = replay_.Pump();
+        if (replay_.Failed()) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        return count;
     } catch (const MappedResources::MissingGeneration&) {
         return std::unexpected(Error::InvalidMemory);
     }
@@ -279,7 +300,7 @@ bool Guest::Complete(Submission submission) {
 }
 
 bool Guest::Resume(Wait wait, Frame<u64>& frame, bool expired) const {
-    if (present_failed_ || resources_.Failed()) {
+    if (present_failed_ || resources_.Failed() || replay_.Failed()) {
         return false;
     }
     const bool done = replay_.Finished(wait.target);
@@ -287,7 +308,7 @@ bool Guest::Resume(Wait wait, Frame<u64>& frame, bool expired) const {
         return false;
     }
     if (wait.timeout_ns) {
-        frame.core[0] = done ? 1 : 2;
+        frame.core[0] = done ? 1 : Wait::kTimeoutExpired;
     }
     return true;
 }
@@ -392,7 +413,8 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         return give(1);
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
-            !textures_.Empty() || !buffers_.empty() || recorder_.HasBuffers() || window_) {
+            !textures_.Empty() || !buffers_.empty() || !events_.empty() || recorder_.HasBuffers() ||
+            window_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_.address, u64{})) {
@@ -644,6 +666,99 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             return std::unexpected(result.error());
         }
         return give(*result);
+    } else if constexpr (fn == EventBuilderSetDefaults || fn == EventBuilderSetStorage) {
+        EventBuilder builder{};
+        if constexpr (fn == EventBuilderSetStorage) {
+            const auto* pool = recorder_.FindPool(args.pool.address);
+            if (!pool) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            builder = {args.pool.address, args.offset, pool->id};
+        }
+        if (!memory_.Write(args.b.address, builder)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+    } else if constexpr (fn == EventBuilderGetStorage || fn == EventBuilderGetMemoryPool ||
+                         fn == EventBuilderGetMemoryOffset || fn == EventInitialize) {
+        const auto builder = memory_.Read<EventBuilder>(args.b.address);
+        if (!builder) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        if constexpr (fn == EventBuilderGetMemoryOffset) {
+            return give(static_cast<u64>(builder->offset));
+        } else if constexpr (fn == EventInitialize) {
+            if (events_.contains(args.e.address)) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            const auto* pool = recorder_.FindPool(builder->pool);
+            if (!pool || pool->id != builder->id || !Device(pool->description.device)) {
+                return give(0);
+            }
+            constexpr i32 kNoAccess = 1 | 8;
+            const auto slice = pool->Slice(builder->offset, sizeof(u32));
+            const auto base = resources_.Address(pool->id);
+            if (!slice || !base || slice->address % 4 || builder->offset % 4 ||
+                (pool->description.flags & kNoAccess)) {
+                return give(0);
+            }
+            const auto offset = static_cast<u64>(builder->offset);
+            auto storage = resources_.Buffer(*base + offset, sizeof(u32));
+            if (!storage || storage->value.pool != pool->id || storage->value.offset != offset ||
+                storage->value.size != sizeof(u32) || memory_.View(*slice).empty()) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            if (!next_event_) {
+                return std::unexpected(Error::LimitExceeded);
+            }
+            if (!memory_.Write(args.e.address, next_event_)) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            EventWord word{memory_, {slice->address, std::move(storage->owner)}};
+            events_.emplace(args.e.address, PoolEvent{next_event_++, builder->pool, pool->id, builder->offset,
+                                                      std::move(word)});
+            return give(1);
+        } else {
+            if constexpr (fn == EventBuilderGetStorage) {
+                if (!memory_.Write(args.offset.address, builder->offset)) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+            }
+            return give(builder->pool);
+        }
+    } else if constexpr (fn == EventFinalize) {
+        const auto it = events_.find(args.e.address);
+        if (it == events_.end() || memory_.Read<u64>(args.e.address) != it->second.serial) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if (!memory_.Write(args.e.address, u64{})) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        events_.erase(it);
+    } else if constexpr (fn == EventGetValue || fn == EventSignal || fn == EventGetMemoryPool ||
+                         fn == EventGetMemoryOffset) {
+        const auto* event = FindEvent(args.e.address);
+        if (!event) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn == EventGetMemoryPool) {
+            return give(event->pool);
+        } else if constexpr (fn == EventGetMemoryOffset) {
+            return give(static_cast<u64>(event->offset));
+        } else if constexpr (fn == EventSignal) {
+            const auto mode = static_cast<u32>(args.mode);
+            if (mode > 1) {
+                return Unsupported(fn);
+            }
+            if (!event->word.Signal(mode == 1, args.value)) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+        } else {
+            const auto value = event->word.Read();
+            if (!value) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return give(*value);
+        }
     } else if constexpr (fn == SyncInitializeFromFencedGLSync) {
         if (!Device(args.d.address) || syncs_.contains(args.s.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -690,7 +805,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             return give(0);
         }
         if (!args.timeout) {
-            return give(2);
+            return give(Wait::kTimeoutExpired);
         }
         return Wait{*fence, args.timeout};
     } else {
@@ -776,7 +891,7 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
     if (present_failed_) {
         return std::unexpected(Error::InvalidState);
     }
-    if (resources_.Failed()) {
+    if (resources_.Failed() || replay_.Failed()) {
         return std::unexpected(Error::InvalidMemory);
     }
     const auto route = [&]<class Binding>(Binding args) -> Outcome {
@@ -935,6 +1050,28 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::QueueFenceSync{});
     case QueueWaitSync:
         return route(a64::QueueWaitSync{});
+    case EventBuilderSetDefaults:
+        return route(a64::EventBuilderSetDefaults{});
+    case EventBuilderSetStorage:
+        return route(a64::EventBuilderSetStorage{});
+    case EventBuilderGetStorage:
+        return route(a64::EventBuilderGetStorage{});
+    case EventBuilderGetMemoryPool:
+        return route(a64::EventBuilderGetMemoryPool{});
+    case EventBuilderGetMemoryOffset:
+        return route(a64::EventBuilderGetMemoryOffset{});
+    case EventInitialize:
+        return route(a64::EventInitialize{});
+    case EventFinalize:
+        return route(a64::EventFinalize{});
+    case EventGetMemoryPool:
+        return route(a64::EventGetMemoryPool{});
+    case EventGetMemoryOffset:
+        return route(a64::EventGetMemoryOffset{});
+    case EventGetValue:
+        return route(a64::EventGetValue{});
+    case EventSignal:
+        return route(a64::EventSignal{});
     case SyncInitialize:
         return route(a64::SyncInitialize{});
     case SyncInitializeFromFencedGLSync:

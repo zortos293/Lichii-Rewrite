@@ -35,6 +35,7 @@ private:
     std::string failure_;
     std::binary_semaphore ready_{0}, done_{0};
     cpu::Registers* request_{};
+    std::shared_ptr<os::svc::ThunkWait> deferred_;
     std::thread owner_;
 };
 

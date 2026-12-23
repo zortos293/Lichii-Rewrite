@@ -1,7 +1,7 @@
 # Switch 1 A64 NVN calls
 
 `Guest` owns one address space's recorder, mapped resources, [textures](../texture/README.md),
-replay, queues, syncs and one live window.
+replay, queues, syncs, events and one live window.
 The [session](../../../session/core/gpu/README.md) serializes access on the renderer owner thread.
 The [test host](machine.test.hpp) uses the real CPU and OS arena. Its two backends
 are a [trace](../../../../tests/nvn/guest.test.cpp) and
@@ -26,7 +26,8 @@ are a [trace](../../../../tests/nvn/guest.test.cpp) and
    No supported A64 route spills. For a future spilled signature use a checked
    `Pins::Stack(sp, bytes)` span. Implement `Memory::Mapping::Pin` with the current
    call's `Pins::Access` (`Read` or `ReadWrite`); return exactly the requested span
-   or empty on failure. Keep those pins through `Invoke`, not through a parked wait.
+   or empty on failure. Keep those pins through `Invoke`, `Pump` and `Complete`,
+   not through a parked wait.
    Quiesce CPU users and disarm CPU tracking before any host access. Notify the
    renderer of reads and writes before accessing tracked memory.
 5. On error stop the call; never write a synthetic result. If `Invoke` returns an
@@ -144,6 +145,22 @@ is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
    and deadline status. Only copy X0 and resume if it returns true. Do not spin on
    blocked queues. Drain or stop the device before destroying outstanding leases.
 
+## Events
+
+An event refers to one aligned 32-bit word in a CPU- and GPU-accessible pool.
+Initialization preserves its value. The builder stores the pool identity and a signed
+offset. `GetStorage` returns the pool and writes the A64 offset to guest memory.
+Finalizing or reusing the pool invalidates the builder's storage, not a submitted
+operation's lease. `EventGetValue` reads the mapped word. A CPU signal writes or adds
+modulo 2³² to that same word. Access goes through the mapping on each operation.
+
+The recorder checks the event serial again at submission. Bottom signals with zero
+flags write or add only when the owner retires the batch after renderer writeback.
+Top, vertex-pipe and flagged signals are unsupported. Equal and wrapping greater-or-equal
+waits test the word when the queue reaches them. A blocked queue yields to other queues.
+Pump again after a CPU signal or renderer completion. An event cannot make a sync
+behind its wait visible before the gated work completes.
+
 ## Windows
 
 Pass a `WindowSystem` only when presentation is available. Its resolver reads the
@@ -206,6 +223,12 @@ uses simulated addresses and completion, so the guest's readback preset stays in
 `tests/nvn/clear` uses simulated GPU addresses but actual Vulkan fences and G6 writes.
 It checks every pixel returned by the guest against Amberlith's
 [red and mid-red cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3861-L3867).
+
+The Vulkan test enters Amberlith's [list event cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L2434-L2541)
+after `ReportStart` at `0xe49e4` and `0xe6fb0`. It supplies the add selector and
+simulates expiration of the first 50 ms wait **only after** verifying no completion
+or successful resume. The guest signals 9, waits on its fence and judges all 256
+cyan pixels. The session fixture tests a real scheduler deadline separately.
 
 The same test enters the compiled
 [BringCopies and CopyCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L449-L598)
