@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <spirv-tools/libspirv.hpp>
 
+#include <algorithm>
 #include <future>
 
 namespace lichii::gpu::shader {
@@ -35,6 +36,28 @@ TEST_CASE("Minimal compute programs validate without a guest header") {
     constexpr std::array ampere{kAmpereExit, kControl};
     CHECK(Validate({GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(maxwell))}).resources.empty());
     CHECK(Validate({GuestIsa::Ampere, Stage::Compute, std::as_bytes(std::span(ampere))}).resources.empty());
+}
+
+TEST_CASE("Vertex loads through a pointer table bind window bases, not fragment scale") {
+    // Reduced from ScarletNX tests/shader_sm86.c, test_global_pointer: MOV pair, IADD3, LDG.64, LDG, AST.
+    constexpr u64 control = 0xfc00000000000;
+    constexpr std::array<u32, 32> header{0x481};
+    constexpr std::array<u64, 18> program{
+        0x4400ff027a02, control,         0x4500ff037a02, control,        0xff0f7802,  control,
+        0x0f020e7210,   0xfc00003fee0ff, 0x03ff0f7202,   control,        0x0e047381,  control | 0xb00,
+        0x040a7381,     control | 0x900, 0x700aff007322, control | 0xff, kAmpereExit, kControl,
+    };
+    const auto result =
+        Validate({GuestIsa::Ampere, Stage::Vertex, std::as_bytes(std::span(program)), header});
+    const auto has = [&](Auxiliary expected) {
+        return std::ranges::any_of(result.resources, [&](const auto& resource) {
+            const auto* auxiliary = std::get_if<Auxiliary>(&resource.source);
+            return auxiliary && *auxiliary == expected;
+        });
+    };
+    CHECK(has(Auxiliary::BufferBases));
+    CHECK(has(Auxiliary::DrawParameters));
+    CHECK_FALSE(has(Auxiliary::ResolutionScale));
 }
 
 TEST_CASE("Maxwell MOV from a constant bank followed by IADD32I reports a uniform binding") {

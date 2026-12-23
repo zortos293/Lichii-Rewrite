@@ -112,6 +112,7 @@ enum class Auxiliary : u8 {
     ImageFormats,
     PageMap,
     WriteLog,
+    DrawParameters,
     TaskPayload
 };
 

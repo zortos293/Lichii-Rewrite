@@ -237,11 +237,14 @@ std::expected<Resource, Refusal> Describe(const Descriptor& descriptor, const Sh
     case SNX_VKB_ROOT:
         return resource(Auxiliary::RootTable);
     case SNX_VKB_RS:
-        return resource(compute ? Auxiliary::BufferBases : Auxiliary::ResolutionScale);
+        return resource(request.stage == Stage::Fragment ? Auxiliary::ResolutionScale
+                                                         : Auxiliary::BufferBases);
     case SNX_VKB_SMAP:
         return resource(compute ? Auxiliary::WriteLog : Auxiliary::PageMap);
     case SNX_VKB_FMT:
         return resource(Auxiliary::ImageFormats);
+    case SNX_VKB_DRAW:
+        return resource(Auxiliary::DrawParameters);
     case SNX_VKB_MESHBUF:
         return resource(Auxiliary::TaskPayload);
     default:
