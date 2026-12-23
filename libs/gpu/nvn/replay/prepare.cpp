@@ -143,7 +143,7 @@ struct Builder {
             return std::unexpected(MissingResource);
         }
         batch.leases.push_back(std::move(source->owner));
-        batch.commands.emplace_back(Copy{source->value, destination->value});
+        batch.commands.emplace_back(CopyCall{batch.submission, source->value, destination->value});
         return {};
     }
 
@@ -218,14 +218,65 @@ struct Builder {
         return {};
     }
 
-    Status Record(const CopyTextureToBuffer& copy) {
-        const auto size = u64{copy.region.width} * copy.region.height * 4;
-        auto destination = Buffer(copy.destination, size);
+    Status Record(const SetCopyRowStride& stride) {
+        queue.row_stride = stride.bytes;
+        return {};
+    }
+
+    Status Record(const CopyBuffers& copy) {
+        auto source = Buffer(copy.source, copy.size);
+        if (!source) {
+            return std::unexpected(source.error());
+        }
+        auto destination = Buffer(copy.destination, copy.size);
         if (!destination) {
             return std::unexpected(destination.error());
         }
+        const auto& src = source->value;
+        const auto& dst = destination->value;
+        if (src.pool == dst.pool && src.offset < dst.offset + dst.size &&
+            dst.offset < src.offset + src.size) {
+            return std::unexpected(InvalidCommand);
+        }
+        batch.commands.emplace_back(CopyCall{batch.submission, src, dst});
+        return {};
+    }
+
+    Status Record(const CopyBufferImage& copy) {
+        const auto& image = copy.image.value;
+        const auto row = u64{image.region.width} * 4;
+        const auto pitch = queue.row_stride ? queue.row_stride : row;
+        if (pitch < row) {
+            return std::unexpected(InvalidCommand);
+        }
+        auto buffer = Buffer(copy.buffer, pitch * (image.region.height - 1) + row);
+        if (!buffer) {
+            return std::unexpected(buffer.error());
+        }
+        batch.leases.push_back(copy.image.owner);
+        if (copy.direction == CopyBufferImage::Direction::Upload) {
+            batch.commands.emplace_back(CopyCall{.submission = batch.submission,
+                                                 .source = buffer->value,
+                                                 .destination = image,
+                                                 .buffer_row_stride = queue.row_stride});
+        } else {
+            batch.commands.emplace_back(CopyCall{.submission = batch.submission,
+                                                 .source = image,
+                                                 .destination = buffer->value,
+                                                 .buffer_row_stride = queue.row_stride,
+                                                 .mirror_y = copy.mirror_y});
+        }
+        return {};
+    }
+
+    Status Record(const CopyImages& copy) {
         batch.leases.push_back(copy.source.owner);
-        batch.commands.emplace_back(Copy{ImageRegion{copy.source.value, copy.region}, destination->value});
+        batch.leases.push_back(copy.destination.owner);
+        batch.commands.emplace_back(CopyCall{.submission = batch.submission,
+                                             .source = copy.source.value,
+                                             .destination = copy.destination.value,
+                                             .mirror_x = copy.mirror_x,
+                                             .mirror_y = copy.mirror_y});
         return {};
     }
 

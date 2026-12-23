@@ -5,6 +5,12 @@
 
 namespace lichii::gpu::vk {
 
+struct BufferRows {
+    BufferRange buffer;
+    u64 pitch;
+    bool mirror_y;
+};
+
 class Target {
 public:
     explicit Target(Device& device) : device_{device} {}
@@ -13,11 +19,13 @@ public:
     ~Target();
 
     void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage);
-    void Upload(Buffers& buffers, VkCommandBuffer commands);
+    void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
+                std::optional<BufferRows> source = {});
     void Transition(VkCommandBuffer commands, VkImageLayout layout);
     void BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear = nullptr);
     void Readback(VkCommandBuffer commands);
-    void Readback(VkCommandBuffer commands, Rect region, BufferRange destination);
+    void Readback(VkCommandBuffer commands, Rect region, BufferRows destination);
+    void Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, bool mirror_x, bool mirror_y);
     void Commit(Buffers& buffers);
 
     VkImage Image() const { return image_; }
@@ -35,7 +43,7 @@ private:
     VkBuffer staging_{};
     VkMappedMemoryRange mapped_{};
     std::span<std::byte> bytes_;
-    std::optional<BufferRange> destination_;
+    std::optional<BufferRows> destination_;
     bool write_{};
 };
 

@@ -63,15 +63,18 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             resources.Written(std::holds_alternative<gpu::ClearColor>(clear->call.value)
                                   ? clear->state.color->image.storage
                                   : current.depth->storage);
-        } else if (auto* copy = std::get_if<detail::Copy>(&command)) {
-            if (auto* buffer = std::get_if<BufferRange>(&copy->source)) {
-                refresh(*buffer);
-            } else {
-                refresh(std::get<ImageRegion>(copy->source).image.storage);
-            }
-            refresh(copy->destination);
-            renderer.Copy({submission, copy->source, copy->destination});
-            resources.Written(copy->destination);
+        } else if (auto* copy = std::get_if<CopyCall>(&command)) {
+            const auto storage = [](auto& endpoint) -> BufferRange& {
+                if (auto* buffer = std::get_if<BufferRange>(&endpoint)) {
+                    return *buffer;
+                }
+                return std::get<ImageRegion>(endpoint).image.storage;
+            };
+            refresh(storage(copy->source));
+            auto& destination = storage(copy->destination);
+            refresh(destination);
+            renderer.Copy(*copy);
+            resources.Written(destination);
         } else {
             renderer.Barrier(submission, std::get<BarrierKind>(command));
         }

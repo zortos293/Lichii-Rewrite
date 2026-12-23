@@ -41,9 +41,16 @@ while checked guest pages are pinned. Target and copy records retain the image a
 mapping lease, not a pointer to the object. Color values, target arrays and copy
 rectangles may live on a guest stack reused before submission. The supported case
 is one RGBA8 UNORM target at slot zero, no view or depth override, one viewport and
-scissor, a full channel mask and an unflagged 2D copy to tightly packed storage.
-The texture-to-buffer charge follows the reference's 120-byte record (8-byte
-header, 72-byte copy payload and 40-byte texture snapshot), not a hardware measurement.
+scissor and a full channel mask.
+
+Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
+resolve at submission. A successful row-stride setter updates that command buffer's
+getter and records a state change for replay. Zero means packed. The adapter rejects
+negative strides and values above the signed 32-bit getter limit.
+
+Charges follow the reference's aligned records, not hardware measurements:
+24 bytes for a row-stride setter, 32 for buffer copies, 120 for transfers between
+a buffer and an image, and 200 for two images. Each image snapshot costs 40 bytes.
 
 `Snapshot(handle)` copies one closed list. Before returning from submission, replay must snapshot
 each `Call::target` as well, stop on invalid handles, and retain the copies until completion.
