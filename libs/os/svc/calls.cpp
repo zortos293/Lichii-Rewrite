@@ -287,6 +287,7 @@ Result Host::ConnectToNamedPort(Thread&, Handle& handle, u64 address) {
 }
 
 Result Host::Send(Handle session, std::optional<ipc::UserBuffer> buffer) {
+    const std::shared_lock lock{kernel_.active_ipc};
     return kernel_.ipc.SendSyncRequest<memory::Pins>(
         self_, session, [this] { return kernel_.scheduler.AnotherThreadRunning(self_); }, buffer);
 }

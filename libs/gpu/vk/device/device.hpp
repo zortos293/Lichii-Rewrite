@@ -11,6 +11,8 @@
 
 namespace lichii::gpu::vk {
 
+struct Surface;
+
 struct Error {
     std::string_view operation;
     VkResult result;
@@ -27,6 +29,7 @@ class Device {
 public:
     static std::expected<std::unique_ptr<Device>, Error> Open(const host::NativeSurface& window,
                                                               Overrides ignore = {});
+    static std::expected<std::unique_ptr<Device>, Error> OpenHeadless(Overrides ignore = {});
     Device(const Device&) = delete;
     Device& operator=(const Device&) = delete;
     ~Device();
@@ -47,6 +50,7 @@ public:
 
 private:
     Device() = default;
+    static std::expected<std::unique_ptr<Device>, Error> Create(const Surface& native, Overrides ignore);
     void Select(Overrides ignore);
     void CreateDevice();
     void ReleaseSwapchain();

@@ -45,8 +45,8 @@ std::optional<Queues> FindQueues(const VolkInstanceTable& loader, VkPhysicalDevi
     loader.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
     std::vector<VkQueueFamilyProperties> families(count);
     loader.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
-    std::vector<VkBool32> support(count);
-    for (u32 i = 0; i < count; ++i) {
+    std::vector<VkBool32> support(count, VK_TRUE);
+    for (u32 i = 0; surface && i < count; ++i) {
         Check(loader.vkGetPhysicalDeviceSurfaceSupportKHR(physical, i, surface, &support[i]),
               "surface support");
     }
@@ -56,11 +56,19 @@ std::optional<Queues> FindQueues(const VolkInstanceTable& loader, VkPhysicalDevi
 } // namespace
 
 std::expected<std::unique_ptr<Device>, Error> Device::Open(const host::NativeSurface& window,
-                                                           Overrides ignore) try {
+                                                           Overrides ignore) {
     const auto native = Describe(window);
     if (!native.create) {
         return std::unexpected(Error{"native surface", VK_ERROR_INITIALIZATION_FAILED});
     }
+    return Create(native, ignore);
+}
+
+std::expected<std::unique_ptr<Device>, Error> Device::OpenHeadless(Overrides ignore) {
+    return Create({}, ignore);
+}
+
+std::expected<std::unique_ptr<Device>, Error> Device::Create(const Surface& native, Overrides ignore) try {
     static const auto init = volkInitialize();
     Check(init, "Vulkan loader");
     if (volkGetInstanceVersion() < VK_API_VERSION_1_3) {
@@ -76,20 +84,22 @@ std::expected<std::unique_ptr<Device>, Error> Device::Open(const host::NativeSur
     VkInstanceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     info.pApplicationInfo = &app;
-    info.enabledExtensionCount = extensions.size();
+    info.enabledExtensionCount = native.create ? extensions.size() : 0;
     info.ppEnabledExtensionNames = extensions.data();
     self.instance = CreateHandle<VkInstance>("create instance", vkCreateInstance, &info, nullptr);
     // volkLoadInstanceTable sets the global vkGetDeviceProcAddr used by volkLoadDeviceTable.
     static std::mutex tables;
     const std::lock_guard lock{tables};
     volkLoadInstanceTable(&self.loader, self.instance);
-    if (!self.loader.vkDestroySurfaceKHR || !self.loader.vkGetPhysicalDeviceSurfaceSupportKHR ||
-        !self.loader.vkGetPhysicalDeviceSurfaceFormatsKHR ||
-        !self.loader.vkGetPhysicalDeviceSurfaceCapabilitiesKHR) {
-        throw Error{"surface entry points", VK_ERROR_EXTENSION_NOT_PRESENT};
+    if (native.create) {
+        if (!self.loader.vkDestroySurfaceKHR || !self.loader.vkGetPhysicalDeviceSurfaceSupportKHR ||
+            !self.loader.vkGetPhysicalDeviceSurfaceFormatsKHR ||
+            !self.loader.vkGetPhysicalDeviceSurfaceCapabilitiesKHR) {
+            throw Error{"surface entry points", VK_ERROR_EXTENSION_NOT_PRESENT};
+        }
+        self.surface =
+            CreateHandle<VkSurfaceKHR>("create surface", native.create, self.instance, vkGetInstanceProcAddr);
     }
-    self.surface =
-        CreateHandle<VkSurfaceKHR>("create surface", native.create, self.instance, vkGetInstanceProcAddr);
     self.Select(ignore);
     self.CreateDevice();
     return owner;
@@ -121,18 +131,20 @@ void Device::Select(Overrides ignore) {
             return std::ranges::any_of(extensions,
                                        [&](const auto& ext) { return ext.extensionName == name; });
         };
-        if (!has(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
-            continue;
-        }
         const auto queues = FindQueues(loader, candidate, surface);
-        if (!queues || !SurfaceFormat(loader, candidate, surface)) {
+        if (!queues) {
             continue;
         }
-        VkSurfaceCapabilitiesKHR support{};
-        Check(loader.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(candidate, surface, &support),
-              "surface capabilities");
-        if (!(support.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
-            continue;
+        if (surface) {
+            if (!has(VK_KHR_SWAPCHAIN_EXTENSION_NAME) || !SurfaceFormat(loader, candidate, surface)) {
+                continue;
+            }
+            VkSurfaceCapabilitiesKHR support{};
+            Check(loader.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(candidate, surface, &support),
+                  "surface capabilities");
+            if (!(support.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+                continue;
+            }
         }
         physical = candidate;
         caps = probe;
@@ -140,7 +152,8 @@ void Device::Select(Overrides ignore) {
         portability = has(kPortability);
     }
     if (!physical) {
-        throw Error{"no Vulkan 1.3 graphics/compute device with presentation and required features",
+        throw Error{surface ? "no Vulkan 1.3 graphics/compute device with presentation and required features"
+                            : "no Vulkan 1.3 graphics/compute device with required features",
                     VK_ERROR_FEATURE_NOT_PRESENT};
     }
     const auto& props = caps.properties;
@@ -183,8 +196,8 @@ void Device::CreateDevice() {
     info.pNext = &v11;
     info.queueCreateInfoCount = families.graphics == families.present ? 1u : 2u;
     info.pQueueCreateInfos = queues.data();
-    info.enabledExtensionCount = portability ? 2u : 1u;
-    info.ppEnabledExtensionNames = extensions.data();
+    info.enabledExtensionCount = (surface ? 1u : 0u) + (portability ? 1u : 0u);
+    info.ppEnabledExtensionNames = extensions.data() + (surface ? 0 : 1);
     info.pEnabledFeatures = &caps.features;
     device = CreateHandle<VkDevice>("create device", loader.vkCreateDevice, physical, &info, nullptr);
     v11.pNext = v12.pNext = nullptr;
@@ -192,11 +205,14 @@ void Device::CreateDevice() {
     caps.v12 = v12;
     caps.v13 = v13;
     volkLoadDeviceTable(&api, device);
+    api.vkGetDeviceQueue(device, families.graphics, 0, &graphics);
+    if (!surface) {
+        return;
+    }
     if (!api.vkCreateSwapchainKHR || !api.vkDestroySwapchainKHR || !api.vkGetSwapchainImagesKHR ||
         !api.vkAcquireNextImageKHR || !api.vkQueuePresentKHR) {
         throw Error{"swapchain entry points", VK_ERROR_EXTENSION_NOT_PRESENT};
     }
-    api.vkGetDeviceQueue(device, families.graphics, 0, &graphics);
     api.vkGetDeviceQueue(device, families.present, 0, &present);
     VkCommandPoolCreateInfo pool_info{};
     pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;

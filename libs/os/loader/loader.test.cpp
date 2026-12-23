@@ -128,6 +128,78 @@ void Run(Loaded& loaded, u64 value, u64 advance) {
     CHECK(loaded.registers.x[0] == value);
 }
 
+TEST_CASE("NRO redirects only a unique public A64 function in the MOD0 export table") {
+    auto file = Nro();
+    constexpr u64 dynamic = 2 * kUnit;
+    constexpr u64 hash = kUnit + 200;
+    constexpr u64 symbols = kUnit + 256;
+    constexpr u64 strings = kUnit + 512;
+    constexpr u64 function = symbols + 24;
+    constexpr std::array<u64, 12> tags{4, hash, 5, strings, 6, symbols, 10, 7, 11, 24, 0, 0};
+    std::memcpy(file.data() + dynamic, tags.data(), sizeof(tags));
+    Put(file, hash + 4, 2);
+    Text(file, strings + 1, "route");
+    Put(file, function, 1);
+    Put(file, function + 4, 0x10012);
+    Put(file, function + 8, 0x84);
+    Put(file, function + 16, 4);
+    constexpr std::array<u32, 4> thunks{0xd4200000, 0xd65f03c0, kSvc, 0xd65f03c0};
+    const Options options{.redirect = NroRedirect{"route", thunks, 8}};
+
+    SECTION("A short thunk table occupies a whole host page") {
+        for (u64 page : {16384u, 65536u}) {
+            auto program =
+                LoadNro(file, {.memory = {.minimum_host_page = page}, .redirect = options.redirect});
+            REQUIRE(program);
+            REQUIRE(program->images.size() == 2);
+            CHECK(program->images[1].size == program->arena->HostPage());
+            CHECK(program->arena->Query(program->thunk_base).size == program->images[1].size);
+        }
+        return;
+    }
+
+    SECTION("The branch preserves the link register and the CPU sees both immutable images") {
+        auto program = LoadNro(file, options);
+        REQUIRE(program);
+        REQUIRE(program->images.size() == 2);
+        const auto base = program->registers.pc;
+        const auto target = program->thunk_base + 8;
+        CHECK(program->images[1].address == program->thunk_base);
+        CHECK(program->arena->Query(target).permission == MemoryPermission::ReadExecute);
+        CHECK(program->arena->Read<u32>(target) == kSvc);
+        CHECK(program->arena->Read<u32>(base + 0x84) == (0x14000000 | ((target - base - 0x84) / 4)));
+        Run(*program, 42, target + 4 - base);
+        return;
+    }
+    SECTION("Unexported local") {
+        Put(file, function + 4, 0x10002);
+    }
+    SECTION("Undefined import") {
+        Put(file, function + 4, 0x12);
+    }
+    SECTION("String extends outside its table") {
+        Put(file, dynamic + 56, 6);
+    }
+    SECTION("Out-of-range address") {
+        Put(file, function + 8, kUnit);
+    }
+    SECTION("Unaligned address") {
+        Put(file, function + 8, 0x83);
+    }
+    SECTION("Ambiguous definitions") {
+        Put(file, hash + 4, 3);
+        std::memcpy(file.data() + function + 24, file.data() + function, 24);
+    }
+    SECTION("Invalid table") {
+        Put(file, dynamic + 40, ~u64{}, 8);
+    }
+    auto program = LoadNro(file, options);
+    REQUIRE(program);
+    CHECK(program->thunk_base == 0);
+    CHECK(program->images.size() == 1);
+    CHECK(program->arena->Read<u32>(program->registers.pc + 0x84) == kSvc);
+}
+
 TEST_CASE("NRO maps final executable pages and enters a synthetic A64 program") {
     auto program = LoadNro(Nro());
     REQUIRE(program);

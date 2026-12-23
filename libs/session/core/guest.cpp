@@ -11,6 +11,7 @@
 #include "base/version.hpp"
 #include "os/loader/loader.hpp"
 #include "os/svc/guest.hpp"
+#include "session/core/gpu/graphics.hpp"
 
 namespace lichii::session {
 namespace {
@@ -62,9 +63,12 @@ std::string_view FaultName(cpu::Exception::Kind kind) {
 struct Guest::Run {
     Run(os::loader::Loaded image, os::Ref<os::Process> process,
         std::shared_ptr<os::service::ServiceRegistry> services)
-        : loaded(std::move(image)), guest(std::move(process), std::move(services)) {}
+        : loaded(std::move(image)), graphics(loaded, process, *services),
+          guest(std::move(process), std::move(services), {.missing = os::ipc::MissingCommands::Refuse},
+                graphics.Calls()) {}
 
     os::loader::Loaded loaded;
+    Graphics graphics;
     os::svc::Guest guest;
     Clock::time_point started = Clock::now();
 };
@@ -120,7 +124,10 @@ std::optional<Fatal> Guest::Restart(std::shared_ptr<os::service::ServiceRegistry
 }
 
 std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegistry> services) try {
-    auto loaded = os::loader::LoadNro(source_);
+    if (!services) {
+        return Fatal{FatalKind::EmulatorError, "Missing guest services", {}};
+    }
+    auto loaded = os::loader::LoadNro(source_, {.redirect = Graphics::Redirect()});
     if (!loaded) {
         return Fatal{FatalKind::CannotLoad, std::string{LoadError(loaded.error())}, {}};
     }
@@ -165,7 +172,9 @@ std::optional<Fatal> Guest::Join() {
         const auto elapsed = Clock::now() - run_->started;
         snapshot_.played_ms +=
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
-        if (auto fault = run_->guest.Fault()) {
+        if (auto error = run_->guest.HostError(); !error.empty()) {
+            failure_ = Fatal{FatalKind::EmulatorError, "Guest host call failed", std::move(error)};
+        } else if (auto fault = run_->guest.Fault()) {
             failure_ = Fatal{FatalKind::GuestCrash, std::string{FaultName(fault->kind)},
                              std::format("address={:#x}, detail={:#x}", fault->address, fault->detail)};
         }

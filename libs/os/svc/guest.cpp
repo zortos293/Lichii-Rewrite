@@ -18,8 +18,10 @@ Kernel::Kernel(Ref<Process> owner, std::shared_ptr<service::ServiceRegistry> ser
 }
 
 Guest::Guest(Ref<Process> process, std::shared_ptr<service::ServiceRegistry> registry,
-             ipc::ServiceOptions options)
-    : kernel_(std::make_unique<Kernel>(std::move(process), std::move(registry), options)) {}
+             ipc::ServiceOptions options, Thunks thunks)
+    : kernel_(std::make_unique<Kernel>(std::move(process), std::move(registry), options)) {
+    kernel_->thunks = std::move(thunks);
+}
 
 Guest::~Guest() {
     Join();
@@ -144,8 +146,11 @@ Result Kernel::Start(Handle handle) {
     return result;
 }
 
-void Kernel::Stop(std::optional<cpu::Exception> exception) {
+void Kernel::Stop(std::optional<cpu::Exception> exception, std::string error) {
     const std::scoped_lock lock{mutex};
+    if (!stopped && !error.empty()) {
+        host_error = std::move(error);
+    }
     if (exception && !fault) {
         fault = exception;
     }
@@ -178,12 +183,31 @@ std::optional<cpu::Exception> Guest::Fault() const {
     return kernel_->fault;
 }
 
+std::string Guest::HostError() const {
+    const std::scoped_lock lock{kernel_->mutex};
+    return kernel_->host_error;
+}
+
 cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
     try {
-        Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
+        if (kernel_.thunks.Matches(registers.pc, number)) {
+            const auto result = Edit([&](memory::Arena&) {
+                const std::unique_lock lock{kernel_.active_ipc};
+                if (auto call = kernel_.thunks.invoke(registers); !call) {
+                    kernel_.Stop({}, std::move(call.error()));
+                }
+                return kSuccess;
+            });
+            if (!result.Ok()) {
+                kernel_.Stop({}, "Cannot pause guest for host call");
+                return cpu::Next::Exit;
+            }
+        } else {
+            Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
+        }
     } catch (const std::exception& error) {
         Log(LogLevel::Error, "svc", "SVC {:#x}: {}", number, error.what());
-        kernel_.Stop();
+        kernel_.Stop({}, error.what());
         return cpu::Next::Exit;
     }
     return !exiting_ && kernel_.scheduler.Poll(self_, SafePoint::SvcExit) ? cpu::Next::Resume

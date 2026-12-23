@@ -4,6 +4,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -60,15 +61,23 @@ struct Loaded {
     std::vector<Module> modules;
     std::vector<cpu::CodeImage> images;
     cpu::Registers registers{};
+    u64 thunk_base{};
 
     cpu::ProcessConfig Config() const;
     std::expected<Ref<Process>, std::string> CreateProcess(u64 process_id,
                                                            const std::filesystem::path& cache_directory = {});
 };
 
+struct NroRedirect {
+    std::string_view symbol;
+    std::span<const u32> code;
+    u64 entry_offset;
+};
+
 struct Options {
     memory::Options memory{};
     std::function<bool(const Title&, std::string_view, const BuildId&, std::span<u8>)> patch{};
+    std::optional<NroRedirect> redirect{};
 };
 
 Result<Homebrew> InspectNro(Bytes nro);
