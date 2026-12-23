@@ -67,6 +67,7 @@ struct Trace final : Renderer, Mappings {
     std::vector<std::pair<BufferRange, Viewport>> draws;
     std::vector<BufferRange> draw_buffers;
     std::vector<SampledImage> sampled;
+    std::vector<SamplerDescription> empty_samples;
     std::vector<std::pair<u32, u32>> sampled_bindings;
     struct Graphics {
         ColorTarget color;
@@ -128,6 +129,11 @@ struct Trace final : Renderer, Mappings {
                 REQUIRE(binding.element == 0);
                 REQUIRE(bytes->size() == 48);
                 std::memcpy(handle_tables.emplace_back().data(), bytes->data(), 48);
+            } else if (const auto* empty = std::get_if<NullSampledImage>(&binding.resource)) {
+                REQUIRE(binding.set == 1);
+                REQUIRE(binding.binding == 34);
+                REQUIRE(binding.element == 0);
+                empty_samples.push_back(empty->description);
             } else if (const auto* texture = std::get_if<SampledImage>(&binding.resource)) {
                 sampled.push_back(*texture);
                 sampled_bindings.emplace_back(binding.set, binding.binding);
@@ -2476,28 +2482,130 @@ TEST_CASE("Amberlith NvTexture registers both descriptors and stores the combine
     CHECK(m.arena->Read<u32>(kStorage + 0xa000) != 0);
 }
 
-TEST_CASE_METHOD(GraphicsFixture<Trace>,
-                 "Shader metadata selects nonzero slots and keeps each draw's driver table") {
-    constexpr auto constant = [](u32 reg, u64 bank, u64 word) {
-        return 0x4c98078000070000 | bank << 34 | word << 20 | reg;
-    };
-    REQUIRE(m.arena->Write(kReadStorage + 128 + 9 * sizeof(u64), constant(3, 4, 0)));
-    constexpr std::array<u64, 7> fragment{
-        kSchedule, constant(4, 6, 4), constant(5, 2, 0), constant(6, 2, 10), kSchedule, 0xde800007a0670400,
-        kExit};
-    REQUIRE(m.arena->Write(kReadStorage + 512 + 128, fragment));
-    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
-    const auto [first, second] = RegisterTextures();
-    m.trace.scene = true;
-    const auto begin = [&] {
+struct TexturedFixture : GraphicsFixture<Trace> {
+    std::array<u64, 2> ProgramTextures() {
+        constexpr auto constant = [](u32 reg, u64 bank, u64 word) {
+            return 0x4c98078000070000 | bank << 34 | word << 20 | reg;
+        };
+        REQUIRE(m.arena->Write(kReadStorage + 128 + 9 * sizeof(u64), constant(3, 4, 0)));
+        constexpr std::array<u64, 7> fragment{kSchedule,
+                                              constant(4, 6, 4),
+                                              constant(5, 2, 0),
+                                              constant(6, 2, 10),
+                                              kSchedule,
+                                              0xde800007a0670400,
+                                              kExit};
+        REQUIRE(m.arena->Write(kReadStorage + 512 + 128, fragment));
+        REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+        m.trace.scene = true;
+        return RegisterTextures();
+    }
+
+    void Begin() {
         m.Call("nvnCommandBufferBeginRecording", {kCommand});
         Target(kFirst);
         BindScene();
         m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 0, 1, kGpu + 0x4000, 16});
         m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 1, 3, kGpu + 0x5000, 32});
+    }
+};
+
+TEST_CASE_METHOD(TexturedFixture,
+                 "Only an implicit zero handle with an empty header uses the reserved sampler") {
+    ProgramTextures();
+    Begin();
+    constexpr auto tic = kReadStorage + 0x2000, tsc = kReadStorage + 0x3000;
+    SECTION("an absent binding snapshots the verified empty slot") {
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        Submit(list);
+        REQUIRE_FALSE(m.error);
+        REQUIRE(m.arena->Write(tic, 1u));
+        Submit(list);
+        CHECK(m.error == Error::Unsupported);
+        REQUIRE(m.arena->Write(tsc, DescriptorWords{}));
+        m.Drain();
+        REQUIRE(m.trace.handle_tables.size() == 1);
+        CHECK(m.trace.handle_tables.front() == std::array<u32, 12>{0, 1, 2, 3, 4, 5, 6, 7});
+        CHECK(m.trace.sampled.empty());
+        REQUIRE(m.trace.empty_samples.size() == 1);
+        const SamplerDescription reserved{SamplerFilter::Linear,       SamplerFilter::Linear,
+                                          SamplerMipFilter::None,      SamplerAddress::ClampToEdge,
+                                          SamplerAddress::ClampToEdge, SamplerAddress::ClampToEdge};
+        CHECK(m.trace.empty_samples.front() == reserved);
+    }
+    SECTION("explicit zero resolves a registered image") {
+        m.Call("nvnTexturePoolRegisterTexture", {kTextures, 0, kSecond, 0});
+        m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, 0});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 1);
+        CHECK(m.trace.sampled.front().image == m.Image(kSecond)->value);
+        CHECK(m.trace.empty_samples.empty());
+    }
+    SECTION("invalid bindings fail before registration") {
+        SECTION("explicit zero") {
+            m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, 0});
+        }
+        SECTION("explicit zero in a texture array") {
+            REQUIRE(m.arena->Write(kReadStorage + 0x4000, u64{}));
+            m.Call("nvnCommandBufferBindTextures", {kCommand, 1, 1, 1, kReadStorage + 0x4000});
+        }
+        SECTION("deferred texture array changed to zero before submission") {
+            REQUIRE(m.arena->Write(kReadStorage + 0x4000, u64{7}));
+            m.Call("nvnCommandBufferBindTexturesDeferred", {kCommand, 1, 1, 1, kReadStorage + 0x4000});
+            REQUIRE(m.arena->Write(kReadStorage + 0x4000, u64{}));
+        }
+        SECTION("explicit unregistered image") {
+            m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, 9});
+        }
+        SECTION("a registered header changed to zeros") {
+            m.Call("nvnTexturePoolRegisterTexture", {kTextures, 0, kSecond, 0});
+            REQUIRE(m.arena->Write(tic, DescriptorWords{}));
+        }
+        SECTION("a registered storage image changed to zeros") {
+            m.Call("nvnTexturePoolRegisterImage", {kTextures, 0, kSecond, 0});
+            REQUIRE(m.arena->Write(tic, DescriptorWords{}));
+        }
+        SECTION("unbound required uniform") {
+            m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 1, 3, 0, 0});
+        }
+        SECTION("another pool initialized a reserved sampler at the same address") {
+            REQUIRE(m.Call("nvnSamplerPoolInitialize", {kSamplers + 0x100, kShaders, 0x3000, 32}) == 1);
+        }
+        SECTION("modified sampler words") {
+            REQUIRE(m.arena->Write(tsc, DescriptorWords{}));
+        }
+        SECTION("guest replacement of the reserved sampler") {
+            m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+            m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+            m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kSamplers, 0, kBuilder});
+        }
+        SECTION("dead texture pool") {
+            m.Call("nvnTexturePoolFinalize", {kTextures});
+        }
+        SECTION("dead sampler pool") {
+            m.Call("nvnSamplerPoolFinalize", {kSamplers});
+        }
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+        CHECK(m.error == Error::Unsupported);
+        CHECK(m.trace.registered.empty());
+        CHECK(m.trace.empty_samples.empty());
+    }
+}
+
+TEST_CASE_METHOD(TexturedFixture,
+                 "Shader metadata selects nonzero slots and keeps each draw's driver table") {
+    const auto [first, second] = ProgramTextures();
+    const auto begin = [&] {
+        Begin();
         m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 0, first});
     };
     const auto draw = [&] { m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3}); };
+    REQUIRE(m.arena->Write(kReadStorage + 0x2000 + 28, 1u));
     begin();
     draw();
     Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
