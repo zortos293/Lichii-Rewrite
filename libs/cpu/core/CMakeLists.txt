@@ -1,1 +1,4 @@
-lichii_library(DEPS base cpu)
+lichii_library(
+  SOURCES process.cpp
+  DEPS base cpu/snx
+)

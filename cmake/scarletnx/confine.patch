@@ -1,0 +1,332 @@
+Confine every A64 guest access to mem + (address & CPU.mem_mask).
+
+Adapted from Eglantine's externals/scarletnx/sail-fastmem.patch and sail-arm64.patch, confinement part only:
+Copyright 2026 Eglantine Emulator Project, GPL-3.0-or-later
+https://github.com/Eglantine-Community/Eglantine/tree/3016237a5f61b08f64a4c0b276f001e8d72076c0/externals/scarletnx
+Different here: the mask is a CPU field instead of a constant, one masked address is reused by the accesses
+near it, short displacements stay in the host instruction, and the FEAT_MOPS set and copy helpers are bounded.
+The AArch32 emitters are not confined.
+
+diff --git a/src/common/cpu/aarch64/cpu.h b/src/common/cpu/aarch64/cpu.h
+index d193b4ac5..017a15df8 100644
+--- a/src/common/cpu/aarch64/cpu.h
++++ b/src/common/cpu/aarch64/cpu.h
+@@ -68,8 +68,9 @@ typedef double f64;
+   19: the module's route list names the SDK functions the runtime now answers natively (nn::fs, time, pl, ngc,
+       nsd, prepo, codec). The contract is as it was: a module made before calls the SDK's own code there, which
+       opens services the runtime no longer serves (a fatal at pctl), so the number rises and every game is made
+-      again. */
+-#define SNX_ABI 19
++      again.
++   1019: Lichii's 19. CPU.mem_mask confines every guest access, and the monitor holds the confined address. */
++#define SNX_ABI 1019
+ 
+ #if defined(_WIN32)
+ #define SNX_EXPORT __declspec(dllexport)
+@@ -116,6 +117,8 @@ typedef struct CPU {
+        waits for it): generated code reads it on each backward branch, the interpreter on each taken branch, and then
+        calls rt->poll */
+     SNX_ATOMIC(u32) poll;
++    /* 2^n - 1: every guest access is at mem + (address & mem_mask), and at most SNX_MEM_REACH bytes to either side */
++    u64 mem_mask;
+ } CPU;
+ 
+ /* The emitters bake these offsets into generated code, so modules built before a layout change would read the
+@@ -140,13 +143,19 @@ typedef char snx_check_cpu_mem[offsetof(CPU, mem) == 848 ? 1 : -1];
+ typedef char snx_check_cpu_tail[sizeof(void*) != 8 || (offsetof(CPU, disp) == 856 && offsetof(CPU, code_lo) == 864 &&
+                                                        offsetof(CPU, code_hi) == 872 && offsetof(CPU, rt) == 880 &&
+                                                        offsetof(CPU, thread) == 888 && offsetof(CPU, poll) == 896 &&
+-                                                       sizeof(CPU) == 904)
++                                                       offsetof(CPU, mem_mask) == 904 && sizeof(CPU) == 912)
+                                     ? 1
+                                     : -1];
+ 
+-/* ---- guest memory: a flat mapping at M, no translation, holding the guest's little-endian bytes: a big-endian
++/* What a confined address may be off by: a displacement folded into the host's access (tools/sailgen/mach_a64.h) and
++   the access's own bytes. The embedder keeps this much inaccessible before mem and after mem + mem_mask */
++#define SNX_MEM_REACH 65536
++/* A constant address below this needs no mask: mem_mask covers at least the low 4 GiB */
++#define SNX_MEM_MIN (1ULL << 32)
++
++/* ---- guest memory: a flat mapping at M, no translation but CPU.mem_mask, holding the guest's little-endian bytes: a big-endian
+    host (ppc64) swaps what it reads and writes as numbers, as the big-endian back ends' code does ---- */
+-#define MP(a) (M + (u64)(a))
++#define MP(a) (M + ((u64)(a) & c->mem_mask))
+ #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+ #define SNX_GUEST16(v) snx_bswap16(v)
+ #define SNX_GUEST32(v) snx_bswap32(v)
+@@ -561,7 +570,7 @@ void snx_vec_sm4(CPU* c, u32 op, u32 d, u32 n, u32 m);
+ u32 snx_vec_bfdot(CPU* c, u32 sum, u32 e1, u32 e2); /* BFDOT's step: sum plus the two bfloat16 products */
+ 
+ /* DC ZVA: DCZID_EL0 gives 64-byte blocks */
+-SNX_INLINE void dc_zva(u8* M, u64 a) { memset(MP(a & ~(u64)63), 0, 64); }
++SNX_INLINE void dc_zva(CPU* c, u8* M, u64 a) { memset(MP(a & ~(u64)63), 0, 64); }
+ 
+ /* ---- exclusives and ordering ---- Load-exclusive, load-acquire and store-release are sequentially consistent host
+    atomics of the access size (LDACQ), so no later access moves above an acquire load and no earlier one below a release
+@@ -625,7 +634,7 @@ SNX_INLINE u64 ldx(CPU* c, u8* M, u64 a, u32 sz) {
+         v = LDACQ(u32, a);
+     else
+         v = LDACQ(u64, a);
+-    c->excl_addr = a;
++    c->excl_addr = a & c->mem_mask;
+     c->excl_val = v;
+     c->excl_size = sz;
+     c->excl_on = 1;
+@@ -640,7 +649,7 @@ SNX_INLINE u32 stx(CPU* c, u8* M, u64 a, u32 sz, u64 v) {
+     /* the size bits and a pair's flag, which a pair's load sets and its store names too: masked off on both sides,
+        so a pair (0x13) covers a single (0x03) and a single inside a wider single succeeds */
+     u64 armed = 8ull << (c->excl_size & 3), requested = 8ull << (sz & 3);
+-    if (c->excl_on && c->excl_addr == a && requested <= armed) {
++    if (c->excl_on && c->excl_addr == (a & c->mem_mask) && requested <= armed) {
+         if (sz == 0)
+             stored = snx_cas8((_Atomic u8*)MP(a), (u8)c->excl_val, (u8)v);
+         else if (sz == 1)
+@@ -667,14 +676,14 @@ SNX_INLINE void ldxp(CPU* c, u8* M, u64 a, u32 sz, u64* v1, u64* v2) {
+         c->excl_val = *v1;
+         c->excl_val2 = *v2;
+     }
+-    c->excl_addr = a;
++    c->excl_addr = a & c->mem_mask;
+     c->excl_size = sz | 0x10;
+     c->excl_on = 1;
+ }
+ /* STXP/STLXP: one 64-bit or one 16-byte compare-and-swap */
+ SNX_INLINE u32 stxp(CPU* c, u8* M, u64 a, u32 sz, u64 v1, u64 v2) {
+     u32 stored = 0;
+-    if (c->excl_on && c->excl_addr == a && c->excl_size == (sz | 0x10)) {
++    if (c->excl_on && c->excl_addr == (a & c->mem_mask) && c->excl_size == (sz | 0x10)) {
+         if (sz == 2)
+             stored = snx_cas64((_Atomic snx_guest_u64*)MP(a), SNX_GUEST64(c->excl_val),
+                                SNX_GUEST64((u64)(u32)v1 | ((u64)v2 << 32)));
+diff --git a/src/common/cpu/recompiler/mach/mach_codegen.inc b/src/common/cpu/recompiler/mach/mach_codegen.inc
+index 40f1f8d83..860d60fc5 100644
+--- a/src/common/cpu/recompiler/mach/mach_codegen.inc
++++ b/src/common/cpu/recompiler/mach/mach_codegen.inc
+@@ -610,7 +610,7 @@ static void forget(Unit* u) {
+     for (k = 0; k < 32; ++k) g->gpr[k] = g->vd[k][0] = g->vd[k][1] = g->vx[k] = g->gk_known[k] = 0;
+     g->fp_state[0] = g->fp_state[1] = 0, g->fp_bound[0] = g->fp_bound[1] = 0;
+     g->fp_dbound[0] = g->fp_dbound[1] = 0, g->fp_fz = g->fp_any = 0, g->fp_any_bits = 0;
+-    g->mem = 0;
++    g->mem = g->mask = 0;
+     g->origin = -1;
+     g->x.flags_ins = -1;
+ }
+@@ -1173,6 +1173,7 @@ static int sys(Unit* u, SnxU32 word) {
+                 for (int d = 0; d < 64; d += 8) sg_GuestMemWrite(g, sg_d_add_int(g, block, d), 8, 0, sgx_const(64, 0));
+                 return 1;
+             }
++            block = sgx_confine(g, block);
+             int z = sgx_xconst(x, 0, 0), base = sgx_mem(g), index = sgx_reg(x, &block), k, in[4] = {0, z, 0, 0};
+             for (k = 0; k < 4; ++k)
+                 sgx_vins(x, SGX_VF_ST16, 0, 0, in, 0, 0, SGX_VM_GUEST, base, index, 16 * k, 0, 0);
+@@ -2190,7 +2191,7 @@ static int instruction(Unit* u, size_t index, SnxU64 address, SnxU32 word) {
+                 /* past it the loop has ended, so what the block knows is let go (read again from the state or the
+                    pins once) rather than kept live, and spilled, through the loop's body */
+                 for (k = 0; k < 32; ++k) g->gpr[k] = g->vd[k][0] = g->vd[k][1] = g->vx[k] = g->gk_known[k] = 0;
+-                g->mem = 0;
++                g->mem = g->mask = 0;
+             }
+             break;
+         }
+diff --git a/src/common/cpu/recompiler/x64/x64_helpers.c b/src/common/cpu/recompiler/x64/x64_helpers.c
+index 678d7209b..29d83d0f9 100644
+--- a/src/common/cpu/recompiler/x64/x64_helpers.c
++++ b/src/common/cpu/recompiler/x64/x64_helpers.c
+@@ -439,12 +439,18 @@ u64 snx_x64_sm4_box(u64 a) {
+ }
+ 
+ /* FEAT_MOPS's SET and CPY: size bytes of guest memory set to value's low byte, or copied as if through another place */
++/* the size up to the end of what the mask reaches, which is inaccessible: a longer one faults there */
++static u64 snx_x64_span(const CPU* c, u64 a, u64 size) {
++    u64 room = c->mem_mask - (a & c->mem_mask) + 1;
++    return size < room ? size : room;
++}
+ void snx_x64_set(CPU* c, u64 a, u64 size, u64 value) {
+     u8* M = c->mem;
+-    if (size) memset(MP(a), (int)(value & 255), (size_t)size);
++    if (size) memset(MP(a), (int)(value & 255), (size_t)snx_x64_span(c, a, size));
+ }
+ void snx_x64_copy(CPU* c, u64 to, u64 from, u64 size) {
+     u8* M = c->mem;
++    size = snx_x64_span(c, to, snx_x64_span(c, from, size));
+     if (size) memmove(MP(to), MP(from), (size_t)size);
+ }
+ 
+diff --git a/tools/sailgen/arm64_a64.h b/tools/sailgen/arm64_a64.h
+index 581dc9177..97de518b1 100644
+--- a/tools/sailgen/arm64_a64.h
++++ b/tools/sailgen/arm64_a64.h
+@@ -21,7 +21,7 @@
+ static inline void sg_GuestStoreExclusive(SgCtx* g, SgD address, long long size, SgD value) {
+     SgD in[4];
+     in[0] = sgx_val(64, sgx_mem(g));
+-    in[1] = address;
++    in[1] = sgx_confine(g, address);
+     if (size == 16) {
+         static const signed char fix[4] = {2, 3, 4, 5};
+         in[2] = sg_d_slice(g, value, 63, 0);
+@@ -39,7 +39,7 @@ static inline SgD sgx_rmw(SgCtx* g, int op, SgD address, SgD v) {
+     unsigned w = v.w;
+     SgD in[3];
+     in[0] = sgx_val(64, sgx_mem(g));
+-    in[1] = address;
++    in[1] = sgx_confine(g, address);
+     in[2] = sg_d_zext(g, v, 64);
+     return sg_d_slice(g, sgx_mach(g, SGX_M_RMW, in, fix, 3, op << 2 | sgx_log2(w / 8), SGA_M_CLOBBER, 1, 64), w - 1, 0);
+ }
+@@ -56,7 +56,7 @@ static inline SgD sg_GuestCompareSwap(SgCtx* g, SgD address, SgD expected, SgD d
+     unsigned w = expected.w;
+     SgD in[6];
+     in[0] = sgx_val(64, sgx_mem(g));
+-    in[1] = address;
++    in[1] = sgx_confine(g, address);
+     if (w == 128) {
+         static const signed char fix[6] = {2, 3, 4, 5, 6, 7};
+         SgXIns* i;
+diff --git a/tools/sailgen/mach_a64.h b/tools/sailgen/mach_a64.h
+index 6e791aa09..a8922aa76 100644
+--- a/tools/sailgen/mach_a64.h
++++ b/tools/sailgen/mach_a64.h
+@@ -42,6 +42,9 @@ struct SgCtx {
+     int fp_any_bits;  /* the same as sgx_fp_bad_bits' value, its register (0: none yet) */
+     int origin;      /* the instruction whose flags NZCV was last written from, -1 for none */
+     int mem;         /* the virtual register of CPU.mem (guest memory's host address), 0 until read */
++    int mask;        /* the same of CPU.mem_mask */
++    int confined[4][2]; /* a few recent addresses and what sgx_confine made of each, checked against what made it */
++    unsigned confined_next;
+     int base_seen[4]; /* a few recent values of sgx_base's, each checked against what made it */
+     unsigned base_next;
+     int exclusive[2], exclusive_count, exclusive_next, status; /* a load-exclusive's values, a store's status */
+@@ -678,6 +681,35 @@ static inline int sgx_mem(SgCtx* g) {
+     }
+     return g->mem;
+ }
++/* the guest address a confined: a & CPU.mem_mask, made once a region for each of the few last addresses. A constant
++   below SNX_MEM_MIN is itself */
++static inline SgD sgx_confine(SgCtx* g, SgD a) {
++    SgX* x = sgx(g);
++    SgD r;
++    int k, v;
++    if (sgx_is_const(&a) && a.k < SNX_MEM_MIN) return a;
++    if (!g->mask) {
++        SgXIns* i = sgx_append(x, SGX_K_LOAD);
++        i->w = 64;
++        i->disp = (int)offsetof(CPU, mem_mask);
++        i->def = sgx_vreg(x, x->n - 1, 64);
++        g->mask = i->def;
++    }
++    v = sgx_reg(x, &a);
++    for (k = 0; k < 4; ++k) {
++        int s = g->confined[k][1], d;
++        if (g->confined[k][0] != v || s <= 0 || s >= x->nv) continue;
++        d = x->v[s].def;
++        if (d >= 0 && d < x->n && x->ins[d].kind == SGX_K_SEL && x->ins[d].def == s &&
++            ((x->ins[d].in[0] == v && x->ins[d].in[1] == g->mask) ||
++             (x->ins[d].in[1] == v && x->ins[d].in[0] == g->mask)))
++            return sgx_val(64, s);
++    }
++    r = sg_d_and(g, sgx_val(64, v), sgx_val(64, g->mask));
++    k = (int)(g->confined_next++ & 3);
++    g->confined[k][0] = v, g->confined[k][1] = sgx_reg(x, &r);
++    return r;
++}
+ /* the candidate of table whose r/m operand is its input (a load: rm_out 0) or its result (a store) */
+ static inline const SgXSel* sgx_mem_form(const SgXSel* t, unsigned n, int rm_out) {
+     unsigned k;
+@@ -718,40 +750,30 @@ static inline int sgx_base_sum(SgCtx* g, int m, int a) {
+     g->base_seen[g->base_next++ & 3] = r.v;
+     return r.v;
+ }
+-/* the base register of a guest access at address (+ disp): the memory's base, or, where the address is a sum of two
+-   registers (a register offset), the memory's base plus the one that is a pinned register's (or the first), made once
+-   a region, and the other the index: [mem + x0 + x25] and [mem + x0 + x24] share mem + x0. Where the machine's access
+-   takes an index or a displacement and not both (SGX_MEM_INDEX_OR_DISP), a register with a displacement is so too,
+-   and no index is left (a constant 0, sgx_index's none): [mem + sp + 16] and [mem + sp + 24] share mem + sp, each
+-   then one load of its own */
++/* the base register of a guest access at address (+ disp), which is confined: the memory's base. The displacement
++   stays the access's own while it is short (half of SNX_MEM_REACH: a pair's second half adds to it), and is part of
++   what is confined where it isn't. Where the machine's access takes an index or a displacement and not both
++   (SGX_MEM_INDEX_OR_DISP), an address with a displacement is one with the base, made once a region, and no index is
++   left (a constant 0, sgx_index's none): [mem + sp + 16] and [mem + sp + 24] share mem + sp */
+ static inline int sgx_base(SgCtx* g, SgD* address, int* disp) {
+     SgX* x = sgx(g);
+-    int m = sgx_mem(g), a, b, s;
+-    SgXV* v;
++    int m = sgx_mem(g);
+     sgx_addr(x, address, disp);
+-    if (!address->v || address->inv || sgx_is_const(address)) return m;
+-    v = &x->v[address->v];
+-    if (v->op != SGX_C_SUM || v->cw != 64) {
++    if (*disp >= SNX_MEM_REACH / 2 || *disp <= -(SNX_MEM_REACH / 2)) {
++        *address = sg_d_add_int(g, *address, *disp);
++        *disp = 0;
++    }
++    *address = sgx_confine(g, *address);
+ #ifdef SGX_MEM_INDEX_OR_DISP
+-        if (*disp && address->w == 64 && !address->wide && !address->nzcv && !address->x &&
+-            (s = sgx_base_sum(g, m, address->v))) {
++    if (*disp && !sgx_is_const(address)) {
++        int s = sgx_base_sum(g, m, address->v);
++        if (s) {
+             *address = sgx_const(64, 0);
+             return s;
+         }
+-#endif
+-        return m;
+     }
+-    a = v->src, b = (int)v->k;
+-    if (x->v[b].def >= 0 && x->ins[x->v[b].def].kind == SGX_K_PGET &&
+-        (x->v[a].def < 0 || x->ins[x->v[a].def].kind != SGX_K_PGET)) {
+-        int t = a;
+-        a = b;
+-        b = t;
+-    }
+-    s = sgx_base_sum(g, m, a);
+-    if (!s) return m;
+-    *address = sgx_val(64, b);
+-    return s;
++#endif
++    return m;
+ }
+ /* the index register of the access sgx_base left in address: 0 (none) where the base holds it all */
+ static inline int sgx_index(SgX* x, SgD* address) {
+@@ -842,6 +864,7 @@ static inline void sgx_state_store(SgCtx* g, int disp, unsigned w, SgD v) {
+    the address with it (a pair of doublewords: both, the size's pair flag) */
+ static inline void sg_GuestLoadExclusive(SgCtx* g, SgD address, long long size) {
+     SgD v;
++    address = sgx_confine(g, address);
+     if (size == 16) {
+         SgD v1 = sgx_load(g, address, 8, 0), v2 = sgx_load(g, address, 8, 8);
+         sgx_state_store(g, (int)offsetof(CPU, excl_val), 64, v1);
+diff --git a/tools/sailgen/x64_a64.h b/tools/sailgen/x64_a64.h
+index 02bf29743..a148c03be 100644
+--- a/tools/sailgen/x64_a64.h
++++ b/tools/sailgen/x64_a64.h
+@@ -427,7 +427,7 @@ static inline int sgx_address_reg(const SgX* x, int pair) { return !SGX_WIN64(x)
+ static inline void sg_GuestStoreExclusive(SgCtx* g, SgD address, long long size, SgD value) {
+     SgD in[4];
+     in[0] = sgx_val(64, sgx_mem(g));
+-    in[1] = address;
++    in[1] = sgx_confine(g, address);
+     if (size == 16) {
+         const signed char fix[4] = {SGX_R10, (signed char)sgx_address_reg(sgx(g), 1), SGX_R8, SGX_R9};
+         in[2] = sg_d_slice(g, value, 63, 0);
+@@ -446,7 +446,7 @@ static inline SgD sgx_rmw(SgCtx* g, int op, SgD address, SgD v) {
+     unsigned w = v.w;
+     SgD in[3];
+     in[0] = sgx_val(64, sgx_mem(g));
+-    in[1] = address;
++    in[1] = sgx_confine(g, address);
+     in[2] = sg_d_zext(g, v, 64);
+     return sg_d_slice(g, sgx_mach(g, SGX_M_RMW, in, fix, 3, op << 2 | sgx_log2(w / 8),
+                                   1u << SGX_RCX | 1u << SGX_RDX | 1u << SGX_R11, 1, 64), w - 1, 0);
+@@ -465,7 +465,7 @@ static inline SgD sg_GuestCompareSwap(SgCtx* g, SgD address, SgD expected, SgD d
+     unsigned w = expected.w;
+     SgD in[6];
+     in[0] = sgx_val(64, sgx_mem(g));
+-    in[1] = address;
++    in[1] = sgx_confine(g, address);
+     if (w == 128) {
+         const signed char fix[6] = {SGX_R10, (signed char)sgx_address_reg(sgx(g), 1), SGX_RAX, SGX_RDX, SGX_R8, SGX_R9};
+         SgXIns* i;

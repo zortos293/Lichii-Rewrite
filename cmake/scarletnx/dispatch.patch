@@ -1,0 +1,47 @@
+Tail jumps can loop between functions without ever taking an internal back edge.
+Send a pending poll through the miss callback with the target PC, even with a warm slot.
+ISB ends a block: after IC IVAU the instructions that follow it may already be stale.
+
+diff --git a/src/common/cpu/recompiler/x64/x64_codegen.c b/src/common/cpu/recompiler/x64/x64_codegen.c
+--- a/src/common/cpu/recompiler/x64/x64_codegen.c
++++ b/src/common/cpu/recompiler/x64/x64_codegen.c
+@@ -386,5 +386,9 @@
+ static void calldyn(Unit* u, int tail) {
+     int miss = new_label(u), found = new_label(u);
++    if (tail) {
++        byte(u, 0x83), byte(u, 0xBB), imm(u, (long long)offsetof(CPU, poll), 4), byte(u, 0x00);
++        jcc(u, 0x5, miss);
++    }
+     mov_rax_target(u);
+     byte(u, 0x48), byte(u, 0x2B), byte(u, 0x83), imm(u, (long long)offsetof(CPU, code_lo), 4); /* sub rax, lo */
+     scratch_op(u, 0x8B, offsetof(CPU, code_hi));                                               /* mov rdx, hi */
+diff --git a/src/common/cpu/recompiler/arm64/arm64_codegen.c b/src/common/cpu/recompiler/arm64/arm64_codegen.c
+--- a/src/common/cpu/recompiler/arm64/arm64_codegen.c
++++ b/src/common/cpu/recompiler/arm64/arm64_codegen.c
+@@ -241,6 +241,11 @@
+ static void calldyn(Unit* u, int tail) {
+     int miss = new_label(u), found = new_label(u);
+     pins(u, 1); /* the callee reads the guest's registers from the state; X16, the target's, is the stores' scratch */
++    if (tail) {
++        state_ldst(u, 1, 4, SGA_X16, offsetof(CPU, poll));
++        fixup(u, miss, FIX_CBZ);
++        w32(u, sge_a64_cbnz(SGA_X16, 0, 0));
++    }
+     state_ldst(u, 1, 8, SGA_X16, offsetof(CPU, code_lo));
+     state_ldst(u, 1, 8, SGA_X17, offsetof(CPU, code_hi));
+     w32(u, sge_a64_sub_addsub_shift(SGA_X17, SGA_X17, 0, SGA_X16, 0, 1)); /* hi - lo */
+diff --git a/src/common/cpu/recompiler/mach/mach_codegen.inc b/src/common/cpu/recompiler/mach/mach_codegen.inc
+--- a/src/common/cpu/recompiler/mach/mach_codegen.inc
++++ b/src/common/cpu/recompiler/mach/mach_codegen.inc
+@@ -2124,6 +2124,11 @@
+             leave(u);
+             return 1;
+         }
++        if (insn.op == SNX_A64_OP_ISB) {
++            flush(u);
++            region_call(u, next, 1);
++            terminal = 1;
++        }
+         break;
+     case SNX_A64_FLOW_B:
+         target = snx_a64_branch_target(&insn, address);
