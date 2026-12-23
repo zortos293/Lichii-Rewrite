@@ -159,8 +159,7 @@ struct Builder {
         if (bind.stage < 0 || bind.stage > kCompute || bind.slot < 0 || bind.slot >= 32) {
             return std::unexpected(InvalidCommand);
         }
-        auto texture = Texture(bind.handle);
-        if (!texture || !texture->owner) {
+        if (!resources.ValidTextureHandle(bind.handle)) {
             return std::unexpected(MissingResource);
         }
         queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = bind;

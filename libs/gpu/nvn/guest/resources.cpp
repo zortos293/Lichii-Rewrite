@@ -169,7 +169,7 @@ MappedResources::Slot(const DescriptorRange& range, u32 id) {
 }
 
 std::optional<Pinned<SampledImage>> MappedResources::Texture(u64 handle, const DescriptorPools& pools) {
-    if (handle >> 32 || !pools.textures || !pools.samplers) {
+    if (!ValidTextureHandle(handle) || !pools.textures || !pools.samplers) {
         return {};
     }
     const auto texture = Slot(*pools.textures, static_cast<u32>(handle & 0xfffff));

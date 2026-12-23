@@ -1694,6 +1694,17 @@ TEST_CASE("A64 draws resolve registered descriptors in queue order and pin submi
         REQUIRE(m.arena->Write(kName + 0x200, list));
         m.Run(m.Lookup("nvnQueueSubmitCommands"), {queue, 1, kName + 0x200});
     };
+    SECTION("A handle can be bound before the draw selects its descriptor pools") {
+        begin();
+        bind(handle);
+        select(ta, sa);
+        draw();
+        submit(end());
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 1);
+        CHECK(m.trace.sampled.front().image == m.Image(kFirst)->value);
+    }
     SECTION("A pool switch affects an already bound slot only on its own queue") {
         constexpr u64 other = kData + 0x6000;
         m.Call("nvnTexturePoolRegisterTexture", {ta, 8, kSecond, 0});
