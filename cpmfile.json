@@ -5,6 +5,16 @@
     "hash": "91d24360f561e18ad194620300a32cf741ce026a34849cbd284b4e23cfa72ea50ed7a3fcc783e190751a16897623ae75bd52f492fcffc4865cf1c323a40432b5",
     "options": ["SDL_STATIC ON", "SDL_SHARED OFF", "SDL_TEST_LIBRARY OFF", "SDL_UNIX_CONSOLE_BUILD ON"]
   },
+  "nlohmann_json": {
+    "repo": "nlohmann/json",
+    "version": "v3.12.0",
+    "hash": "6cc1e86261f8fac21cc17a33da3b6b3c3cd5c116755651642af3c9e99bb3538fd42c1bd50397a77c8fb6821bc62d90e6b91bcdde77a78f58f2416c62fc53b97d"
+  },
+  "miniz": {
+    "repo": "richgel999/miniz",
+    "version": "3.1.1",
+    "hash": "b2116d01161e6ba978541da3b1040338158a2da0d4559ae2817c1bd19a56472476b6984d438e7b8451aa0142d0405858342d719a76bd3bd6fd2df3ff6edc0700"
+  },
   "tomlplusplus": {
     "repo": "marzer/tomlplusplus",
     "version": "v3.4.0",

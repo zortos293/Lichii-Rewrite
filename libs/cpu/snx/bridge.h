@@ -88,6 +88,8 @@ void lx_snx_thread_free(LxSnxThread* thread);
 void* lx_snx_registers(LxSnxThread* thread);
 /* Returns zero to resume on a replacement JIT after all native frames have unwound. */
 int lx_snx_run(LxSnxThread* thread, LxSnxCode* code);
+/* A fault escaped the dispatch loop without running its exit path. */
+void lx_snx_finish(LxSnxThread* thread);
 void lx_snx_request_poll(LxSnxThread* thread);
 
 #ifdef __cplusplus

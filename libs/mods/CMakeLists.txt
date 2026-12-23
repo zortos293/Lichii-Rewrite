@@ -1,1 +1,6 @@
-lichii_library(DEPS base settings)
+lichii_dependency(picosha2)
+lichii_dependency(tomlplusplus)
+set_source_files_properties(profile.cpp profile.test.cpp PROPERTIES COMPILE_OPTIONS -Wno-c23-extensions)
+lichii_library(SOURCES module.cpp profile.cpp DEPS base settings LINK picosha2 tomlplusplus::tomlplusplus)
+lichii_test(module SOURCES module.test.cpp DEPS mods)
+lichii_test(profile SOURCES profile.test.cpp DEPS mods)
