@@ -19,7 +19,11 @@
     "url": "https://github.com/facebook/zstd/archive/refs/tags/v1.5.7.tar.gz",
     "version": "v1.5.7",
     "hash": "26e441267305f6e58080460f96ab98645219a90d290a533410b1b0b1d2f870721c95f8384e342ee647c5e968385a5b7e30c2d04340c37f59b3e6d86762c3260c",
-    "options": ["DOWNLOAD_ONLY", "YES"]
+    "source_subdir": "build/cmake",
+    "options": [
+      "ZSTD_BUILD_SHARED OFF", "ZSTD_BUILD_PROGRAMS OFF", "ZSTD_BUILD_TESTS OFF",
+      "ZSTD_BUILD_DICTBUILDER OFF", "ZSTD_LEGACY_SUPPORT OFF", "ZSTD_MULTITHREAD_SUPPORT OFF"
+    ]
   },
   "catch2": {
     "repo": "catchorg/Catch2",
