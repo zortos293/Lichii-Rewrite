@@ -1,0 +1,83 @@
+Use the linked image in memory. A cache read must never fall through to code generation.
+ScarletNX e1ceb819bd2b48d11322bafc7852584c6c0a5c84, GPL-3.0-or-later
+Copyright 2026 the ScarletNX contributors
+
+diff --git a/src/common/cpu/recompiler/snx_recompiler.h b/src/common/cpu/recompiler/snx_recompiler.h
+--- a/src/common/cpu/recompiler/snx_recompiler.h
++++ b/src/common/cpu/recompiler/snx_recompiler.h
+@@ -115,6 +115,12 @@
+    loaded again when their code is the same: modules and processes may share it. NULL (the default) keeps neither. The
+    string is copied. 0, or -1 when the folder can't be made */
+ SNX_RECOMPILER_API int snx_recompiler_set_cache(struct snx_recompiler* r, const char* folder);
++/* For the next recompile: borrow an existing image for load only, or return a newly linked one to free(). */
++struct snx_module_image {
++    unsigned char* data;
++    size_t size;
++};
++SNX_RECOMPILER_API void snx_recompiler_set_image(struct snx_recompiler* r, struct snx_module_image* image);
+
+ /* ---- A64 ---- */
+
+diff --git a/src/common/cpu/recompiler/library.c b/src/common/cpu/recompiler/library.c
+--- a/src/common/cpu/recompiler/library.c
++++ b/src/common/cpu/recompiler/library.c
+@@ -80,6 +80,7 @@
+     void* progress_user;
+     int live_code; /* the modules' JIT reads the caller's code ranges in place, not a copy */
+     char* cache;   /* folder of linked modules by the hash of what they were made from, NULL for none */
++    struct snx_module_image* module_image;
+     /* the host's native back end makes the code (mach/native.h): 0 once snx_recompiler_set_backend asks for LLVM
+        alone, which the recompile refuses */
+     int x64;
+@@ -224,6 +225,10 @@
+ }
+
+ void snx_recompiler_set_backend(struct snx_recompiler* r, int x64) { r->x64 = x64 != 0; }
++
++void snx_recompiler_set_image(struct snx_recompiler* r, struct snx_module_image* image) {
++    r->module_image = image;
++}
+
+ void snx_recompiler_free(struct snx_recompiler* r) {
+     if (r) free(r->cache);
+@@ -559,8 +564,15 @@
+     {
+         int wide = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+         wchar_t* wpath = wide > 0 ? (wchar_t*)malloc((size_t)wide * sizeof(*wpath)) : NULL;
+-        if (wpath && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wide))
++        /* A rejected cache image must return to the JIT, not open a modal Bad Image dialog. */
++        const DWORD mode = GetThreadErrorMode();
++        if (wpath && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wide) &&
++            SetThreadErrorMode(mode | SEM_FAILCRITICALERRORS, NULL)) {
+             m->image = (void*)LoadLibraryW(wpath);
++            const DWORD error = GetLastError();
++            SetThreadErrorMode(mode, NULL);
++            SetLastError(error);
++        }
+         free(wpath);
+     }
+     if (m->image) {
+@@ -942,6 +954,12 @@
+             snx_native_name());
+         return -1;
+     }
++    struct snx_module_image* image = r->module_image;
++    r->module_image = NULL;
++    if (image && image->data) {
++        if (load_image(r, m, image->data, image->size)) return -1;
++        return load_descriptor(r, m, (const Descriptor*)image_symbol(m, DESCRIPTOR_SYMBOL));
++    }
+     if (r->cache) {
+         cached = cache_path(r, codegen);
+ #if defined(__powerpc64__)
+@@ -1069,6 +1087,10 @@
+             goto done;
+         }
+         if (load_descriptor(r, m, describe)) goto done;
++    }
++    if (image) {
++        *image = (struct snx_module_image){linked.data, linked.size};
++        linked.data = NULL;
+     }
+     rc = 0;
+ done:

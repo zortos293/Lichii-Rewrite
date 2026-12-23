@@ -12,7 +12,7 @@ namespace lichii::os::memory {
 using Permission = MemoryPermission;
 using Type = MemoryType;
 
-enum class Kind { Free, Private, Heap, Physical, Alias, ProcessCode, Shared, CodeView };
+enum class Kind { Free, Private, Heap, Physical, Alias, ProcessCode, Shared, CodeView, Padding };
 
 struct Block {
     Type type = Type::Free;

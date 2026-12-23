@@ -5,6 +5,8 @@
 // Ported from ScarletNX src/nx/hle/services/sm.c at e1ceb819bd2b48d11322bafc7852584c6c0a5c84.
 #include "os/service/sm/register.hpp"
 
+#include <atomic>
+
 #include "os/service/sm/sm.results.hpp"
 #include "os/service/sm/sm.swipc.hpp"
 
@@ -27,7 +29,25 @@ class Manager final : public IUserInterface {
 public:
     Manager(const ServiceRegistry& registry, Process& client) : registry_(registry), client_(client) {}
 
+    Result RegisterClient(ipc::ProcessId pid) override {
+        if (pid.value != client_.Info().id) {
+            return result::sm::kNotAllowed;
+        }
+        attached_ = true;
+        return kSuccess;
+    }
+
+    Result DetachClient(ipc::ProcessId pid) override {
+        if (pid.value != client_.Info().id || !attached_.exchange(false)) {
+            return result::sm::kNotAllowed;
+        }
+        return kSuccess;
+    }
+
     Result GetServiceHandle(const ServiceName& name, Ref<ipc::Session>& session) override {
+        if (!attached_) {
+            return result::sm::kNotAllowed;
+        }
         const auto key = Name(name);
         if (key.empty()) {
             return result::sm::kInvalidServiceName;
@@ -67,6 +87,7 @@ public:
 private:
     const ServiceRegistry& registry_;
     Process& client_;
+    std::atomic<bool> attached_{true};
 };
 
 } // namespace

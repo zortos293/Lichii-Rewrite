@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 
 #include "gpu/nvn/api/bindings.hpp"
 
@@ -244,14 +245,29 @@ Result Recorder::End(Buffer& buffer) {
 }
 
 std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle) const {
+    constexpr auto max = std::numeric_limits<std::size_t>::max();
+    SnapshotBudget remaining{max, max};
+    return Snapshot(handle, remaining);
+}
+
+std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
+                                                              SnapshotBudget& remaining) const {
     const auto it = lists_.find(handle);
     if (it == lists_.end()) {
         return std::unexpected(Error::InvalidHandle);
+    }
+    auto budget = remaining;
+    if (!budget.Charge(it->second.records.size(), 0)) {
+        return std::unexpected(Error::LimitExceeded);
     }
     std::vector<Command> commands;
     commands.reserve(it->second.records.size());
     for (const auto& record : it->second.records) {
         if (const auto* spill = std::get_if<Command>(&record)) {
+            if (const auto* update = std::get_if<UpdateUniform>(spill);
+                update && !budget.Charge(0, update->data.size())) {
+                return std::unexpected(Error::LimitExceeded);
+            }
             commands.push_back(*spill);
             continue;
         }
@@ -276,6 +292,9 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle) con
             if (size > bytes.size - 36 || ((size + 3) & ~u64{3}) != bytes.size - 36) {
                 return std::unexpected(Error::InvalidMemory);
             }
+            if (!budget.Charge(0, size)) {
+                return std::unexpected(Error::LimitExceeded);
+            }
             const auto data = memory_.View({payload + 16, size});
             commands.emplace_back(UpdateUniform{destination, {data.begin(), data.end()}});
             break;
@@ -284,6 +303,7 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle) con
             return std::unexpected(Error::InvalidMemory);
         }
     }
+    remaining = budget;
     return commands;
 }
 

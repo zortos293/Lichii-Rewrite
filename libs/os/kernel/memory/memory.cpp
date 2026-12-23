@@ -180,7 +180,7 @@ MemoryInfo Arena::Query(u64 address) const {
 
 bool Tables::Accessible(Region r, Permission needed) const {
     return All(r, [needed](const Block& b) {
-        return b.kind != Kind::Free &&
+        return b.kind != Kind::Free && b.kind != Kind::Padding &&
                (std::to_underlying(b.permission) & std::to_underlying(needed)) == std::to_underlying(needed);
     });
 }

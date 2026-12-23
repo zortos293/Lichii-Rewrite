@@ -19,12 +19,14 @@
     "cpu/a32": ["cpu", "cpu/core", "cpu/snx"],
     "cpu/debug": ["cpu", "cpu/core"],
     "os": ["os/*", "cpu", "cpu/fault", "gpu", "host", "settings"],
+    "os/fs/vfs": ["os/*", "host/persistence"],
     "os/kernel/sched": ["os/*", "cpu", "cpu/fault", "gpu", "host", "host/thread", "settings"],
     "gpu": ["gpu/draw_state"],
     "gpu/draw_state": [],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
     "gpu/shader": ["gpu/shader"],
-    "gpu/memory": ["cpu/fault"],
+    "gpu/memory": ["cpu/fault", "gpu/draw_state", "gpu/memory/protection"],
+    "gpu/memory/protection": [],
     "gpu/media": ["gpu", "gpu/memory"],
     "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host", "host/window/native"],
     "gpu/vk/overlay": ["gpu/vk/device", "host/overlay"],
@@ -55,7 +57,7 @@
     },
     "PicoSHA2": {
       "headers": "^picosha2\\.h$",
-      "allowed": ["os/fs/container", "mods", "os/loader"]
+      "allowed": ["os/fs/container", "mods", "cpu/aot", "os/loader"]
     },
     "LZ4": {
       "headers": "^lz4\\.h$",
@@ -63,7 +65,11 @@
     },
     "Zstandard": {
       "headers": "^zstd\\.h$",
-      "allowed": ["os/fs/container"]
+      "allowed": ["os/fs/container", "cpu/aot"]
+    },
+    "ScarletNX CPU cache key": {
+      "headers": "^common/cpu/(aarch64/a64_decoder|recompiler/jit/jit_cache)\\.h$",
+      "allowed": ["cpu/snx"]
     },
     "ScarletNX": {
       "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
@@ -107,7 +113,7 @@
     },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
-      "allowed": ["base", "cpu/*", "debug/loopback", "host/*", "os/kernel/memory", "session/*", "tests"]
+      "allowed": ["base", "cpu/*", "debug/loopback", "gpu/memory/protection", "host/*", "os/kernel/memory", "session/*", "tests"]
     }
   },
   "contracts": [

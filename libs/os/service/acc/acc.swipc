@@ -19,26 +19,24 @@ interface nn::account::IAccountServiceForApplication is acc:u0 {
     [3] ListOpenUsers(array<nn::account::Uid, 0xa> users);
     [4] GetLastOpenedUser() -> nn::account::Uid uid;
     [5] GetProfile(nn::account::Uid uid) -> object<nn::account::profile::IProfile> profile;
-    @stub [6] GetProfileDigest(nn::account::Uid uid) -> nn::account::ProfileDigest digest;
+    @todo [6] GetProfileDigest(nn::account::Uid uid) -> nn::account::ProfileDigest digest;
     [50] IsUserRegistrationRequestPermitted(pid) -> b8 permitted;
     [51] TrySelectUserWithoutInteractionDeprecated(b8 is_network_service_account_required) -> nn::account::Uid uid;
     # 19.0.0+, which a game built for it sends instead of 51
     [52] TrySelectUserWithoutInteraction(b8 is_network_service_account_required) -> nn::account::Uid uid;
     # 5.0.0 to 5.1.0's, 131 since
     [60] ListOpenContextStoredUsersOld(array<nn::account::Uid, 0xa> users);
-    @stub [100] InitializeApplicationInfoV0(pid);
+    [100] InitializeApplicationInfoV0(pid);
     [101] GetBaasAccountManagerForApplication(nn::account::Uid uid)
         -> object<nn::account::baas::IManagerForApplication> manager;
     [110] StoreSaveDataThumbnail(nn::account::Uid uid, buffer<u8, 5> image);
-    @stub [111] ClearSaveDataThumbnail(nn::account::Uid uid);
+    [111] ClearSaveDataThumbnail(nn::account::Uid uid);
     [130] LoadOpenContext(nn::account::Uid uid) -> object<nn::account::baas::IManagerForApplication> manager;
     [131] ListOpenContextStoredUsers(array<nn::account::Uid, 0xa> users);
-    @stub [140] InitializeApplicationInfo(pid);
+    [140] InitializeApplicationInfo(pid);
     [141] ListQualifiedUsers(array<nn::account::Uid, 0xa> users);
     [150] IsUserAccountSwitchLocked() -> b8 locked;
-    # 13.0.0+, which two games call at boot: Eden answers it with success and
-    # reads nothing (acc.cpp, InitializeApplicationInfoV2)
-    @stub [160] InitializeApplicationInfoV2(pid);
+    [160] InitializeApplicationInfoV2(pid);
 }
 
 # acc:u1, the system's (SwitchBrew acc:u1): the users as acc:u0 has them, with the system's commands from 100
@@ -101,9 +99,9 @@ interface nn::account::profile::IProfile {
     [11] LoadImage(buffer<u8, 6> image) -> u32 size;
     # 18.0.0+: the large picture and the picture's id, which no user here has, answered as rEden does (its Unknown20, 21
     # and 30)
-    @stub [20] GetLargeImageSize() -> u32 size;
-    @stub [21] LoadLargeImage(buffer<u8, 6> image) -> u32 size;
-    @stub [30] GetImageId() -> bytes<0x10> id;
+    @todo [20] GetLargeImageSize() -> u32 size;
+    @todo [21] LoadLargeImage(buffer<u8, 6> image) -> u32 size;
+    @todo [30] GetImageId() -> bytes<0x10> id;
 }
 
 # a user's profile for acc:su to change (SwitchBrew IProfileEditor): IProfile's, then Store and StoreWithImage, which
@@ -123,15 +121,15 @@ interface nn::account::profile::IProfileEditor {
 
 # the user's network service account: there, with the id token an account server issued it, none here
 interface nn::account::baas::IManagerForApplication {
-    @stub [0] CheckAvailability();
+    [0] CheckAvailability();
     [1] GetAccountId() -> nn::account::NetworkServiceAccountId id;
-    [2] EnsureIdTokenCacheAsync() -> object<nn::account::detail::IAsyncContext> context;
+    @todo [2] EnsureIdTokenCacheAsync() -> object<nn::account::detail::IAsyncContext> context;
     # LoadIdTokenCache before 19.0.0, which took its name for 4
-    [3] LoadIdTokenCacheDeprecated(buffer<u8, 6> token) -> u32 size;
-    [4] LoadIdTokenCache(buffer<u8, 6> token) -> u32 size;
+    @todo [3] LoadIdTokenCacheDeprecated(buffer<u8, 6> token) -> u32 size;
+    @todo [4] LoadIdTokenCache(buffer<u8, 6> token) -> u32 size;
     # the online account's cached user resource: NasUserBaseForApplication (0x68 bytes) and a second buffer, both
     # nought (none of its details is known here), and the account's id
-    [130] GetNintendoAccountUserResourceCacheForApplication(buffer<nn::account::NasUserBaseForApplication, 0x1a> base,
+    @todo [130] GetNintendoAccountUserResourceCacheForApplication(buffer<nn::account::NasUserBaseForApplication, 0x1a> base,
                                                             buffer<u8, 6> extra) -> u64 id;
     [160] StoreOpenContext();
 }

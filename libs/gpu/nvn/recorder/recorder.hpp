@@ -57,9 +57,23 @@ enum class Error {
     InvalidMemory,
     InvalidObject,
     InvalidState,
-    InvalidHandle
+    InvalidHandle,
+    LimitExceeded
 };
 using Result = std::expected<u64, Error>;
+
+struct SnapshotBudget {
+    std::size_t commands, upload_bytes;
+
+    [[nodiscard]] bool Charge(std::size_t count, std::size_t bytes) {
+        if (count > commands || bytes > upload_bytes) {
+            return false;
+        }
+        commands -= count;
+        upload_bytes -= bytes;
+        return true;
+    }
+};
 
 enum class Event { Command, Control };
 struct Request {
@@ -77,6 +91,8 @@ public:
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle) const;
+    [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle,
+                                                                      SnapshotBudget& remaining) const;
     [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
 
 private:

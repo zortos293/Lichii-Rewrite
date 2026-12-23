@@ -10,9 +10,8 @@ type nn::apm::PerformanceConfiguration = u32;
 interface nn::apm::IManager is apm, apm:p, apm:am {
     [0] OpenSession() -> object<nn::apm::ISession> session;
     [1] GetPerformanceMode() -> nn::apm::PerformanceMode mode;
-    @stub [6] IsCpuOverclockEnabled() -> b8 enabled;
+    [6] IsCpuOverclockEnabled() -> b8 enabled;
 }
-@fallback(quiet_ok)
 interface nn::apm::ISession {
     [0] SetPerformanceConfiguration(nn::apm::PerformanceMode mode, nn::apm::PerformanceConfiguration config);
     [1] GetPerformanceConfiguration(nn::apm::PerformanceMode mode) -> nn::apm::PerformanceConfiguration config;

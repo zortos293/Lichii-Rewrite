@@ -14,6 +14,10 @@ bool CanPlace(const Layout& layout, Region view) {
     return !view.Overlaps(layout.alias) && !view.Overlaps(layout.heap) && !view.Overlaps(layout.kernel);
 }
 
+Region HostFootprint(Region view, u64 page) {
+    return {view.address, (view.size + page - 1) & ~(page - 1)};
+}
+
 void Lock(Block& b) {
     b.attribute = kLocked;
     b.permission = Permission::None;
@@ -161,17 +165,23 @@ Result Tables::Attach(Region r, Ref<Section> section, Type type, Permission perm
     if (r.size != section->Bytes().size()) {
         return kInvalidSize;
     }
-    if (!CanPlace(layout, r) || r.address % host_page || r.size % host_page) {
+    const auto footprint = HostFootprint(r, host_page);
+    const bool partial = footprint.size != r.size;
+    if (!CanPlace(layout, footprint) || r.address % host_page ||
+        (partial && (kind != Kind::Shared || permission != Permission::Read))) {
         return kInvalidMemoryRegion;
     }
-    if (!Free(r)) {
+    if (!Free(footprint)) {
         return kInvalidCurrentMemory;
     }
-    Change change{options.observer, {r}};
+    Change change{options.observer, {footprint}};
     if (!vm.Attach(r, *section, permission)) {
         return kOutOfMemory;
     }
     Set(r, {type, permission, kind, 0, r.address, std::move(section)});
+    if (partial) {
+        Set({r.End(), footprint.size - r.size}, {Type::Inaccessible, Permission::None, Kind::Padding});
+    }
     if (permission == Permission::ReadExecute) {
         Invalidate(r);
     }
@@ -179,9 +189,10 @@ Result Tables::Attach(Region r, Ref<Section> section, Type type, Permission perm
 }
 
 void Tables::Detach(Region r) {
-    Change change{options.observer, {r}};
+    const auto footprint = HostFootprint(r, host_page);
+    Change change{options.observer, {footprint}};
     vm.Detach(r);
-    Set(r, {});
+    Set(footprint, {});
     Invalidate(r);
     static_cast<void>(change.Done());
 }
