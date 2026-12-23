@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 
+#include "session/core/card.hpp"
 #include "session/core/fake.hpp"
 
 namespace lichii::session {
@@ -107,7 +108,15 @@ private:
     bool Apply(TouchInput) { return false; }
 
     bool Apply(const DebugRequest& request) {
-        if (request.json == R"({"method":"fake.crash"})") {
+        if (request.json == headless::kIdentify && state_ == SessionState::Idle) {
+            events_.emplace_back(DebugReply{request.id, core_.kIdentity, {}});
+        } else if (request.id == headless::kCard && request.json.starts_with(headless::kModePrefix) &&
+                   state_ == SessionState::Idle && !card_) {
+            card_ = headless::Card::Prepare(request.json);
+            return card_ != nullptr;
+        } else if (request.json == headless::kFakeExit && state_ == SessionState::Idle) {
+            fake_exit_ = true;
+        } else if (request.json == R"({"method":"fake.crash"})") {
             fault_ = Fault::Crash;
         } else if (request.json == R"({"method":"fake.hang"})") {
             fault_ = Fault::Hang;
@@ -161,13 +170,20 @@ private:
                     }
                 }
             } else if (state_ == SessionState::Stopping) {
+                if (card_ && !closing_) {
+                    if (auto report = card_->Report()) {
+                        events_.emplace_back(std::move(*report));
+                    }
+                }
                 events_.emplace_back(core_.Snapshot());
                 Transition(SessionState::Ended);
             } else if (closing_) {
                 return;
             } else {
                 const bool playing = state_ == SessionState::Running && !awaiting_user_;
-                if (playing && Clock::now() >= frame) {
+                if (playing && fake_exit_) {
+                    StopGame();
+                } else if (playing && Clock::now() >= frame) {
                     events_.emplace_back(core_.Frame());
                     frame = Clock::now() + 16667us;
                 } else {
@@ -189,12 +205,14 @@ private:
     LxHost host_;
     Pulse pulse_;
     Fake core_;
+    std::unique_ptr<headless::Card> card_;
     std::mutex mutex_;
     std::condition_variable changed_;
     SessionState state_ = SessionState::Idle;
     std::optional<Boot> boot_;
     SetSurface surface_{};
     bool awaiting_user_ = false;
+    bool fake_exit_ = false;
     bool closing_ = false;
     Fault fault_ = Fault::None;
     std::deque<ToFrontend> events_;

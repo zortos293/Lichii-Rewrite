@@ -58,7 +58,11 @@
     },
     "PicoSHA2": {
       "headers": "^picosha2\\.h$",
-      "allowed": ["os/fs/container", "mods", "cpu/aot", "gpu/shader/snx"]
+      "allowed": ["os/fs/container", "mods", "cpu/aot", "os/loader", "gpu/shader/snx"]
+    },
+    "LZ4": {
+      "headers": "^lz4\\.h$",
+      "allowed": ["os/loader"]
     },
     "Zstandard": {
       "headers": "^zstd\\.h$",
