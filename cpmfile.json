@@ -6,9 +6,17 @@
   },
   "scarletnx": {
     "repo": "scarletnx/ScarletNX",
-    "options": ["DOWNLOAD_ONLY", "YES"],
     "version": "e1ceb819bd2b48d11322bafc7852584c6c0a5c84",
-    "hash": "ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190"
+    "hash": "ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190",
+    "options": [
+      "SNX_LIBRARY_ONLY ON"
+    ],
+    "patches": [
+      "cmake/scarletnx/confine.patch",
+      "cmake/scarletnx/ordering.patch",
+      "cmake/scarletnx/ounce.patch",
+      "cmake/scarletnx/library-only.patch"
+    ]
   },
   "SPIRV-Headers": {
     "repo": "KhronosGroup/SPIRV-Headers",
