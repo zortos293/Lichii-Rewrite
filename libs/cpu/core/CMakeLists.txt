@@ -1,6 +1,6 @@
 lichii_library(
   SOURCES process.cpp
-  DEPS base cpu/fault cpu/snx
+  DEPS base cpu/aot cpu/fault cpu/snx
 )
 
 set(memory memory_posix.cpp)

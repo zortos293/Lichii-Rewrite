@@ -1,7 +1,9 @@
 #include <array>
 #include <barrier>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
+#include <random>
 #include <thread>
 #include <vector>
 
@@ -19,6 +21,77 @@ using namespace cpu;
 constexpr u64 kBase = 0x800'0000;
 constexpr u64 kFar = GuestMemory::kSize - 0x4000;
 constexpr u32 kCallX1 = 0xd63f0020;
+
+TEST_CASE("The public process factory builds on a miss and loads on the next launch", "[cpu]") {
+    namespace fs = std::filesystem;
+    using namespace std::chrono_literals;
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    memory.Write(kBase, {Movz(0, 42), Svc(0), kReturn});
+    const std::array entries{kBase};
+    const std::array modules{CodeImage{kBase, 4096, entries}};
+    const auto directory =
+        fs::temp_directory_path() / ("lichii-factory-" + std::to_string(std::random_device{}()));
+    REQUIRE(fs::create_directory(directory));
+    const ProcessConfig config{Model::CortexA57, Isa::A64, memory.arena(), modules, directory};
+    {
+        auto process = Process::Create(config);
+        REQUIRE(process);
+        ScriptedHost host;
+        Registers registers{.pc = kBase};
+        (*process)->NewThread(host)->Run(registers);
+        REQUIRE_FALSE(host.exception);
+        CHECK(registers.x[0] == 42);
+        const auto until = std::chrono::steady_clock::now() + 20s;
+        while (!fs::exists(directory / "aot.cache") && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(1ms);
+        REQUIRE(fs::exists(directory / "aot.cache"));
+    }
+    {
+        auto manual = RecompiledProcess::Create(config);
+        REQUIRE(manual);
+        CHECK((*manual)->GetStats().cached == 0);
+        REQUIRE((*manual)->CompileAhead());
+    }
+    {
+        auto process = Process::Create(config);
+        REQUIRE(process);
+        CHECK((*process)->GetStats().cached == 1);
+        ScriptedHost host;
+        const auto thread = (*process)->NewThread(host);
+        Registers registers{.pc = kBase};
+        thread->Run(registers);
+        REQUIRE_FALSE(host.exception);
+        CHECK(registers.x[0] == 42);
+        CHECK((*process)->GetStats().misses == 0);
+        CHECK((*process)->GetStats().functions == 0);
+        process->reset();
+        registers = {.pc = kBase};
+        thread->Run(registers);
+        CHECK(registers.x[0] == 42);
+    }
+    fs::remove_all(directory);
+}
+
+TEST_CASE("A guest thread can start after stopping its process's background builder", "[cpu]") {
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    std::array<u64, 1024> entries;
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        entries[i] = kBase + i * 16;
+        memory.Write(entries[i], {Movz(0, static_cast<u32>(i)), Svc(0), kReturn});
+    }
+    const std::array modules{CodeImage{kBase, 0x4000, entries}};
+    auto process = Process::Create({Model::CortexA78C, Isa::A64, memory.arena(), modules});
+    REQUIRE(process);
+    ScriptedHost host;
+    const auto thread = (*process)->NewThread(host);
+    process->reset();
+    Registers r{.pc = entries.back()};
+    thread->Run(r);
+    CHECK_FALSE(host.exception);
+    CHECK(r.x[0] == entries.size() - 1);
+}
 
 TEST_CASE("A call spans a sparse address space and faults at the exact unmapped target", "[cpu]") {
     GuestMemory memory;
