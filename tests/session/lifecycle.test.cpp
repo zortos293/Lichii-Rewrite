@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 
+#include "session/desktop.hpp"
 #include "session/transport/pipe.hpp"
 
 namespace lichii {
@@ -81,6 +82,34 @@ struct Frontend {
 const Boot kBoot{"fake input.bin", 7, {}};
 
 } // namespace
+
+TEST_CASE("desktop ExeFS and card verification are mutually exclusive") {
+    const DebugRequest exefs{homebrew::kSelect, homebrew::kDesktopExeFs};
+    const DebugRequest card{homebrew::kCard, R"({"method":"session.sd","mode_hex":"61"})"};
+    const DebugRequest mount{homebrew::kRomFs, R"({"method":"session.romfs","path_hex":"61"})"};
+    Frontend frontend;
+    frontend.Start(false);
+    CHECK(frontend.Send(mount) == LX_REFUSED);
+    SECTION("ExeFS accepts desktop settings and one explicit mount") {
+        REQUIRE(frontend.Send(exefs) == LX_OK);
+        REQUIRE(frontend.WaitFor<DebugReply>());
+        CHECK(frontend.Send(exefs) == LX_REFUSED);
+        CHECK(frontend.Send(card) == LX_REFUSED);
+        CHECK(frontend.Send(SetSetting{"audio.volume", "75"}) == LX_OK);
+        CHECK(frontend.Send(mount) == LX_OK);
+        CHECK(frontend.Send(mount) == LX_REFUSED);
+    }
+    SECTION("a prepared card excludes ExeFS") {
+        REQUIRE(frontend.Send(card) == LX_OK);
+        CHECK(frontend.Send(exefs) == LX_REFUSED);
+    }
+    SECTION("desktop NRO accepts a card, not RomFS") {
+        REQUIRE(frontend.Send(DebugRequest{homebrew::kSelect, homebrew::kDesktop}) == LX_OK);
+        CHECK(frontend.Send(mount) == LX_REFUSED);
+        CHECK(frontend.Send(card) == LX_OK);
+    }
+    CHECK(frontend.client->Close() == Exit{Reason::Normal});
+}
 
 TEST_CASE("one session: load, cancel from the callback, pause, resume, stop and snapshot") {
     const bool local = GENERATE(true, false);

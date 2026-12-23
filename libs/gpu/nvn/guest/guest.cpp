@@ -9,6 +9,7 @@
 
 #include "base/unimplemented.hpp"
 #include "gpu/nvn/api/bindings.hpp"
+#include "gpu/nvn/guest/state.hpp"
 #include "gpu/nvn/recorder/return.hpp"
 
 namespace lichii::gpu::nvn {
@@ -1114,6 +1115,12 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
             return Unsupported(fn);
         }
         return result;
+    }
+    if (const auto call = FindStateCall(fn)) {
+        if (const auto result = call(memory_, frame); !result) {
+            return std::unexpected(result.error());
+        }
+        return {};
     }
     if ((fn == CommandBufferInitialize || fn == MemoryPoolBuilderSetDevice ||
          fn == TextureBuilderSetDevice) &&

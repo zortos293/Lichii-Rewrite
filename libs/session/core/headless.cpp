@@ -4,11 +4,13 @@
 #include <format>
 #include <fstream>
 
+#include "session/desktop.hpp"
+
 namespace lichii::session::headless {
 namespace {
 
 namespace fs = std::filesystem;
-constexpr std::string_view kRomFsPrefix = R"({"method":"session.romfs","path_hex":")";
+constexpr std::string_view kRomFsPrefix = homebrew::kRomFsPrefix;
 
 DebugRequest HexRequest(u32 id, std::string_view prefix, std::string_view bytes) {
     std::string json{prefix};
@@ -45,7 +47,7 @@ std::optional<DebugRequest> ReadMode(const fs::path& root) {
 }
 
 DebugRequest RomFsRequest(std::string_view path) {
-    return HexRequest(kRomFs, kRomFsPrefix, path);
+    return HexRequest(homebrew::kRomFs, kRomFsPrefix, path);
 }
 
 std::optional<fs::path> RomFsPath(std::string_view json) {

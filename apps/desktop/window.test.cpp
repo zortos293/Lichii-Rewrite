@@ -66,9 +66,11 @@ public:
         return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
     }
 
-    bool Open(bool fake, QString fault = {}, QString report = {}) {
+    bool Open(bool fake, QString fault = {}, QString report = {}, QUrl romfs = {}) {
         engine_ = std::make_unique<QQmlApplicationEngine>();
         engine_->setInitialProperties({{"folder", QUrl::fromLocalFile(files_.path())},
+                                       {"exefs", !romfs.isEmpty()},
+                                       {"romfs", romfs},
                                        {"fake", fake},
                                        {"fault", fault},
                                        {"report", report}});
@@ -328,6 +330,58 @@ private slots:
         ui.Click("launch");
         QTRY_VERIFY_WITH_TIMEOUT(ui.window->property("problem").toString().contains("NRO"), 15000);
         QCOMPARE(ui.Phase(), "idle");
+    }
+
+    void ExeFsMountAndRetry() {
+        Preview ui;
+        const auto fixture = QCoreApplication::applicationDirPath() + "/fixture/";
+        for (const auto& name : {"main.npdm", "rtld", "main"}) {
+            QFile file(fixture + name);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QVERIFY(ui.File(name, file.readAll()));
+        }
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        QFile image(data.filePath("plain data.romfs"));
+        QVERIFY(QFile::copy(fixture + "plain data.romfs", image.fileName()));
+        QVERIFY(image.open(QIODevice::ReadWrite));
+        const auto bytes = image.readAll();
+        QVERIFY(image.seek(0x207) && image.putChar('?'));
+        image.close();
+        QVERIFY(ui.Open(false, {}, {}, QUrl::fromLocalFile(image.fileName())));
+        QTRY_COMPARE(ui.Item("library")->property("count").toInt(), 1);
+        QVERIFY(!ui.Item("search")->isVisible());
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("problem").toString(), "Guest breakpoint", 15000);
+        QCOMPARE(ui.window->property("guestName").toString(), "Synthetic");
+        QCOMPARE(ui.Item("launch")->property("text").toString(), "Try again");
+        QVERIFY(image.open(QIODevice::WriteOnly));
+        QCOMPARE(image.write(bytes), bytes.size());
+        image.close();
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("status").toString(), "Homebrew exited", 15000);
+        QVERIFY(image.open(QIODevice::ReadOnly));
+        QCOMPARE(image.readAll(), bytes);
+        image.close();
+
+        ui.Click("romfsAction");
+        QTRY_COMPARE(ui.Item("romfsAction")->property("text").toString(), "Attach RomFS");
+        QTRY_VERIFY(!ui.window->property("scanning").toBool());
+        QFile unmounted(fixture + "unmounted");
+        QVERIFY(unmounted.open(QIODevice::ReadOnly));
+        QVERIFY(ui.File("main", unmounted.readAll()));
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("status").toString(), "Homebrew exited", 15000);
+        QVERIFY(ui.File("unexpected.nro"));
+        ui.Click("launch");
+        QTRY_COMPARE_WITH_TIMEOUT(ui.window->property("problem").toString(), "Invalid ExeFS layout", 15000);
+        QVERIFY(QMetaObject::invokeMethod(ui.window, "selectFolder",
+                                          Q_ARG(QUrl, ui.window->property("folder").toUrl()),
+                                          Q_ARG(bool, false)));
+        QTRY_VERIFY(!ui.window->property("scanning").toBool());
+        QVERIFY(ui.Item("search")->isVisible());
+        QVERIFY(!ui.Item("romfsAction")->isVisible());
+        QCOMPARE(ui.Item("library")->property("count").toInt(), 1);
     }
 
     void RealGuestOverrides() {

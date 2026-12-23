@@ -64,6 +64,22 @@ References: [ScarletNX device behavior and constants](https://github.com/scarlet
 Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_command.c#L730-L747)
 and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
 
+## Fixed-function and vertex state
+
+The [A64 state calls](state.cpp) operate on guest bytes, not device handles. A byte copy
+is an independent state. The [packed layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L428-L488)
+uses four bytes for a channel mask, color state, polygon state or vertex attribute,
+eight for a blend state, depth/stencil state or vertex stream, and 24 for multisampling.
+The last 16 bytes of a multisample state hold X and Y in the low and high nibbles,
+respectively, in sixteenths of a pixel. The grid uses the larger of the two sample counts.
+
+Getters validate every output range before writing any result. Channel booleans take
+one byte, enums four and the A64 vertex attribute offset eight. The `[state]` tests
+use synthetic A64 calls to check [defaults and updates](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2597-L3057)
+against packed words as well as getter results. They do not bind state to command
+buffers. Those commands still report `Unsupported`; setting a field does not change
+`DrawState` or render anything.
+
 ## Samplers
 
 The 48-byte builder carries 44 bytes of state and the generation of the one

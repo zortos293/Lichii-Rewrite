@@ -18,7 +18,7 @@ public:
     ~Desktop() override;
 
 Q_SIGNALS:
-    void scan(QUrl folder, bool fake);
+    void scan(QUrl folder, bool fake, bool exefs, QUrl romfs);
     void configure(QString path, QString key, QString input, bool reset);
     void start(QString path, QString fault, QString report, QWindow* display);
     void stop();
