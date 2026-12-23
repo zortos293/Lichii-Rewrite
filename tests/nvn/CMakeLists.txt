@@ -5,7 +5,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_file(LICHII_LAVAPIPE_ICD NAMES lvp_icd.json "lvp_icd.${CMAKE_SYSTEM_PROCESSOR}.json"
     PATHS /usr/share/vulkan/icd.d REQUIRED)
   lichii_program(test-nvn-clear SOURCES clear.test.cpp
-    DEPS gpu/nvn/guest gpu/vk/renderer cpu/core os/kernel/memory LINK Catch2::Catch2WithMain xcb)
+    DEPS gpu/nvn/guest gpu/shader/snx gpu/vk/renderer cpu/core os/kernel/memory LINK Catch2::Catch2WithMain xcb)
   add_test(NAME tests/nvn/readback
     COMMAND xvfb-run -a -s "-noreset -screen 0 640x480x24" $<TARGET_FILE:test-nvn-clear>)
   set_tests_properties(tests/nvn/readback PROPERTIES ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"

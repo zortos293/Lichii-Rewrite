@@ -9,6 +9,7 @@ struct QueueState {
     bool initial_upper_left{};
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
     std::optional<SetDescriptorPool> textures, samplers;
+    std::optional<GraphicsStages> stages;
     std::optional<Pinned<ImageView>> color;
     std::optional<Viewport> viewport;
     u32 row_stride{};
@@ -29,6 +30,12 @@ struct Rendering {
     Lease depth_owner, color_owner;
 };
 
+struct GraphicsSelection {
+    GraphicsPair hashes;
+    bool near_zero;
+    ProgramKey key{};
+};
+
 struct Draw {
     DrawCall call;
     std::optional<IndexBuffer> indices;
@@ -38,6 +45,7 @@ struct Draw {
     DepthStencil depth_stencil{};
     std::vector<Attribute> attributes{};
     std::vector<VertexStream> streams{};
+    std::optional<GraphicsSelection> graphics{};
 };
 
 struct Clear {

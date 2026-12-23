@@ -141,9 +141,25 @@ The adapter checks the table, call arrays, and targets before replacing any map.
 It stores the maps but does not execute subroutine choices. A stage with subroutines
 cannot produce a translation request.
 
-`ProgramStage::Request` borrows the snapshot. Supply the host capabilities and
-pipeline facts and consume the request before replacing or finalizing the program.
-`SetShaders` does not compile, register a pipeline, bind commands, or draw.
+`CommandBufferBindProgram` selects vertex (bit 0), fragment (bit 1), or both.
+For each selected stage it checks the live shader pool and compares the header,
+code and constants with the saved bytes. Generation alone is not conclusive:
+the session invalidates a larger range when returning to the CPU. A replacement
+pool at the same address is not the original pool.
+
+The renderer owner queries capabilities for each stage. `ProgramStage::Request`
+borrows the snapshot only during translation. The supported pipeline has no
+integer inputs, integer targets, user clip mask, early fragment tests or shader resources. The code
+address comes from that stage. A descriptor, including a uniform or auxiliary,
+fails the bind. Only successful translations supply an immutable shader ID.
+The guest compares the complete SPIR-V on hash matches.
+
+The recorder saves IDs, not pointers into the program. Replacement, finalization
+or closing a separate shader pool cannot change an earlier bind. A null program
+or absent selected stage clears that slot. Submission registers complete pairs
+used by draws once per renderer. The guest and renderer share a lifetime. Use
+the high bit of the program key for these graphics pairs, not external or compute
+registrations. See [replay](../replay/README.md) for push data and viewport rules.
 
 Sources: ScarletNX's [program layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L194-L223),
 [stage and linkage checks](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L1851-L2357),
