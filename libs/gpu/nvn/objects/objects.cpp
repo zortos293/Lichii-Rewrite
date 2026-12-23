@@ -26,7 +26,7 @@ std::span<std::byte> Memory::Access(GuestRange range, bool writable) const {
 }
 
 std::optional<u64> Pool::GpuAddress(u64 next) const {
-    const u64 padding = Virtual() ? (-next & (kPage - 1)) : 0;
+    const u64 padding = -next & (kPage - 1);
     const auto remaining = std::numeric_limits<u64>::max() - next;
     if (!next || !description.storage.size || padding > remaining ||
         description.storage.size > remaining - padding) {
