@@ -1,0 +1,10 @@
+[[profile]]
+title = "00000000000000AB"
+build_id = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+evidence = "https://github.com/zortos293/lichii-rewrite/blob/main/libs/mods/profile.test.cpp"
+credit = "Lichii synthetic settings test"
+
+[profile.settings]
+"audio.volume" = 45
+"audio.sound" = "mono"
+"core.limit_speed" = false
