@@ -1,6 +1,6 @@
 #pragma once
 
-#include "gpu/nvn/guest/resources.hpp"
+#include "gpu/nvn/guest/program.hpp"
 #include "gpu/nvn/guest/sampler.hpp"
 #include "gpu/nvn/texture/texture.hpp"
 
@@ -37,6 +37,7 @@ public:
     [[nodiscard]] std::expected<std::size_t, Error> Pump();
     [[nodiscard]] bool Complete(Submission submission);
     MappedResources& Storage() { return resources_; }
+    [[nodiscard]] const GuestProgram* FindProgram(u64 address) const;
     [[nodiscard]] std::optional<Pinned<ImageView>> Image(u64 address) const {
         return textures_.Image(address);
     }
@@ -114,6 +115,8 @@ private:
     Replay replay_;
     DeviceState device_{};
     u32 device_generation_{1};
+    u64 next_program_{1};
+    std::unordered_map<u64, GuestProgram> programs_;
     std::unordered_map<u64, Sampler> samplers_;
     u64 next_descriptor_pool_{1};
     std::unordered_map<u64, DescriptorPool> descriptor_pools_;

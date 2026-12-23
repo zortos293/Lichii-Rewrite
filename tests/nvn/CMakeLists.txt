@@ -1,4 +1,5 @@
-lichii_test(guest SOURCES guest.test.cpp DEPS gpu/nvn/guest cpu/core os/kernel/memory)
+lichii_test(guest SOURCES guest.test.cpp DEPS gpu/nvn/guest gpu/shader/snx cpu/core os/kernel/memory
+  LINK SPIRV-Tools-static)
 
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_file(LICHII_LAVAPIPE_ICD NAMES lvp_icd.json "lvp_icd.${CMAKE_SYSTEM_PROCESSOR}.json"
