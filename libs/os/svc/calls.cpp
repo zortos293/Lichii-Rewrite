@@ -12,11 +12,20 @@ using namespace result::svc;
 using result::svc::kInvalidHandle;
 namespace {
 
+class ReservedEvent final : public Event {
+public:
+    explicit ReservedEvent(ResourceLimit& limits) : limits_(&limits) {}
+    ~ReservedEvent() override { limits_->Release(LimitableResource::Events, 1); }
+
+private:
+    const Ref<ResourceLimit> limits_;
+};
+
 class WritableEvent final : public KObject {
 public:
     static constexpr ObjectType kType = ObjectType::WritableEvent;
-    WritableEvent() : KObject(kType) {}
-    const Ref<Event> read = MakeRef<Event>();
+    explicit WritableEvent(Ref<Event> event) : KObject(kType), read(std::move(event)) {}
+    const Ref<Event> read;
 };
 
 Deadline Timeout(i64 ns) {
@@ -146,13 +155,27 @@ Result Host::GetThreadId(Thread&, u64& id, Handle handle) {
 }
 
 Result Host::CreateEvent(Thread&, Handle& write, Handle& read) {
-    auto event = MakeRef<WritableEvent>();
+    auto& limits = self_.Owner().Limits();
+    if (!limits.Reserve(LimitableResource::Events, 1)) {
+        return kLimitReached;
+    }
+    Ref<Event> event;
+    Ref<WritableEvent> writable;
+    try {
+        event = MakeRef<ReservedEvent>(limits);
+        writable = MakeRef<WritableEvent>(event);
+    } catch (const std::bad_alloc&) {
+        if (!event) {
+            limits.Release(LimitableResource::Events, 1);
+        }
+        return kOutOfResource;
+    }
     auto& handles = self_.Owner().Handles();
-    auto writer = handles.Add(event);
+    auto writer = handles.Add(std::move(writable));
     if (!writer) {
         return writer.error();
     }
-    auto reader = handles.Add(event->read);
+    auto reader = handles.Add(event);
     if (!reader) {
         handles.Close(*writer);
         return reader.error();

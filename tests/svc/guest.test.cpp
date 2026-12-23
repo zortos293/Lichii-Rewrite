@@ -161,6 +161,62 @@ TEST_CASE("Direct launch refuses checked-only or A32 and never widens a partial 
     CHECK(large.process->Memory().Query(kData).permission == MemoryPermission::ReadWrite);
 }
 
+TEST_CASE("A closed exited worker frees the last TLS slot for a new guest thread") {
+    constexpr std::array code{Movz(24, 119),
+                              AddImmediate(1, 19, 0),
+                              Movz(2, 0),
+                              AddImmediate(3, 20, 0x800),
+                              Movz(4, 40),
+                              Movz(5, 0),
+                              Svc(8),
+                              SubImmediate(24, 24, 1),
+                              BranchNonzero(24, -7),
+                              Store(0, 20),
+                              Store(1, 20, 8),
+                              AddImmediate(0, 1, 0),
+                              Svc(9),
+                              Store(0, 20, 16),
+                              AddImmediate(1, 20, 8),
+                              Movz(2, 1),
+                              SubImmediate(3, 2, 2),
+                              Svc(0x18),
+                              Store(0, 20, 24),
+                              AddImmediate(0, 21, 0),
+                              Svc(0x0b),
+                              AddImmediate(1, 19, 0),
+                              Movz(2, 0),
+                              AddImmediate(3, 20, 0x800),
+                              Movz(4, 40),
+                              Movz(5, 0),
+                              Svc(8),
+                              Store(0, 20, 48),
+                              Load(0, 20, 8),
+                              Svc(0x16),
+                              Store(0, 20, 32),
+                              AddImmediate(1, 19, 0),
+                              Movz(2, 0),
+                              AddImmediate(3, 20, 0x800),
+                              Movz(4, 40),
+                              Movz(5, 0),
+                              Svc(8),
+                              Store(0, 20, 40),
+                              Svc(7),
+                              Svc(10)};
+    Program program{code};
+    REQUIRE(program.process->Limits().SetLimit(LimitableResource::Threads, 120));
+    program.initial.x[19] = kCode + sizeof(code) - sizeof(u32);
+    program.initial.x[21] = 10'000'000;
+    program.Run();
+    REQUIRE_FALSE(program.guest->Fault());
+    CHECK(program.Read(0) == 0);
+    CHECK(program.Read(8) != 0);
+    CHECK(program.Read(16) == 0);
+    CHECK(program.Read(24) == 0);
+    CHECK(program.Read(32) == 0);
+    CHECK(program.Read(48) == kOutOfResource.raw);
+    CHECK(program.Read(40) == 0);
+}
+
 TEST_CASE("A second core polls while the caller edits permissions, then exits on process stop") {
     constexpr std::array code{Svc(0x45),
                               Store(1, 20),

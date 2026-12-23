@@ -145,7 +145,7 @@ private:
 };
 
 // Stays signaled until something clears it, as the console's events do.
-class Event final : public Waitable {
+class Event : public Waitable {
 public:
     static constexpr ObjectType kType = ObjectType::Event;
 

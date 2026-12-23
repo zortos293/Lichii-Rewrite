@@ -32,6 +32,7 @@ public:
         REQUIRE(arena->Map(kReadOnly, 0x10000, MemoryType::Code, MemoryPermission::Read).Ok());
         auto limits = arena->Limits();
         REQUIRE(limits->SetLimit(LimitableResource::Threads, 2));
+        REQUIRE(limits->SetLimit(LimitableResource::Events, 4));
         ProcessInfo info{
             .id = 0x1122334455667788, .name = "test", .is_64bit = a64, .handle_capacity = capacity};
         auto process = MakeRef<Process>(info, std::move(space), limits);
@@ -243,6 +244,7 @@ TEST_CASE("Failed allocation and pointer validation leave no handles or writes")
     Caller caller{true, 2};
     caller.Check(0x45, {}, kOutOfHandles);
     CHECK(caller.kernel->process->Handles().Count() == 1);
+    CHECK(caller.kernel->process->Limits().Current(LimitableResource::Events) == 0);
     caller.Check(6, {kReadOnly, 0, kData}, kInvalidPointer);
     caller.Check(0x18, {0, kCode - 1, 1}, kInvalidPointer);
     caller.Check(0x1f, {0, kData - 1}, kInvalidPointer);
@@ -254,6 +256,33 @@ TEST_CASE("Failed allocation and pointer validation leave no handles or writes")
     caller.Check(0x13, {caller.handle.value, kCode, 0x1000, 1}, kInvalidHandle);
     caller.Check(0x34, {kData, 2, 0, 0}, kInvalidState);
     caller.Check(0x35, {kData + 1, 0}, kInvalidAddress);
+}
+
+TEST_CASE("Both event endpoints and retained readers share one reservation") {
+    Caller caller;
+    auto& limits = caller.kernel->process->Limits();
+    constexpr auto kEvents = LimitableResource::Events;
+    REQUIRE(limits.SetLimit(kEvents, 1));
+    auto first = caller.Call(0x45);
+    REQUIRE(first[0] == 0);
+    auto reader = caller.thread->Find<Event>(Handle{static_cast<u32>(first[2])});
+    REQUIRE(reader);
+    CHECK(limits.Current(kEvents) == 1);
+    caller.Check(0x45, {}, kLimitReached);
+    caller.Check(0x16, {first[2]});
+    caller.Check(0x11, {first[1]});
+    CHECK(reader->IsSignaled());
+    caller.Check(0x16, {first[1]});
+    CHECK(limits.Current(kEvents) == 1);
+    reader = nullptr;
+    CHECK(limits.Current(kEvents) == 0);
+    auto second = caller.Call(0x45);
+    REQUIRE(second[0] == 0);
+    caller.Check(0x16, {second[1]});
+    CHECK(limits.Current(kEvents) == 1);
+    caller.Check(0x16, {second[2]});
+    CHECK(limits.Current(kEvents) == 0);
+    CHECK(limits.Peak(kEvents) == 1);
 }
 
 } // namespace

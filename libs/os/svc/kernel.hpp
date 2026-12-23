@@ -9,8 +9,6 @@
 
 namespace lichii::os::svc {
 
-class Host;
-
 class Kernel final {
 public:
     Kernel(Ref<Process> owner, std::shared_ptr<service::ServiceRegistry> services,
@@ -41,26 +39,25 @@ public:
     bool started = false;
 
 private:
-    std::array<std::weak_ptr<Host>, kSlots> slots_;
+    std::array<std::weak_ptr<cpu::Registers>, kSlots> slots_;
     u64 next_id_ = 1;
     u32 running_ = 0;
 };
 
 class Host final : public cpu::Host, public SvcHandlers {
 public:
-    Host(Kernel& kernel, GuestThread& self, cpu::Registers initial)
-        : initial(initial), kernel_(kernel), self_(self) {}
+    Host(Kernel& kernel, GuestThread& self, std::shared_ptr<cpu::Registers> entry)
+        : kernel_(kernel), self_(self), entry_(std::move(entry)) {}
 
     cpu::Next Svc(cpu::Registers& registers, u32 number) noexcept override;
     cpu::Next Poll(cpu::Registers&) noexcept override;
     cpu::Next Raise(cpu::Registers&, const cpu::Exception& exception) noexcept override;
     u64 Ticks() noexcept override;
 
-    const cpu::Registers initial;
-
 private:
     Kernel& kernel_;
     GuestThread& self_;
+    const std::shared_ptr<cpu::Registers> entry_;
     bool exiting_ = false;
 
     Ref<GuestThread> FindThread(Handle handle);

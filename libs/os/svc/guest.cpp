@@ -37,6 +37,9 @@ Result Guest::Start(cpu::Registers initial, i32 priority, i32 core) {
     if (!limits.Limit(LimitableResource::Threads) && !limits.SetLimit(LimitableResource::Threads, 96)) {
         return kLimitReached;
     }
+    if (!limits.Limit(LimitableResource::Events) && !limits.SetLimit(LimitableResource::Events, 800)) {
+        return kLimitReached;
+    }
     std::random_device random;
     for (auto& word : kernel.entropy) {
         word = (u64{random()} << 32) | random();
@@ -58,27 +61,44 @@ Result Kernel::Create(Handle& handle, cpu::Registers initial, i32 priority, i32 
     if (core < 0 || core >= 6 || !(core_mask & (u64{1} << core))) {
         return kInvalidCoreId;
     }
-    const std::scoped_lock lock{mutex};
-    if (stopped) {
-        return kInvalidState;
+    auto entry = std::make_shared<cpu::Registers>(initial);
+    u64 id;
+    {
+        std::unique_lock lock{mutex};
+        const auto free_slot = [&] {
+            return std::ranges::find_if(slots_, [](const auto& slot) { return slot.expired(); });
+        };
+        auto slot = free_slot();
+        if (slot == slots_.end()) {
+            lock.unlock();
+            scheduler.Reap();
+            lock.lock();
+            slot = free_slot();
+            if (slot == slots_.end()) {
+                return kOutOfResource;
+            }
+        }
+        const auto index = static_cast<u64>(slot - slots_.begin());
+        entry->tpidrro = arena->Regions().kernel.address + memory::kPage + index * kTlsSize;
+        *slot = entry;
+        id = next_id_++;
     }
-    const auto slot = std::ranges::find_if(slots_, [](const auto& host) { return host.expired(); });
-    if (slot == slots_.end()) {
-        return kOutOfResource;
-    }
-    const auto index = static_cast<u64>(slot - slots_.begin());
-    initial.tpidrro = arena->Regions().kernel.address + memory::kPage + index * kTlsSize;
-    auto created = scheduler.Create(process, {next_id_++, initial.tpidrro, priority, core, u64{1} << core});
+    auto created = scheduler.Create(process, {id, entry->tpidrro, priority, core, u64{1} << core});
     if (!created) {
         return created.error();
     }
     auto& thread = **created;
     memory::Pins pins{*arena};
-    auto* bytes = pins.Access(initial.tpidrro, kTlsSize, MemoryPermission::Write);
+    auto* bytes = pins.Access(entry->tpidrro, kTlsSize, MemoryPermission::Write);
     if (!bytes) {
         return kInvalidCurrentMemory;
     }
     std::memset(bytes, 0, kTlsSize);
+    const std::scoped_lock lock{mutex};
+    if (stopped) {
+        return kInvalidState;
+    }
+    thread.BindCpu(std::make_shared<Host>(*this, thread, entry));
     auto added = process->Handles().Add(*created);
     if (!added) {
         return added.error();
@@ -88,11 +108,8 @@ Result Kernel::Create(Handle& handle, cpu::Registers initial, i32 priority, i32 
         return result;
     }
     if (main) {
-        initial.x[1] = added->value;
+        entry->x[1] = added->value;
     }
-    auto host = std::make_shared<Host>(*this, thread, initial);
-    thread.BindCpu(host);
-    *slot = host;
     handle = *added;
     return kSuccess;
 }
@@ -105,12 +122,12 @@ Result Kernel::Start(Handle handle) {
         return kInvalidHandle;
     }
     const auto offset = thread->Info().tls_address - arena->Regions().kernel.address - memory::kPage;
-    auto host = slots_.at(offset / kTlsSize).lock();
-    if (!host || stopped) {
+    auto entry = slots_.at(offset / kTlsSize).lock();
+    if (!entry || stopped) {
         return kInvalidState;
     }
-    auto result = scheduler.Start(*thread, [this, initial = host->initial](GuestThread& guest) mutable {
-        guest.Cpu().Run(initial);
+    auto result = scheduler.Start(*thread, [this, entry](GuestThread& guest) {
+        guest.Cpu().Run(*entry);
         const std::scoped_lock finish{mutex};
         if (--running_ == 0) {
             stopped = true;

@@ -41,7 +41,11 @@ steady-clock epoch as the default `time:u` source, at the selected CPU model's r
 The first 64 KiB of the kernel region holds the process-local page and 512-byte TLS
 slots. Each slot stays reserved until its CPU binding dies. The default live-thread
 limit is 96 if the loader supplies none. A handle to an exited thread can retain its
-slot. The process has 120 slots and uses ordered cores, three on Switch or six on Switch 2.
+slot. The scheduler collects exited workers before a full slot table rejects a new
+thread. The process has 120 slots and uses ordered cores, three on Switch or six on Switch 2.
+
+`CreateEvent` reserves one event until the last reference to either endpoint goes away,
+including references held by waiters. It uses the process limit, defaulting to 800.
 
 Before a mapping change, the caller releases its core, serializes with other editors,
 then pauses the scheduler. If other guest execution cannot quiesce within one second,
