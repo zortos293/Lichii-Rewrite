@@ -27,6 +27,7 @@ enum class Topology : u8 {
 enum class IndexType : u8 { U8, U16, U32 };
 enum class Cull : u8 { None, Front, Back, Both };
 enum class PolygonMode : u8 { Fill, Line, Point };
+enum class ProvokingVertex : u8 { First, Last, PreferLast };
 enum class Compare : u8 { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always };
 enum class StencilOp : u8 {
     Keep,
@@ -98,6 +99,7 @@ struct Raster {
     f32 depth_bias{}, slope_factor{}, bias_clamp{};
     u32 sample_mask{~0u};
     u32 patch_vertices{};
+    ProvokingVertex provoking_vertex{ProvokingVertex::First};
 };
 
 struct Viewport {
