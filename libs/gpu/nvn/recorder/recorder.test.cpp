@@ -201,6 +201,28 @@ TEST_CASE("Both NVN ABIs decode checked registers, stack arguments and floating 
     ExerciseBindings<u64>();
 }
 
+TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 command bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    const u32 stack[]{0x1234, 0x56};
+    Frame<u32> draw{{f.kBuffer, 4, 2, 6}};
+    draw.stack = std::as_bytes(std::span{stack}).first(7);
+    const auto result = f.recorder.Invoke("nvnCommandBufferDrawElements", draw);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == Error::ShortStack);
+    f.Counts(0, 16);
+    draw.stack = std::as_bytes(std::span{stack});
+    REQUIRE(f.memory.Write(f.kCommands + 24, 0xbadbad00u));
+    f.Run("nvnCommandBufferDrawElements", draw);
+    f.Counts(24, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 1);
+    CHECK(std::get<DrawElements>(list->front()).index_buffer == 0x5600001234);
+    CHECK(f.memory.Read<u32>(f.kCommands + 24) == 0xbadbad00u);
+}
+
 TEST_CASE("Recording writes only charged command bytes and snapshots inline values") {
     Fixture f;
     f.Init(116);

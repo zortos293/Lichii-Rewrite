@@ -22,6 +22,9 @@ struct Cost {
 Cost Count(const DrawArrays&) {
     return {32};
 }
+Cost Count(const DrawElements&) {
+    return {24};
+}
 Cost Count(const DrawElementsBaseVertex&) {
     return {48};
 }

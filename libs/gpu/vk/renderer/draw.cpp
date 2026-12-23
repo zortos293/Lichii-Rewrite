@@ -107,7 +107,7 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
         const auto* args = std::get_if<Direct>(&call.arguments);
-        if (!args || state.indices || args->base_vertex || state.depth || state.colors.size() != 1 ||
+        if (!args || (!state.indices && args->base_vertex) || state.depth || state.colors.size() != 1 ||
             !state.colors[0] || state.viewports.size() != 1 ||
             state.colors[0]->image.format != Format::Rgba8Unorm) {
             throw Error{"direct single-color draw", VK_ERROR_FEATURE_NOT_PRESENT};
@@ -143,7 +143,12 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         api.vkCmdSetViewport(commands_, 0, 1, &viewport);
         api.vkCmdSetScissor(commands_, 0, 1, &scissor);
         api.vkCmdSetBlendConstants(commands_, state.blend_constant.data());
-        api.vkCmdDraw(commands_, args->count, args->instances, args->first, args->first_instance);
+        if (state.indices) {
+            api.vkCmdDrawIndexed(commands_, args->count, args->instances, args->first, args->base_vertex,
+                                 args->first_instance);
+        } else {
+            api.vkCmdDraw(commands_, args->count, args->instances, args->first, args->first_instance);
+        }
         api.vkCmdEndRendering(commands_);
         target_->Readback(commands_);
         Send(commands_);

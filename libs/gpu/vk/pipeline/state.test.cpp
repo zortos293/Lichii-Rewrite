@@ -104,6 +104,21 @@ TEST_CASE("Vertex layouts select pipelines independently of pool ranges and view
     CHECK((key() != base));
 }
 
+TEST_CASE("Byte indices require enabled support, not a different graphics pipeline") {
+    auto caps = TestCaps();
+    DrawState draw{};
+    const auto key = [&] { return Describe(caps, draw, Topology::TriangleStrip); };
+    const auto base = key();
+    draw.indices = IndexBuffer{{}, IndexType::U8, {}};
+    CHECK_THROWS_AS(key(), Error);
+    caps.index_type_uint8 = VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME;
+    CHECK((key() == base));
+    draw.indices->restart = 0xff;
+    CHECK(key().restart);
+    draw.indices->restart = 0xffff;
+    CHECK_THROWS_AS(key(), Error);
+}
+
 TEST_CASE("Unsupported state cannot become a default pipeline") {
     auto caps = TestCaps();
     DrawState draw{};

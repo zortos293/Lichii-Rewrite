@@ -59,7 +59,7 @@ descriptor layouts replaces this cache. No descriptor setup is needed for empty 
 
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
 with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
-descriptor-free compute, and direct non-indexed graphics with one RGBA8 UNORM color
+descriptor-free compute, and direct indexed or non-indexed graphics with one RGBA8 UNORM color
 target, one signed viewport, optional vertex streams and no depth attachment. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
 swapchain. No general render-state recording, storage descriptors, stencil,
@@ -89,9 +89,16 @@ range. A zero stride repeats one element. The pipeline key includes the layout,
 not the pool, generation, buffer offset or viewport. The queue owner drains the
 previous fence before uploads and before retiring any pool.
 
+An index binding selects `vkCmdDrawIndexed`. Its offset counts bytes; `Direct::first`
+and `count` count indices. The renderer scans only that subrange, skips enabled restart
+markers and checks each unsigned index plus the signed base before fetching attributes.
+It binds the original pool buffer without widening or rebasing the data. U8 requires
+[device support](../device/README.md#choosing-a-device). U16 and U32 use the core types.
+
 `tests/renderer/vertex` uses synthetic GLSL and a headless lavapipe device.
 It checks triangle coverage, scissor, winding, depth and attribute values in
 guest memory, including after changing a buffer range and rewriting its bytes.
+Four indexed draws check all three widths and both signs of the base vertex.
 It does not run guest shaders or NVN commands.
 
 ### Run the tests

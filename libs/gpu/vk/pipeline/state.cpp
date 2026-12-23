@@ -180,11 +180,12 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     State state;
     state.topology = Primitive(topology);
     if (draw.indices) {
-        if (draw.indices->type == IndexType::U8) {
+        const auto type = draw.indices->type;
+        if (type == IndexType::U8 && !caps.index_type_uint8) {
             Unsupported("8-bit indices");
         }
         if (draw.indices->restart) {
-            const auto cut = draw.indices->type == IndexType::U16 ? 0xffffu : ~0u;
+            const auto cut = type == IndexType::U8 ? 0xffu : type == IndexType::U16 ? 0xffffu : ~0u;
             if (*draw.indices->restart != cut || topology == Topology::Lines ||
                 topology == Topology::Triangles) {
                 Unsupported("primitive restart");

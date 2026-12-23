@@ -54,6 +54,10 @@ struct CopyImages {
 struct DrawArrays {
     i32 primitive, first, count;
 };
+struct DrawElements {
+    i32 primitive, index_type, count;
+    u64 index_buffer;
+};
 struct DrawElementsBaseVertex {
     i32 primitive, index_type, count, base_vertex;
     u64 index_buffer;
@@ -166,12 +170,12 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command =
-    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindTexture,
-                 BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
-                 BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
-                 BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram>;
+using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                             BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport,
+                             SetScissor, ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage,
+                             CopyImages, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
+                             BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams,
+                             BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements>;
 
 enum class Error {
     UnknownFunction,

@@ -75,6 +75,15 @@ struct Scene {
         return *result;
     }
 
+    void Indices(IndexType type, const auto& values) {
+        constexpr u64 offset = 772;
+        REQUIRE(gpu->WillWrite({kBase + offset, sizeof(values)}));
+        std::memcpy(arena->CpuBase() + kBase + offset, values.data(), sizeof(values));
+        state.indices = IndexBuffer{Resolve(offset, sizeof(values)), type, {}};
+        streams[0].buffer = Resolve(kOffset, streams[0].buffer.size);
+        color->image.storage = Resolve(kTarget, kWidth * kHeight * 4);
+    }
+
     void Render() {
         gpu->Draw(state, {Topology::Triangles, draw});
         gpu->LandWrites({});
@@ -149,6 +158,87 @@ TEST_CASE("Sparse bindings fetch the first instance and keep the pool alive thro
     REQUIRE_FALSE(scene.gpu->Failure());
     CHECK_FALSE(scene.gpu->Resolve(kPool, kOffset, sizeof(kVertices)));
     scene.CheckPixels(0xff0000ff);
+}
+
+TEST_CASE("Indexed subranges draw four distinct quadrants with byte, short and word fetches") {
+    Scene scene;
+    std::array<Vertex, 16> vertices{};
+    for (u32 i = 0; i < vertices.size(); ++i) {
+        const u32 q = i / 4;
+        const auto x = static_cast<f32>((q & 1) + (i & 1)) - 1;
+        const auto y = static_cast<f32>((q >> 1) + ((i >> 1) & 1)) - 1;
+        vertices[i] = Vertex{
+            0, x, y, 1, 1, 1, q == 0 || q == 3 ? 1.f : 0.f, q == 1 || q == 3 ? 1.f : 0.f, q >= 2 ? 1.f : 0.f,
+            1};
+    }
+    REQUIRE(scene.gpu->WillWrite({kBase + kOffset, sizeof(vertices)}));
+    std::memcpy(scene.arena->CpuBase() + kBase + kOffset, vertices.data(), sizeof(vertices));
+    scene.streams[0].buffer = scene.Resolve(kOffset, sizeof(vertices));
+    scene.viewport = {0, 0, kWidth, kHeight, 0, 1, {}};
+    scene.draw = {6, 1};
+    const std::array<u16, 8> shorts{65535, 0, 1, 2, 2, 1, 3, 65535};
+    scene.Indices(IndexType::U16, shorts);
+    scene.Render();
+    scene.Indices(IndexType::U32, std::array<u32, 8>{~0u, 9, 10, 11, 11, 10, 12, ~0u});
+    scene.draw.base_vertex = -5;
+    scene.Render();
+    scene.Indices(IndexType::U8, std::array<u8, 8>{255, 8, 9, 10, 10, 9, 11, 255});
+    scene.draw.base_vertex = 0;
+    scene.Render();
+    scene.Indices(IndexType::U16, shorts);
+    scene.draw.base_vertex = 12;
+    scene.gpu->Draw(scene.state, {Topology::Triangles, scene.draw});
+    scene.gpu->Unmap({kBase, scene.arena->HostPage()});
+    REQUIRE_FALSE(scene.gpu->Failure());
+    constexpr std::array colors{0xff0000ffu, 0xff00ff00u, 0xffff0000u, 0xffffffffu};
+    for (u32 y = 0; y < kHeight; ++y) {
+        for (u32 x = 0; x < kWidth; ++x) {
+            CAPTURE(x, y);
+            const auto expected = colors[(y >= kHeight / 2) * 2 + (x >= kWidth / 2)];
+            CHECK(scene.arena->Read<u32>(kBase + kTarget + 4 * (y * kWidth + x)) == expected);
+        }
+    }
+}
+
+TEST_CASE("Indexed fetch bounds use the selected data and signed base, not the count") {
+    Scene scene;
+    scene.Indices(IndexType::U32, std::array<u32, 4>{999, 1, 2, 3});
+    auto& buffer = scene.state.indices->buffer;
+    SECTION("short index range") {
+        buffer.size--;
+    }
+    SECTION("first index wraps") {
+        scene.draw.first = ~0u;
+    }
+    SECTION("misaligned offset") {
+        buffer.offset++;
+    }
+    SECTION("stale generation") {
+        REQUIRE(scene.gpu->WillWrite({kBase + buffer.offset + 4, 4}));
+    }
+    SECTION("missing pool") {
+        buffer.pool = PoolId{2};
+    }
+    SECTION("one middle index reads past the stream") {
+        scene.Indices(IndexType::U32, std::array<u32, 4>{999, 1, 4, 2});
+    }
+    SECTION("positive base exceeds the final attribute") {
+        scene.draw.base_vertex = 1;
+    }
+    SECTION("negative base underflows") {
+        scene.draw.base_vertex = -2;
+    }
+    SECTION("positive base would wrap a word index to zero") {
+        scene.Indices(IndexType::U32, std::array<u32, 4>{999, 0, ~0u, 1});
+        scene.draw.base_vertex = 1;
+    }
+    SECTION("base without an index buffer") {
+        scene.state.indices.reset();
+        scene.draw.base_vertex = 1;
+    }
+    scene.gpu->Draw(scene.state, {Topology::Triangles, scene.draw});
+    REQUIRE(scene.gpu->Failure());
+    CHECK_FALSE(scene.gpu->NextCompletion());
 }
 
 TEST_CASE("Malformed or stale vertex fetches cannot issue a draw") {

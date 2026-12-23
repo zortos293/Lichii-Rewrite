@@ -789,6 +789,28 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two transla
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 direct indexed draws cover complementary Maxwell triangles") {
+    constexpr u64 indices = 0x7000;
+    REQUIRE(m.arena->Write(kStorage + indices, std::array<u16, 6>{0, 1, 2, 2, 4, 3}));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferDrawElements", {kCommand, 4, 1, 3, kGpu + indices});
+    m.Call("nvnCommandBufferDrawElementsBaseVertex", {kCommand, 4, 1, 3, kGpu + indices + 6, 0xffffffffu});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(handle);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 1);
+    for (u32 pixel = 0; pixel < 48; ++pixel) {
+        CAPTURE(pixel);
+        CHECK(m.arena->Read<u32>(kStorage + 0x8000 + pixel * 4) == 0xff0000ffu);
+    }
+}
+
 TEST_CASE("A scissored clear preserves surrounding pixels across a target switch and packed subcopies") {
     GuestMachine<Vulkan> m;
     RecordColors(m);

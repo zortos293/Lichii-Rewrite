@@ -257,6 +257,9 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, std::move(*state));
         } else if constexpr (fn == CommandBufferDrawArrays) {
             return Append(buffer, DrawArrays{static_cast<i32>(args.prim), args.first, args.count});
+        } else if constexpr (fn == CommandBufferDrawElements) {
+            return Append(buffer, DrawElements{static_cast<i32>(args.prim), static_cast<i32>(args.type),
+                                               args.count, args.ib});
         } else if constexpr (fn == CommandBufferDrawElementsBaseVertex) {
             return Append(buffer,
                           DrawElementsBaseVertex{static_cast<i32>(args.prim), static_cast<i32>(args.type),
@@ -516,6 +519,7 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
     route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
+    route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
