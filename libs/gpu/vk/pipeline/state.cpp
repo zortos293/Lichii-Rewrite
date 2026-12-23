@@ -179,6 +179,9 @@ void Attachments(State& state, const DrawState& draw, const Capabilities& caps) 
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology) {
     State state;
     state.topology = Primitive(topology);
+    if (draw.alpha_test != Compare::Always) {
+        Unsupported("alpha test");
+    }
     if (draw.indices) {
         const auto type = draw.indices->type;
         if (type == IndexType::U8 && !caps.index_type_uint8) {
