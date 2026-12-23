@@ -154,7 +154,7 @@ bool Volume::Directory(std::string_view path) const {
     return it != nodes_.end() && it->second.kind == Kind::Directory;
 }
 
-Result Volume::Create(std::string_view path, Kind kind, i64 size) {
+Result Volume::Create(std::string_view path, Kind kind, i64 size, FileTime now) {
     std::lock_guard lock(mutex_);
     if (!Valid(path)) {
         return kInvalidArgument;
@@ -172,7 +172,7 @@ Result Volume::Create(std::string_view path, Kind kind, i64 size) {
         return kUsableSpaceNotEnough;
     }
     const auto length = static_cast<std::size_t>(size);
-    nodes_.emplace(path, Node{kind, std::vector<u8>(length)});
+    nodes_.emplace(path, Node{kind, std::vector<u8>(length), {now, now, now}});
     used_ += length;
     return kSuccess;
 }
@@ -249,6 +249,15 @@ Result Volume::Type(std::string_view path, u32& type) const {
     return kSuccess;
 }
 
+std::expected<Timestamps, Result> Volume::Times(std::string_view path) const {
+    std::lock_guard lock(mutex_);
+    const auto it = nodes_.find(path);
+    if (it == nodes_.end()) {
+        return std::unexpected(kPathNotFound);
+    }
+    return it->second.times;
+}
+
 std::expected<std::unique_ptr<File>, Result> Volume::Open(std::string_view path, u32 mode) {
     std::lock_guard lock(mutex_);
     if (!(mode & (kRead | kWrite)) || (mode & ~7u) || ((mode & kAppend) && !(mode & kWrite))) {
@@ -312,7 +321,7 @@ File::~File() {
     }
 }
 
-Result File::Read(i64 offset, std::span<u8> output, i64& count) const {
+Result File::Read(i64 offset, std::span<u8> output, i64& count, FileTime now) const {
     std::lock_guard lock(owner_->mutex_);
     if (!(mode_ & kRead)) {
         return kReadUnpermitted;
@@ -324,10 +333,13 @@ Result File::Read(i64 offset, std::span<u8> output, i64& count) const {
     const auto n = std::min(output.size(), data.size());
     std::ranges::copy(data.first(n), output.begin());
     count = static_cast<i64>(n);
+    if (n && now) {
+        node_.times.accessed = now;
+    }
     return kSuccess;
 }
 
-Result File::Write(i64 offset, std::span<const u8> input) {
+Result File::Write(i64 offset, std::span<const u8> input, FileTime now) {
     std::lock_guard lock(owner_->mutex_);
     if (!(mode_ & kWrite)) {
         return kWriteUnpermitted;
@@ -352,10 +364,11 @@ Result File::Write(i64 offset, std::span<const u8> input) {
         }
     }
     std::ranges::copy(input, std::span(node_.bytes).subspan(start).begin());
+    node_.times.modified = now;
     return kSuccess;
 }
 
-Result File::SetSize(i64 size) {
+Result File::SetSize(i64 size, FileTime now) {
     std::lock_guard lock(owner_->mutex_);
     if (!(mode_ & kWrite)) {
         return kWriteUnpermitted;
@@ -363,7 +376,15 @@ Result File::SetSize(i64 size) {
     if (size < 0) {
         return kInvalidSize;
     }
-    return owner_->Resize(node_, static_cast<std::size_t>(size));
+    const auto length = static_cast<std::size_t>(size);
+    if (length == node_.bytes.size()) {
+        return kSuccess;
+    }
+    const auto result = owner_->Resize(node_, length);
+    if (result.Ok()) {
+        node_.times.modified = now;
+    }
+    return result;
 }
 
 i64 File::Size() const {

@@ -8,7 +8,13 @@ type nn::fs::ReadOption = u32;
 type nn::fs::WriteOption = u32;
 type nn::fs::QueryRangeInfo = bytes<0x40, 4>;
 type nn::fs::DirectoryEntry = bytes<0x310, 8>;
-type nn::fs::FileTimeStampRaw = bytes<0x20, 8>;
+type nn::fs::FileTimeStampRaw = struct {
+    i64 created;
+    i64 modified;
+    i64 accessed;
+    b8 is_valid;
+    bytes<7> padding;
+};
 type nn::fs::FileSystemAttribute = bytes<0xc0, 4>;
 type nn::fs::SaveDataInfo = bytes<0x60, 8>;
 type nn::fs::SaveDataSpaceId = u8;
@@ -82,7 +88,7 @@ interface nn::fssrv::sf::IFileSystem {
     [11] GetFreeSpaceSize(buffer<nn::fssrv::sf::Path, 0x19> path) -> i64 size;
     [12] GetTotalSpaceSize(buffer<nn::fssrv::sf::Path, 0x19> path) -> i64 size;
     [13] CleanDirectoryRecursively(buffer<nn::fssrv::sf::Path, 0x19> path);
-    @todo [14] GetFileTimeStampRaw(buffer<nn::fssrv::sf::Path, 0x19> path) -> nn::fs::FileTimeStampRaw timestamp;
+    [14] GetFileTimeStampRaw(buffer<nn::fssrv::sf::Path, 0x19> path) -> nn::fs::FileTimeStampRaw timestamp;
     @todo [15] QueryEntry(buffer<u8, 0x46> out_buffer, buffer<u8, 0x45> in_buffer, i32 query_id,
                           buffer<nn::fssrv::sf::Path, 0x19> path);
     @todo [16] GetFileSystemAttribute() -> nn::fs::FileSystemAttribute attribute;

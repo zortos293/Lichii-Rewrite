@@ -5,6 +5,7 @@
 
 #include "os/service/fs/fs.results.hpp"
 #include "os/service/fs/fs.swipc.hpp"
+#include "os/service/time/time.swipc.hpp"
 
 namespace lichii::os::service::fs {
 namespace {
@@ -15,6 +16,29 @@ namespace vfs = os::fs::vfs;
 using vfs::Kind;
 using vfs::Volume;
 using PathBuffer = ipc::InBuffer<Path>;
+namespace timesrv = nn::timesrv::detail::service;
+
+class UserClock {
+public:
+    UserClock(const ServiceRegistry& registry, Process& client) {
+        const auto service =
+            std::dynamic_pointer_cast<timesrv::IStaticService>(registry.Open("time:u", client));
+        if (service && !service->GetStandardUserSystemClock(clock_).Ok()) {
+            clock_.reset();
+        }
+    }
+
+    vfs::FileTime Now() const {
+        i64 seconds;
+        if (!clock_ || !clock_->GetCurrentTime(seconds).Ok()) {
+            return {};
+        }
+        return seconds;
+    }
+
+private:
+    std::shared_ptr<timesrv::ISystemClock> clock_;
+};
 
 std::string Name(PathBuffer buffer) {
     const auto path = buffer.Read();
@@ -62,7 +86,8 @@ private:
 
 class File final : public IFile {
 public:
-    explicit File(std::unique_ptr<vfs::File> file) : file_(std::move(file)) {}
+    File(std::unique_ptr<vfs::File> file, UserClock clock)
+        : file_(std::move(file)), clock_(std::move(clock)) {}
 
     Result Read(u32 option, i64 offset, ipc::OutBuffer<u8> buffer, i64 size, i64& count) override {
         if (option != 0) {
@@ -71,7 +96,7 @@ public:
         if (size < 0 || static_cast<u64>(size) > buffer.Count()) {
             return kInvalidSize;
         }
-        return file_->Read(offset, buffer.Bytes().first(static_cast<std::size_t>(size)), count);
+        return file_->Read(offset, buffer.Bytes().first(static_cast<std::size_t>(size)), count, clock_.Now());
     }
     Result Write(u32 option, i64 offset, ipc::InBuffer<u8> buffer, i64 size) override {
         if (option > 1) {
@@ -80,17 +105,18 @@ public:
         if (size < 0 || static_cast<u64>(size) > buffer.Count()) {
             return kInvalidSize;
         }
-        return file_->Write(offset, buffer.Bytes().first(static_cast<std::size_t>(size)));
+        return file_->Write(offset, buffer.Bytes().first(static_cast<std::size_t>(size)), clock_.Now());
     }
     Result GetSize(i64& size) override {
         size = file_->Size();
         return kSuccess;
     }
     Result Flush() override { return kSuccess; }
-    Result SetSize(i64 size) override { return file_->SetSize(size); }
+    Result SetSize(i64 size) override { return file_->SetSize(size, clock_.Now()); }
 
 private:
     std::unique_ptr<vfs::File> file_;
+    UserClock clock_;
 };
 
 class Directory final : public IDirectory {
@@ -124,20 +150,20 @@ private:
 
 class FileSystem final : public IFileSystem {
 public:
-    FileSystem(std::shared_ptr<Volume> volume, bool read_only)
-        : volume_(std::move(volume)), read_only_(read_only) {}
+    FileSystem(std::shared_ptr<Volume> volume, bool read_only, UserClock clock)
+        : volume_(std::move(volume)), read_only_(read_only), clock_(std::move(clock)) {}
 
     Result CreateFile(PathBuffer path, i64 size, i32 option) override {
         if (option != 0) {
             return kUnsupportedOperation;
         }
-        return read_only_ ? kWriteUnpermitted : volume_->Create(Name(path), Kind::File, size);
+        return read_only_ ? kWriteUnpermitted : volume_->Create(Name(path), Kind::File, size, clock_.Now());
     }
     Result DeleteFile(PathBuffer path) override {
         return read_only_ ? kWriteUnpermitted : volume_->Delete(Name(path), Kind::File);
     }
     Result CreateDirectory(PathBuffer path) override {
-        return read_only_ ? kWriteUnpermitted : volume_->Create(Name(path), Kind::Directory);
+        return read_only_ ? kWriteUnpermitted : volume_->Create(Name(path), Kind::Directory, 0, clock_.Now());
     }
     Result DeleteDirectory(PathBuffer path) override {
         return read_only_ ? kWriteUnpermitted : volume_->Delete(Name(path), Kind::Directory);
@@ -163,7 +189,7 @@ public:
         if (!opened) {
             return opened.error();
         }
-        file = std::make_shared<File>(std::move(*opened));
+        file = std::make_shared<File>(std::move(*opened), clock_);
         return kSuccess;
     }
     Result OpenDirectory(PathBuffer path, u32 mode, std::shared_ptr<IDirectory>& directory) override {
@@ -185,10 +211,22 @@ public:
         size = Volume::kCapacity;
         return volume_->Type(Name(path), type);
     }
+    Result GetFileTimeStampRaw(PathBuffer path, nn::fs::FileTimeStampRaw& timestamp) override {
+        const auto times = volume_->Times(Name(path));
+        if (!times) {
+            return times.error();
+        }
+        timestamp = {};
+        if (times->created && times->modified && times->accessed) {
+            timestamp = {*times->created, *times->modified, *times->accessed, true, {}};
+        }
+        return kSuccess;
+    }
 
 private:
     std::shared_ptr<Volume> volume_;
     bool read_only_;
+    UserClock clock_;
 };
 
 struct State {
@@ -196,18 +234,19 @@ struct State {
     const Mounts mounts;
     std::mutex mutex;
     std::map<u64, std::weak_ptr<Volume>> saves;
+    std::map<u64, std::shared_ptr<Volume>> temporary;
 };
 
 class Proxy final : public IFileSystemProxy {
 public:
-    Proxy(const ProcessInfo& info, std::shared_ptr<State> state)
-        : pid_(info.id), program_(info.program_id), state_(std::move(state)) {}
+    Proxy(const ProcessInfo& info, std::shared_ptr<State> state, UserClock clock)
+        : pid_(info.id), program_(info.program_id), state_(std::move(state)), clock_(std::move(clock)) {}
 
     Result SetCurrentProcess(ipc::ProcessId pid) override {
         return pid.value == pid_ ? kSuccess : kInvalidArgument;
     }
     Result OpenSdCardFileSystem(std::shared_ptr<IFileSystem>& out) override {
-        out = std::make_shared<FileSystem>(state_->mounts.sd, false);
+        out = std::make_shared<FileSystem>(state_->mounts.sd, false, clock_);
         return kSuccess;
     }
     Result IsSdCardAccessible(bool& accessible) override {
@@ -237,13 +276,24 @@ private:
     Result OpenSave(u8 space, const nn::fs::SaveDataAttribute& attr, bool read_only,
                     std::shared_ptr<IFileSystem>& out) {
         const auto& mounts = state_->mounts;
-        if (space != 1 || attr.type != 1 || attr.rank || attr.index || attr.system_save_data_id) {
+        const bool temporary = space == 3 && attr.type == 4;
+        if ((!temporary && (space != 1 || attr.type != 1)) || attr.rank || attr.index ||
+            attr.system_save_data_id) {
             return kUnsupportedOperation;
         }
-        if ((attr.program_id && attr.program_id != program_) || attr.uid.bytes != mounts.user) {
+        const auto user = temporary ? std::array<u8, 16>{} : mounts.user;
+        if ((attr.program_id && attr.program_id != program_) || attr.uid.bytes != user) {
             return kTargetNotFound;
         }
         std::lock_guard lock(state_->mutex);
+        if (temporary) {
+            auto& volume = state_->temporary[program_];
+            if (!volume) {
+                volume = Volume::Card();
+            }
+            out = std::make_shared<FileSystem>(volume, read_only, clock_);
+            return kSuccess;
+        }
         auto& mounted = state_->saves[program_];
         auto volume = mounted.lock();
         if (!volume) {
@@ -253,13 +303,14 @@ private:
             }
             mounted = volume;
         }
-        out = std::make_shared<FileSystem>(std::move(volume), read_only);
+        out = std::make_shared<FileSystem>(std::move(volume), read_only, clock_);
         return kSuccess;
     }
 
     u64 pid_;
     u64 program_;
     std::shared_ptr<State> state_;
+    UserClock clock_;
 };
 
 } // namespace
@@ -269,8 +320,8 @@ void Register(ServiceRegistry& registry, Mounts mounts) {
         mounts.sd = Volume::Card();
     }
     registry.Register(IFileSystemProxy::kInfo,
-                      [state = std::make_shared<State>(std::move(mounts))](Process& client) {
-                          return std::make_shared<Proxy>(client.Info(), state);
+                      [&registry, state = std::make_shared<State>(std::move(mounts))](Process& client) {
+                          return std::make_shared<Proxy>(client.Info(), state, UserClock(registry, client));
                       });
 }
 
