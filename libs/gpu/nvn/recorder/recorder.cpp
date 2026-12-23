@@ -102,11 +102,20 @@ Cost Count(const CopyImages&) {
 Cost Count(const DrawTexture&) {
     return {48};
 }
+Cost Count(const SetPointSize&) {
+    return {12};
+}
+Cost Count(const SetLineWidth&) {
+    return {12};
+}
 Cost Count(const ClearDepthStencil&) {
     return {0};
 }
 Cost Count(const BindProgram&) {
     return {128};
+}
+Cost Count(const SetViewportSwizzle&) {
+    return {80};
 }
 Cost Count(const BindTexture& bind) {
     return bind.stage == kCompute ? Cost{0, 0x10} : Cost{20};
@@ -149,6 +158,15 @@ Cost Count(const BindChannelMask&) {
 }
 Cost Count(const BindMultisample&) {
     return {40};
+}
+Cost Count(const SetRasterizerDiscard&) {
+    return {4};
+}
+Cost Count(const SetDepthClamp&) {
+    return {8};
+}
+Cost Count(const SetProvokingVertex&) {
+    return {16};
 }
 Cost Count(const BindPolygon&) {
     return {20};

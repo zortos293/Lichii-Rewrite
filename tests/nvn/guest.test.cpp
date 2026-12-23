@@ -530,6 +530,67 @@ TEST_CASE_METHOD(ProgramFixture, "Subroutine linkage snapshots exactly the decla
     CHECK(Snapshot().stages[1]->linkage.empty());
 }
 
+TEST_CASE_METHOD(ProgramFixture, "A64 program policies require a live program and a supported stage",
+                 "[policy]") {
+    const auto sample = m.Lookup("nvnProgramSetSampleShading");
+    const auto subtile = m.Lookup("nvnProgramGetSubtileSize");
+    const auto select = m.Lookup("nvnCommandBufferSetProgramSubroutines");
+    m.Call("nvnProgramSetSampleShading", {kProgram, 0});
+    CHECK(m.Call("nvnProgramGetSubtileSize", {kProgram}) == 0);
+    for (u32 mode : {1u, 2u, 3u, ~0u}) {
+        m.Run(sample, {kProgram, mode});
+        CHECK(m.error == Error::Unsupported);
+    }
+    REQUIRE(Set(1) == 1);
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kStack});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (u32 stage : {1u, 2u, 6u, ~0u}) {
+        m.Run(select, {kCommand, kProgram, stage, 0, 1, kStack});
+        CHECK(m.error == Error::Unsupported);
+    }
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 0, 0x7fffffff, 1, kStack});
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 0, 0, 16384, kStack});
+    for (auto [first, count] : {std::pair{~0u, 1u}, {0u, 0u}, {0u, ~0u}, {0u, 16385u}, {0x7fffffffu, 2u}}) {
+        m.Run(select, {kCommand, kProgram, 0, first, count, kStack});
+        CHECK(m.error == Error::Unsupported);
+    }
+    for (u64 values : std::array{u64{}, kStack + 1, ~u64{} - 3}) {
+        m.Run(select, {kCommand, kProgram, 0, 0, 2, values});
+        CHECK(m.error == Error::InvalidMemory);
+    }
+    SECTION("Replaced guest record") {
+        REQUIRE(m.arena->Write(kProgram + 8, u64{}));
+    }
+    SECTION("Finalized program") {
+        m.Call("nvnProgramFinalize", {kProgram});
+    }
+    for (u64 call : {sample, subtile}) {
+        m.Run(call, {kProgram});
+        CHECK(m.error == Error::InvalidObject);
+    }
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kStack});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "A64 selections cannot execute a declared subroutine", "[policy]") {
+    REQUIRE(m.arena->Write(kVertex + 0x7c0, 1u));
+    REQUIRE(Set() == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto select = m.Lookup("nvnCommandBufferSetProgramSubroutines");
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    constexpr u64 map = kBuilder + 8;
+    REQUIRE(m.arena->Write(kBuilder, map));
+    REQUIRE(
+        m.arena->Write(map, std::array<u32, 27>{0xfabffabc, 0,  1,   9,   0, 108, 0,  1, 0, 63, 1, 0,  80, 0,
+                                                1,          84, 100, 104, 0, 1,   80, 1, 1, 0,  0, 42, 0}));
+    REQUIRE(m.Call("nvnProgramSetSubroutineLinkage", {kProgram, 1, kBuilder}) == 1);
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 1, 0, 1, kStack});
+}
+
 TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.amberlith]") {
     Machine m;
     LoadProgramFixture(m, 0);
@@ -601,6 +662,90 @@ TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.a
     }
     m.pins.reset();
     m.Call("nvnProgramFinalize", {program});
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "A64 rendering policies leave draw and queue state intact",
+                 "[policy]") {
+    m.Call("nvnProgramSetSampleShading", {kProgram, 0});
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    REQUIRE(m.Call("nvnProgramSetSubroutineLinkage", {kProgram, 1, kBuilder}) == 0);
+    m.Call("nvnCommandBufferAddControlMemory", {kCommand, kData + 0x6000, 0x400});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    Target(kFirst);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    m.Call("nvnColorStateSetDefaults", {kBuilder});
+    m.Call("nvnColorStateSetBlendEnable", {kBuilder, 0, 1});
+    m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    m.Call("nvnBlendStateSetDefaults", {kBuilder});
+    m.Call("nvnBlendStateSetBlendFunc", {kBuilder, 5, 6, 5, 6});
+    m.Call("nvnCommandBufferBindBlendState", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto commands = m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand});
+    const auto control = m.Call("nvnCommandBufferGetControlMemoryUsed", {kCommand});
+    m.Call("nvnCommandBufferSetTiledCacheTileSize", {kCommand, 64, 128});
+    m.Call("nvnCommandBufferSetTiledCacheAction", {kCommand, 3});
+    m.Call("nvnCommandBufferSetStencilCullCriteria", {kCommand, 2, 5, 7});
+    m.Call("nvnCommandBufferSetZCullZF32CompressionEnable", {kCommand, 1});
+    m.Call("nvnCommandBufferSetColorReductionThresholds", {kCommand, 0, 128, 255});
+    m.Call("nvnCommandBufferSetColorReductionEnable", {kCommand, 1});
+    m.Call("nvnCommandBufferOverrideSubtileSize", {kCommand, 1, 8});
+    CHECK(m.Call("nvnProgramGetSubtileSize", {kProgram}) == 0);
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 1, 0, 2, kStack});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == commands);
+    CHECK(m.Call("nvnCommandBufferGetControlMemoryUsed", {kCommand}) == control);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    Submit(handle);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    CHECK(m.trace.completed.size() == 2);
+    CHECK(m.trace.barriers == 0);
+    CHECK(m.trace.registered.size() == 1);
+    REQUIRE(m.trace.selected.size() == 3);
+    CHECK(m.trace.selected[0] == m.trace.selected[1]);
+    CHECK(m.trace.selected[0] == m.trace.selected[2]);
+    REQUIRE(m.trace.graphics.size() == 3);
+    for (const auto& draw : m.trace.graphics) {
+        CHECK(draw.color.blend);
+        CHECK(draw.color.color.source == BlendFactor::SrcAlpha);
+        CHECK(draw.color.color.destination == BlendFactor::InvSrcAlpha);
+        CHECK_FALSE(draw.depth.stencil_test);
+        CHECK_FALSE(draw.depth.depth_write);
+    }
+}
+
+TEST_CASE("A64 policy commands reject malformed arguments and stale or closed buffers", "[policy]") {
+    Machine m;
+    CreateTargets(m);
+    const auto reject = [&](std::string_view name, std::array<u64, 8> args, Error error) {
+        CAPTURE(name, args);
+        m.Run(m.Lookup(name), args);
+        CHECK(m.error == error);
+    };
+    reject("nvnCommandBufferSetTiledCacheAction", {kCommand, 1}, Error::InvalidState);
+    reject("nvnCommandBufferSetColorReductionEnable", {kCommand, 1}, Error::InvalidState);
+    reject("nvnCommandBufferSetZCullZF32CompressionEnable", {kBuilder, 1}, Error::InvalidObject);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (u32 size : {0u, 8u, 48u, 32768u, ~0u}) {
+        reject("nvnCommandBufferSetTiledCacheTileSize", {kCommand, 64, size}, Error::Unsupported);
+    }
+    for (u32 action : {0u, 7u}) {
+        reject("nvnCommandBufferSetTiledCacheAction", {kCommand, action}, Error::Unsupported);
+    }
+    reject("nvnCommandBufferSetStencilCullCriteria", {kCommand, 9}, Error::Unsupported);
+    reject("nvnCommandBufferSetStencilCullCriteria", {kCommand, 8, 256, 0}, Error::Unsupported);
+    reject("nvnCommandBufferSetStencilCullCriteria", {kCommand, 8, 0, ~0u}, Error::Unsupported);
+    reject("nvnCommandBufferSetColorReductionThresholds", {kCommand, 6}, Error::Unsupported);
+    reject("nvnCommandBufferSetColorReductionThresholds", {kCommand, 1, ~0u, 0}, Error::Unsupported);
+    reject("nvnCommandBufferSetColorReductionThresholds", {kCommand, 1, 0, 256}, Error::Unsupported);
+    reject("nvnCommandBufferOverrideSubtileSize", {kCommand, 1, 0}, Error::Unsupported);
+    reject("nvnCommandBufferOverrideSubtileSize", {kCommand, 1, ~0u}, Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
 }
 
 TEST_CASE_METHOD(GraphicsFixture<Trace>, "A64 feedback rejects unsupported bindings and unpaired controls") {
@@ -780,6 +925,66 @@ TEST_CASE_METHOD(GraphicsFixture<Trace>,
     m.Run(bind, {kCommand, kProgram, 3});
     CHECK(m.error == Error::InvalidObject);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 128);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Invalid viewport swizzles do not record a partial change") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto setter = m.Lookup("nvnCommandBufferSetViewportSwizzles");
+    REQUIRE(m.arena->Write(kBuilder, std::array<u32, 4>{0, 2, 4, 6}));
+    m.Run(setter, {kCommand, 1, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(setter, {kCommand, 0, 2, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(setter, {kCommand, 0, 1, 0});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(kBuilder, std::array<u32, 4>{0, 2, 4, 256}));
+    m.Run(setter, {kCommand, 0, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>,
+                 "Viewport variants keep their original vertex binding across lists") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    const auto draw = [&] { m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3}); };
+    const auto set = [&](std::array<u32, 4> axes) {
+        REQUIRE(m.arena->Write(kBuilder, axes));
+        m.Call("nvnCommandBufferSetViewportSwizzles", {kCommand, 0, 1, kBuilder});
+    };
+    draw();
+    set({2, 0, 4, 6});
+    draw();
+    const auto first = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    Submit(first);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    set({1, 2, 4, 6});
+    draw();
+    m.trace.reject_program = true;
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE(m.error == Error::Unsupported);
+    m.trace.reject_program = false;
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    draw();
+    set({0, 2, 4, 6});
+    draw();
+    set({2, 0, 4, 6});
+    draw();
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.registered.size() == 2);
+    const auto& keys = m.trace.selected;
+    REQUIRE(keys.size() == 5);
+    CHECK(keys == std::vector{keys[0], keys[1], keys[1], keys[0], keys[1]});
+    const auto& plain = m.trace.registered.at(keys[0]);
+    const auto& swapped = m.trace.registered.at(keys[1]);
+    CHECK(plain[0] != swapped[0]);
+    CHECK(plain[1] == swapped[1]);
 }
 
 TEST_CASE_METHOD(GraphicsFixture<Trace>, "Unsupported fragment requirements never record the vertex prefix") {

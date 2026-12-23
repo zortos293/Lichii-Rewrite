@@ -153,6 +153,9 @@ void VulkanRenderer::Drain() {
               "wait for renderer");
         pending_ = false;
         quad_indices_.reset();
+        if (descriptors_) {
+            descriptors_->CheckSpans();
+        }
         if (feedback_) {
             feedback_->Commit(*buffers_);
             feedback_.reset();

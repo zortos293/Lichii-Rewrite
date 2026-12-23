@@ -84,6 +84,10 @@
       "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
       "allowed": ["cpu/snx", "gpu/shader/snx"]
     },
+    "SPIRV-Headers": {
+      "headers": "^spirv/unified1/spirv\\.hpp11$",
+      "allowed": ["gpu/vk/pipeline"]
+    },
     "SPIRV-Tools": {
       "headers": "^spirv-tools/",
       "allowed": ["tests"]

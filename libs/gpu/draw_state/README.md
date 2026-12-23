@@ -37,6 +37,16 @@ no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
 bias. `border_color` holds four floating-point components in RGBA order. It
 defaults to transparent black and applies to axes that use `ClampToBorder`.
 
+# Conservative rasterization
+
+`Raster::dilation` adds zero to three quarter pixels to the conservative
+footprint. It has no effect while `conservative` is false. `subpixel_bias`
+adds zero to eight bits of grid precision independently on X and Y. It does
+not translate vertices. Changing the enable bit resets neither value.
+Reject unsupported precision even when conservative coverage is off.
+See [NV_conservative_raster](https://registry.khronos.org/OpenGL/extensions/NV/NV_conservative_raster.txt)
+and the [command encoding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1852-L1893).
+
 # Alpha test
 
 `DrawState::alpha_test` compares the fragment's first color output alpha
@@ -79,3 +89,20 @@ the original position. They can repeat. The default is `+X, +Y, +Z, +W`.
 The last stage before rasterization applies this mapping before clipping.
 It is independent of the enabled clip distances in `clip_mask`. Translators
 that cannot apply a requested mapping must refuse it.
+
+# Tessellation
+
+`PipelineFacts::tessellation` specifies the evaluation shader's domain,
+spacing and output. Points work in every domain. Lines require isolines.
+Clockwise and counterclockwise winding describe triangles generated from
+triangles or quads. No other stage takes these facts.
+
+`PipelineFacts::last_pre_raster` defaults to true. A vertex shader followed
+by tessellation sets it to false. Only the last pre-raster stage applies the
+depth conversion, clip distances and viewport swizzle.
+
+`Renderer::RegisterPatches` takes the vertex, evaluation and fragment modules
+in that order, matching `Program::shaders`. The renderer supplies a pass-through
+control stage or refuses registration. `DrawState::patch_control_points` is
+the number of input vertices per patch (1–32). Zero means unset, not a
+default patch size. Non-patch draws ignore this field.

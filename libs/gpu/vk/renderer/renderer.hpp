@@ -48,6 +48,9 @@ public:
                                                                     const shader::Translated& vertex,
                                                                     const shader::Translated& fragment,
                                                                     u32 push_bytes) override;
+    [[nodiscard]] std::expected<void, std::string>
+    RegisterPatches(Program program, const shader::Translated& vertex, const shader::Translated& evaluation,
+                    const shader::Translated& fragment, u32 push_bytes) override;
     [[nodiscard]] std::expected<void, Error>
     RegisterCompute(Program program, const shader::Translated& compute, u32 push_bytes);
     void Resize(VkExtent2D pixels);
@@ -102,7 +105,11 @@ private:
         std::vector<ShaderHash> hashes;
         DescriptorPlan descriptors{};
         u32 feedback_stride{};
+        const PipelineShader* evaluation{};
     };
+    std::expected<void, std::string> RegisterStages(Program program, const shader::Translated& vertex,
+                                                    const shader::Translated* evaluation,
+                                                    const shader::Translated& fragment, u32 push_bytes);
     const Stages& Lookup(const Bindings& bindings, bool graphics) const;
     void Bind(Pipeline pipeline, const Bindings& bindings, VkPipelineBindPoint point);
     void DrawIndirect(DrawState state, Topology topology, const Indirect& args);

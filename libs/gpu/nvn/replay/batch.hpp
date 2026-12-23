@@ -26,6 +26,7 @@ struct QueueState {
     bool initial_upper_left{};
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
     std::optional<SetDescriptorPool> textures, samplers;
+    shader::ViewportSwizzle viewport_swizzle = shader::kIdentitySwizzle;
     std::optional<GraphicsStages> stages;
     u32 feedback_stride{};
     VertexRange feedback_output{};
@@ -39,7 +40,7 @@ struct QueueState {
     BindCoverage coverage;
     BindMultisample multisample{};
     std::optional<Pinned<BufferRange>> scratch;
-    Raster raster{};
+    Raster raster{.provoking_vertex = ProvokingVertex::PreferLast};
     bool offset_enabled{};
     SetPolygonOffsetClamp offset{};
     StencilValues front, back;
