@@ -6,6 +6,7 @@
 #include "gpu/vk/image/format.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 namespace lichii::gpu::vk {
 namespace {
@@ -74,7 +75,8 @@ Target::~Target() {
     api.vkFreeMemory(handle, memory_, nullptr);
 }
 
-void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage) {
+void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage,
+                    std::optional<std::array<f32, 2>> stencil_bounds) {
     const bool integer = image.format == Format::Rgba8Uint || image.format == Format::Rgba8Sint;
     const auto plan = ImageTransfer::Plan(image);
     if (!plan || (!integer && image.format != Format::D32Float && image.format != Format::Rgba8Unorm) ||
@@ -87,9 +89,11 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
         throw Error{"stale render target", VK_ERROR_UNKNOWN};
     }
     storage_ = *buffers.Resolve(image.storage.pool, image.storage.offset, plan->GuestBytes());
+    stencil_bounds_ = stencil_bounds;
     CreateImage(image.format, image.extent,
                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | usage);
-    staging_.Create(plan->StagingBytes(),
+    const auto mask_bytes = stencil_bounds ? plan->StagingBytes() / sizeof(f32) : 0;
+    staging_.Create(plan->StagingBytes() + mask_bytes,
                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
 }
 
@@ -108,7 +112,7 @@ void Target::CreateImage(Format format, Extent extent, VkImageUsageFlags usage) 
     VkImageCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     info.imageType = extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-    info.format = HostFormat(format);
+    info.format = HostFormat(stencil_bounds_ ? Format::D32FloatS8Uint : format);
     info.extent = {extent.width, extent.height, extent.depth};
     info.mipLevels = info.arrayLayers = 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -184,9 +188,23 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
             std::ranges::copy(input.subspan(y * source->pitch, row), staging_.Bytes().data() + offset);
         }
     }
+    std::array copies{copy_, copy_};
+    if (stencil_bounds_) {
+        const auto [low, high] = *stencil_bounds_;
+        const auto bytes = staging_.Bytes();
+        const auto mask = bytes.subspan(transfer_->StagingBytes());
+        for (std::size_t i = 0; i < mask.size(); ++i) {
+            f32 stored;
+            std::memcpy(&stored, bytes.data() + i * sizeof(stored), sizeof(stored));
+            mask[i] = std::byte{low <= stored && stored <= high};
+        }
+        copies[1].bufferOffset = transfer_->StagingBytes();
+        copies[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
     staging_.Flush();
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    device_.Api().vkCmdCopyBufferToImage(commands, staging_.Handle(), image_, layout_, 1, &copy_);
+    device_.Api().vkCmdCopyBufferToImage(commands, staging_.Handle(), image_, layout_,
+                                         stencil_bounds_ ? 2u : 1u, copies.data());
 }
 
 VkRenderingAttachmentInfo Target::Attachment(VkCommandBuffer commands, VkImageLayout layout) {
@@ -217,6 +235,9 @@ void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const VkClearCo
     if (depth) {
         depth_info = depth->Attachment(commands, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         rendering.pDepthAttachment = &depth_info;
+        if (depth->stencil_bounds_) {
+            rendering.pStencilAttachment = &depth_info;
+        }
     }
     device_.Api().vkCmdBeginRendering(commands, &rendering);
 }

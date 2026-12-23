@@ -25,6 +25,16 @@ void Capabilities::Apply(const Quirks& quirks) {
         quirks.Applies("transformFeedback")) {
         feedback = {};
     }
+    if (quirks.Applies(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME) ||
+        quirks.Applies("VK_EXT_provoking_vertex.provokingVertexLast") ||
+        quirks.Applies("provokingVertexLast")) {
+        provoking.provokingVertexLast = VK_FALSE;
+    }
+    if (!provoking.provokingVertexLast || !FeedbackStride() ||
+        quirks.Applies("VK_EXT_provoking_vertex.transformFeedbackPreservesProvokingVertex") ||
+        quirks.Applies("transformFeedbackPreservesProvokingVertex")) {
+        provoking.transformFeedbackPreservesProvokingVertex = VK_FALSE;
+    }
     if (quirks.Applies(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME) ||
         quirks.Applies(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME) || quirks.Applies("indexTypeUint8") ||
         quirks.Applies("VK_KHR_index_type_uint8.indexTypeUint8") ||

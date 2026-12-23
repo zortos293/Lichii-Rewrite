@@ -21,6 +21,36 @@ Capabilities TestCaps() {
     return caps;
 }
 
+TEST_CASE("Only patch pipelines key the control count and require tessellation support") {
+    auto caps = TestCaps();
+    caps.properties.limits.maxTessellationPatchSize = 32;
+    DrawState draw{};
+    const auto patch = [&] { return Describe(caps, draw, Topology::Patches); };
+    const auto triangle = Describe(caps, draw, Topology::Triangles);
+    draw.patch_control_points = 4;
+    CHECK_THROWS_AS(patch(), Error);
+    caps.features.tessellationShader = true;
+    const auto quad = patch();
+    CHECK(quad.topology == VK_PRIMITIVE_TOPOLOGY_PATCH_LIST);
+    CHECK(quad.patch_control_points == 4);
+    CHECK(Describe(caps, draw, Topology::Triangles) == triangle);
+    draw.patch_control_points = 32;
+    CHECK(patch() != quad);
+    draw.patch_control_points = 0;
+    CHECK_THROWS_AS(patch(), Error);
+    draw.patch_control_points = 33;
+    CHECK_THROWS_AS(patch(), Error);
+    caps.properties.limits.maxTessellationPatchSize = 3;
+    draw.patch_control_points = 4;
+    CHECK_THROWS_AS(patch(), Error);
+    draw.patch_control_points = 3;
+    draw.indices = IndexBuffer{{}, IndexType::U16, 0xffff};
+    CHECK_THROWS_AS(patch(), Error);
+    draw.indices.reset();
+    draw.feedback.emplace();
+    CHECK_THROWS_AS(patch(), Error);
+}
+
 TEST_CASE("Only pipeline state distinguishes otherwise identical draws") {
     auto caps = TestCaps();
     DrawState draw{};
@@ -116,6 +146,67 @@ TEST_CASE("An explicit last provoking vertex cannot fall back to first") {
     CHECK_THROWS_AS(key(), Error);
 }
 
+TEST_CASE("Graphics keys track discard, clamp and the effective provoking vertex") {
+    auto caps = TestCaps();
+    caps.provoking.provokingVertexLast = VK_TRUE;
+    DrawState draw{};
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto first = key();
+    draw.raster.discard = true;
+    CHECK((key() != first));
+    draw.raster.discard = false;
+    draw.raster.depth_clamp = true;
+    CHECK_THROWS_AS(key(), Error);
+    caps.features.depthClamp = VK_TRUE;
+    CHECK((key() != first));
+    draw.raster.depth_clamp = false;
+    draw.raster.provoking_vertex = ProvokingVertex::Last;
+    const auto last = key();
+    CHECK((last != first));
+    draw.raster.provoking_vertex = ProvokingVertex::PreferLast;
+    CHECK((key() == last));
+    draw.feedback.emplace();
+    CHECK((key() == first));
+    draw.raster.provoking_vertex = ProvokingVertex::Last;
+    CHECK_THROWS_AS(key(), Error);
+    caps.provoking.transformFeedbackPreservesProvokingVertex = VK_TRUE;
+    CHECK((key() == last));
+    CHECK_THROWS_AS(Describe(caps, draw, Topology::TriangleFan), Error);
+    caps.feedback_preserves_fan = true;
+    CHECK(Describe(caps, draw, Topology::TriangleFan).provoking_last);
+}
+
+TEST_CASE("Dilation is dormant without conservative raster but precision still matters") {
+    auto caps = TestCaps();
+    DrawState draw{};
+    auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto ordinary = key();
+    CHECK(draw.raster.dilation == Dilation::None);
+    CHECK((draw.raster.subpixel_bias == SubpixelBias{}));
+    draw.raster.dilation = Dilation::HalfPixel;
+    CHECK((key() == ordinary));
+    draw.raster.subpixel_bias = {4, 0};
+    CHECK_THROWS_AS(key(), Error);
+    draw.raster.subpixel_bias = {0, 8};
+    CHECK_THROWS_AS(key(), Error);
+    draw.raster.subpixel_bias = {};
+    draw.raster.dilation = static_cast<Dilation>(4);
+    CHECK_THROWS_AS(key(), Error);
+}
+
+TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active comparison") {
+    const auto caps = TestCaps();
+    DrawState draw{};
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    CHECK(draw.alpha_test == Compare::Always);
+    CHECK(draw.alpha_reference == 0);
+    const auto base = key();
+    draw.alpha_reference = 0.5f;
+    CHECK((key() == base));
+    draw.alpha_test = Compare::Greater;
+    CHECK_THROWS_AS(key(), Error);
+}
+
 TEST_CASE("Byte indices require enabled support, not a different graphics pipeline") {
     auto caps = TestCaps();
     DrawState draw{};
@@ -129,6 +220,47 @@ TEST_CASE("Byte indices require enabled support, not a different graphics pipeli
     CHECK(key().restart);
     draw.indices->restart = 0xffff;
     CHECK_THROWS_AS(key(), Error);
+}
+
+TEST_CASE("Point size uses shader data and line width selects only line pipelines") {
+    auto caps = TestCaps();
+    auto& limits = caps.properties.limits;
+    limits.pointSizeRange[0] = 0.5f;
+    limits.pointSizeRange[1] = 16;
+    limits.lineWidthRange[0] = 1;
+    limits.lineWidthRange[1] = 4;
+    DrawState draw{};
+    const auto key = [&](Topology topology) { return Describe(caps, draw, topology); };
+    const auto points = key(Topology::Points);
+    const auto lines = key(Topology::Lines);
+    const auto filled = key(Topology::Triangles);
+    CHECK(points.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
+    draw.indices = IndexBuffer{{}, IndexType::U16, 0xffff};
+    CHECK_THROWS_AS(key(Topology::Points), Error);
+    draw.indices.reset();
+    draw.raster.point_size = 16;
+    draw.raster.line_width = 4;
+    CHECK((key(Topology::Triangles) == filled));
+    CHECK_THROWS_AS(key(Topology::Points), Error);
+    CHECK_THROWS_AS(key(Topology::Lines), Error);
+    caps.features.largePoints = true;
+    CHECK((key(Topology::Points) == points));
+    caps.features.wideLines = true;
+    CHECK((key(Topology::Lines) != lines));
+    CHECK(key(Topology::LineStrip).line_width == 4);
+    caps.features.fillModeNonSolid = true;
+    draw.raster.polygon = PolygonMode::Point;
+    CHECK_THROWS_AS(key(Topology::Triangles), Error);
+    CHECK(key(Topology::Lines).line_width == 4);
+    draw.raster.polygon = PolygonMode::Line;
+    CHECK(key(Topology::TriangleFan).line_width == 4);
+    for (auto size : {0.f, 0.25f, 17.f, std::numeric_limits<float>::infinity(),
+                      std::numeric_limits<float>::quiet_NaN()}) {
+        draw.raster.line_width = draw.raster.point_size = size;
+        CHECK_THROWS_AS(key(Topology::Points), Error);
+        CHECK_THROWS_AS(key(Topology::Lines), Error);
+        CHECK_THROWS_AS(key(Topology::Triangles), Error);
+    }
 }
 
 TEST_CASE("Unsupported state cannot become a default pipeline") {

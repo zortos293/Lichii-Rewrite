@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 the ScarletNX contributors
 // Ported from nxnative (MIT), Copyright (c) 2026 seedds: dm/gfx/nvn/hle_nvn.c
+// NVN enum values: Copyright (c) 2020 h1k421 (MIT)
 #include "gpu/nvn/recorder/recorder.hpp"
 
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "base/unimplemented.hpp"
 #include "gpu/nvn/api/bindings.hpp"
@@ -38,7 +41,7 @@ auto ReadColor(const Memory& memory, GuestPointer<Word, const Channel> rgba) {
 }
 
 std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver& resolve, u64 texture,
-                                                u64 view, Format format) {
+                                                u64 view, Format format, u32 samples = 1) {
     if (!resolve) {
         return Unsupported(fn);
     }
@@ -56,12 +59,50 @@ std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver
         format == Format::Rgba8Unorm &&
         (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferCopyTextureToBuffer) &&
         (value.format == Format::Rgba8Uint || value.format == Format::Rgba8Sint);
-    if ((!integer_color && value.format != format) || value.samples != 1 || value.levels != 1 ||
+    const bool multisample_color =
+        value.samples == 4 && value.format == Format::Rgba8Unorm &&
+        (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferClearTexture);
+    if ((!integer_color && value.format != format) || (value.samples != samples && !multisample_color) ||
+        (value.samples == 4 && !std::holds_alternative<BlockLinear>(value.layout)) || value.levels != 1 ||
         value.base_layer || value.base_mip ||
         (!buffer_copy && (value.extent.depth != 1 || value.layers != 1))) {
         return Unsupported(fn);
     }
     return image;
+}
+
+std::expected<CopyImages, Error> Downsample(Function fn, const Memory& memory, const ImageResolver& resolve,
+                                            u64 source, u64 source_view, u64 destination,
+                                            u64 destination_view) {
+    const auto endpoint = [&](u64 texture, u64 view,
+                              u32 samples) -> std::expected<Pinned<ImageRegion>, Error> {
+        auto image = Surface(fn, resolve, texture, view, Format::Rgba8Unorm, samples);
+        if (!image) {
+            return std::unexpected(image.error());
+        }
+        if (view && memory.Read<u8>(view) != 0) {
+            return Unsupported(fn);
+        }
+        const auto extent = image->value.extent;
+        return Pinned<ImageRegion>{{image->value, {0, 0, extent.width, extent.height}},
+                                   std::move(image->owner)};
+    };
+    auto from = endpoint(source, source_view, 4);
+    if (!from) {
+        return std::unexpected(from.error());
+    }
+    auto to = endpoint(destination, destination_view, 1);
+    if (!to) {
+        return std::unexpected(to.error());
+    }
+    const auto& a = from->value.image;
+    const auto& b = to->value.image;
+    if (a.extent != b.extent ||
+        (a.storage.pool == b.storage.pool && a.storage.offset < b.storage.offset + b.storage.size &&
+         b.storage.offset < a.storage.offset + a.storage.size)) {
+        return Unsupported(fn);
+    }
+    return CopyImages{std::move(*from), std::move(*to), false, false};
 }
 
 std::expected<Pinned<ImageRegion>, Error>
@@ -256,6 +297,35 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidState);
         } else if constexpr (fn == CommandBufferEndRecording) {
             return End(buffer);
+        } else if constexpr (fn == CommandBufferSetTiledCacheAction) {
+            const auto action = static_cast<u32>(args.action);
+            if (action < 1 || action > 6) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetTiledCacheTileSize) {
+            const auto valid = [](i32 axis) {
+                return axis >= 16 && axis <= 16384 && std::has_single_bit(static_cast<u32>(axis));
+            };
+            if (!valid(args.w) || !valid(args.h)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferOverrideSubtileSize) {
+            if (!std::in_range<u8>(args.size) || (args.on && !args.size)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetColorReductionThresholds) {
+            if (args.format_class < 0 || args.format_class >= 6 || !std::in_range<u8>(args.conservative) ||
+                !std::in_range<u8>(args.aggressive)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetStencilCullCriteria) {
+            const auto func = static_cast<u32>(args.func);
+            if (func < 1 || func > 8 || !std::in_range<u8>(args.ref) || !std::in_range<u8>(args.mask)) {
+                return Unsupported(fn);
+            }
+        } else if constexpr (fn == CommandBufferSetColorReductionEnable ||
+                             fn == CommandBufferSetZCullZF32CompressionEnable) {
+            return 0;
         } else if constexpr (fn == CommandBufferInsertDebugMarker ||
                              fn == CommandBufferInsertDebugMarkerDynamic ||
                              fn == CommandBufferInsertDebugMarkerStatic ||
@@ -279,6 +349,30 @@ Result Recorder::Execute(const Binding& args) {
                 return std::unexpected(Error::InvalidMemory);
             }
             return Append(buffer, SetScratch{pool->id, static_cast<u64>(args.offset), args.size});
+        } else if constexpr (fn == CommandBufferBindTransformFeedbackBuffer) {
+            if (args.index != 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, BindFeedback{{args.address, args.size}});
+        } else if constexpr (fn == CommandBufferBindTransformFeedbackBuffers) {
+            if (args.first != 0 || args.n != 1) {
+                return Unsupported(fn);
+            }
+            const auto range = memory_.Read<VertexRange>(args.ranges.address);
+            if (!range) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, BindFeedback{*range});
+        } else if constexpr (fn == CommandBufferBeginTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::Begin, args.control});
+        } else if constexpr (fn == CommandBufferPauseTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::Pause, args.control});
+        } else if constexpr (fn == CommandBufferResumeTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::Resume, args.control});
+        } else if constexpr (fn == CommandBufferEndTransformFeedback) {
+            return Append(buffer, FeedbackControl{FeedbackStep::End, args.control});
+        } else if constexpr (fn == CommandBufferDrawTransformFeedback) {
+            return Append(buffer, DrawFeedback{static_cast<i32>(args.prim), args.control});
         } else if constexpr (fn == CommandBufferBindVertexBuffer) {
             if (args.index < 0 || args.index >= 16) {
                 return Unsupported(fn);
@@ -309,6 +403,26 @@ Result Recorder::Execute(const Binding& args) {
                 return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
             }
             return Append(buffer, std::move(*state));
+        } else if constexpr (fn == CommandBufferSetRasterizerDiscard) {
+            return Append(buffer, SetRasterizerDiscard{args.on});
+        } else if constexpr (fn == CommandBufferSetDepthClamp) {
+            return Append(buffer, SetDepthClamp{args.on});
+        } else if constexpr (fn == CommandBufferSetProvokingVertexMode) {
+            if (args.mode != 0 && args.mode != 1) {
+                return Unsupported(fn);
+            }
+            return Append(
+                buffer, SetProvokingVertex{args.mode == 1 ? ProvokingVertex::Last : ProvokingVertex::First});
+        } else if constexpr (fn == CommandBufferSetPointSize) {
+            if (!std::isfinite(args.size) || args.size <= 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetPointSize{args.size});
+        } else if constexpr (fn == CommandBufferSetLineWidth) {
+            if (!std::isfinite(args.width) || args.width <= 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetLineWidth{args.width});
         } else if constexpr (fn == CommandBufferDrawTexture) {
             const auto destination = memory_.Read<std::array<f32, 4>>(args.dst.address);
             const auto source = memory_.Read<std::array<f32, 4>>(args.src.address);
@@ -347,6 +461,32 @@ Result Recorder::Execute(const Binding& args) {
                 draw.count = DrawIndirect::Count{args.count, args.max, args.stride};
             }
             return Append(buffer, draw);
+        } else if constexpr (fn == CommandBufferSetDepthRange || fn == CommandBufferSetDepthRanges) {
+            std::array<f32, 2> range;
+            if constexpr (fn == CommandBufferSetDepthRanges) {
+                if (args.first != 0 || args.n != 1) {
+                    return Unsupported(fn);
+                }
+                const auto values = memory_.Read<std::array<f32, 2>>(args.ranges.address);
+                if (!values) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                range = *values;
+            } else {
+                range = {args.n, args.f};
+            }
+            if (!(0 <= range[0] && range[0] <= 1 && 0 <= range[1] && range[1] <= 1)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetViewportDepthRange{range});
+        } else if constexpr (fn == CommandBufferSetDepthBounds) {
+            if (!args.on) {
+                return Append(buffer, SetDepthBounds{});
+            }
+            if (!(0 <= args.min && args.min <= args.max && args.max <= 1)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetDepthBounds{std::array{args.min, args.max}});
         } else if constexpr (fn == CommandBufferSetRenderEnable) {
             return Append(buffer, SetRenderEnable{args.on});
         } else if constexpr (fn == CommandBufferSetRenderEnableConditional) {
@@ -430,7 +570,8 @@ Result Recorder::Execute(const Binding& args) {
                 }
                 const auto& a = targets.color.value.storage;
                 const auto& b = depth->value.storage;
-                if (targets.color.value.extent != depth->value.extent ||
+                if (targets.color.value.samples != depth->value.samples ||
+                    targets.color.value.extent != depth->value.extent ||
                     (a.pool == b.pool && a.offset < b.offset + b.size && b.offset < a.offset + a.size)) {
                     return Unsupported(fn);
                 }
@@ -544,6 +685,20 @@ Result Recorder::Execute(const Binding& args) {
                 return Append(buffer,
                               CopyBufferImage{Readback, args.dst, std::move(*image), args.flags != 0});
             }
+        } else if constexpr (fn == CommandBufferDownsample || fn == CommandBufferTiledDownsample ||
+                             fn == CommandBufferDownsampleTextureView ||
+                             fn == CommandBufferTiledDownsampleTextureView) {
+            u64 sv{}, dv{};
+            if constexpr (fn == CommandBufferDownsampleTextureView ||
+                          fn == CommandBufferTiledDownsampleTextureView) {
+                sv = args.sv.address;
+                dv = args.dv.address;
+            }
+            auto copy = Downsample(fn, memory_, image_, args.s.address, sv, args.d.address, dv);
+            if (!copy) {
+                return std::unexpected(copy.error());
+            }
+            return Append(buffer, std::move(*copy));
         } else if constexpr (fn == CommandBufferCopyTextureToTexture) {
             if (args.flags & ~(kMirrorX | kMirrorY)) {
                 return Unsupported(fn);
@@ -602,6 +757,22 @@ Result Recorder::Execute(const Binding& args) {
                 return bind.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(bind.error());
             }
             return Append(buffer, *bind);
+        } else if constexpr (fn == CommandBufferSetProgramSubroutines) {
+            if (args.first < 0 || args.n <= 0 || args.n > 16384 ||
+                i64{args.first} + args.n - 1 > std::numeric_limits<i32>::max()) {
+                return Unsupported(fn);
+            }
+            const auto values = args.values.address;
+            constexpr auto last = std::numeric_limits<decltype(values)>::max();
+            if (!values || values % alignof(i32) ||
+                static_cast<u64>(args.n) * sizeof(i32) - 1 > last - values) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            const auto checked = subroutines_(args.program.address, static_cast<u32>(args.stage));
+            if (!checked) {
+                return checked.error() == Error::Unsupported ? Unsupported(fn)
+                                                             : std::unexpected(checked.error());
+            }
         } else if constexpr (fn == CommandBufferBindTexture) {
             return Append(buffer, BindTexture{static_cast<i32>(args.stage), args.slot, args.handle});
         } else if constexpr (fn == CommandBufferBindTextures || fn == CommandBufferBindTexturesDeferred ||
@@ -716,6 +887,14 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBeginRecording{}, a64::CommandBufferBeginRecording{});
     route(a32::CommandBufferIsRecording{}, a64::CommandBufferIsRecording{});
     route(a32::CommandBufferEndRecording{}, a64::CommandBufferEndRecording{});
+    route(a32::CommandBufferSetTiledCacheAction{}, a64::CommandBufferSetTiledCacheAction{});
+    route(a32::CommandBufferSetTiledCacheTileSize{}, a64::CommandBufferSetTiledCacheTileSize{});
+    route(a32::CommandBufferOverrideSubtileSize{}, a64::CommandBufferOverrideSubtileSize{});
+    route(a32::CommandBufferSetColorReductionEnable{}, a64::CommandBufferSetColorReductionEnable{});
+    route(a32::CommandBufferSetColorReductionThresholds{}, a64::CommandBufferSetColorReductionThresholds{});
+    route(a32::CommandBufferSetStencilCullCriteria{}, a64::CommandBufferSetStencilCullCriteria{});
+    route(a32::CommandBufferSetZCullZF32CompressionEnable{},
+          a64::CommandBufferSetZCullZF32CompressionEnable{});
     route(a32::CommandBufferInsertDebugMarker{}, a64::CommandBufferInsertDebugMarker{});
     route(a32::CommandBufferInsertDebugMarkerDynamic{}, a64::CommandBufferInsertDebugMarkerDynamic{});
     route(a32::CommandBufferInsertDebugMarkerStatic{}, a64::CommandBufferInsertDebugMarkerStatic{});
@@ -731,11 +910,26 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindChannelMaskState{}, a64::CommandBufferBindChannelMaskState{});
     route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});
     route(a32::CommandBufferBindPolygonState{}, a64::CommandBufferBindPolygonState{});
+    route(a32::CommandBufferSetRasterizerDiscard{}, a64::CommandBufferSetRasterizerDiscard{});
+    route(a32::CommandBufferSetDepthClamp{}, a64::CommandBufferSetDepthClamp{});
+    route(a32::CommandBufferSetProvokingVertexMode{}, a64::CommandBufferSetProvokingVertexMode{});
     route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
+    route(a32::CommandBufferSetPointSize{}, a64::CommandBufferSetPointSize{});
+    route(a32::CommandBufferSetLineWidth{}, a64::CommandBufferSetLineWidth{});
+    route(a32::CommandBufferSetDepthRange{}, a64::CommandBufferSetDepthRange{});
+    route(a32::CommandBufferSetDepthRanges{}, a64::CommandBufferSetDepthRanges{});
+    route(a32::CommandBufferSetDepthBounds{}, a64::CommandBufferSetDepthBounds{});
     route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
     route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
+    route(a32::CommandBufferBindTransformFeedbackBuffer{}, a64::CommandBufferBindTransformFeedbackBuffer{});
+    route(a32::CommandBufferBindTransformFeedbackBuffers{}, a64::CommandBufferBindTransformFeedbackBuffers{});
+    route(a32::CommandBufferBeginTransformFeedback{}, a64::CommandBufferBeginTransformFeedback{});
+    route(a32::CommandBufferPauseTransformFeedback{}, a64::CommandBufferPauseTransformFeedback{});
+    route(a32::CommandBufferResumeTransformFeedback{}, a64::CommandBufferResumeTransformFeedback{});
+    route(a32::CommandBufferEndTransformFeedback{}, a64::CommandBufferEndTransformFeedback{});
+    route(a32::CommandBufferDrawTransformFeedback{}, a64::CommandBufferDrawTransformFeedback{});
     route(a32::CommandBufferDrawTexture{}, a64::CommandBufferDrawTexture{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});
@@ -782,9 +976,16 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferCopyBufferToBuffer{}, a64::CommandBufferCopyBufferToBuffer{});
     route(a32::CommandBufferCopyBufferToTexture{}, a64::CommandBufferCopyBufferToTexture{});
     route(a32::CommandBufferCopyTextureToTexture{}, a64::CommandBufferCopyTextureToTexture{});
+    route(a32::CommandBufferDownsample{}, a64::CommandBufferDownsample{});
+    route(a32::CommandBufferDownsampleTextureView{}, a64::CommandBufferDownsampleTextureView{});
+    route(a32::CommandBufferTiledDownsample{}, a64::CommandBufferTiledDownsample{});
+    route(a32::CommandBufferTiledDownsampleTextureView{}, a64::CommandBufferTiledDownsampleTextureView{});
     route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
     if (program_) {
         route(a32::CommandBufferBindProgram{}, a64::CommandBufferBindProgram{});
+    }
+    if (subroutines_) {
+        route(a32::CommandBufferSetProgramSubroutines{}, a64::CommandBufferSetProgramSubroutines{});
     }
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
     route(a32::CommandBufferBindTextures{}, a64::CommandBufferBindTextures{});

@@ -67,7 +67,13 @@ struct Trace final : Renderer, Mappings {
     }
     void Map(PoolId, GuestRange) override { FAIL(); }
     void LandWrites(GuestRange) override { FAIL(); }
-    void WillRead(GuestRange) override { FAIL(); }
+    std::optional<GuestRange> expected_read;
+    void WillRead(GuestRange range) override {
+        REQUIRE(expected_read);
+        CHECK(range.address == expected_read->address);
+        CHECK(range.size == expected_read->size);
+        expected_read.reset();
+    }
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
     std::vector<BufferRange> draw_buffers;
@@ -456,6 +462,37 @@ TEST_CASE_METHOD(ProgramFixture, "A64 shader setup never publishes a rejected pr
     CHECK_FALSE(Snapshot().stages[1]);
 }
 
+TEST_CASE_METHOD(ProgramFixture, "Vertex capture preserves group order and rejects unsupported layouts") {
+    REQUIRE(m.arena->Write<u8>(kVertex + 0x6ec, 1));
+    REQUIRE(m.arena->Write<u8>(kVertex + 0x6e8, 3));
+    REQUIRE(m.arena->Write<u16>(kVertex + 0x6dc, 24));
+    REQUIRE(m.arena->Write(kVertex + 0xdc, std::array<u8, 3>{63, 0, 32}));
+    REQUIRE(m.arena->Write(kVertex + 0x2dc, std::array<u8, 3>{3, 0, 1}));
+    REQUIRE(m.arena->Write(kVertex + 0x4dc, std::array<u8, 3>{1, 3, 2}));
+    REQUIRE(Set() == 1);
+    const auto program = Snapshot();
+    const auto call = m.Lookup("nvnProgramSetShaders");
+    constexpr std::pair<u32, u8> invalid[] = {{0x6e8, 0},  {0x6e8, 129}, {0x6e9, 1}, {0x6e4, 1}, {0x6dc, 0},
+                                              {0x6dc, 20}, {0x6de, 4},   {0x6e0, 4}, {0xdc, 31}, {0xdc, 64},
+                                              {0x2dc, 4},  {0x4dc, 0},   {0x4dc, 2}};
+    for (const auto& [field, value] : invalid) {
+        CAPTURE(field, value);
+        const auto saved = m.arena->Read<u8>(kVertex + field);
+        REQUIRE(saved);
+        REQUIRE(m.arena->Write(kVertex + field, value));
+        m.Run(call, {kProgram, 2, kStages});
+        CHECK(m.error == Error::Unsupported);
+        REQUIRE(m.arena->Write(kVertex + field, *saved));
+    }
+    REQUIRE(m.arena->Write<u8>(kVertex + 0xdc, 33));
+    const auto saved = Snapshot();
+    REQUIRE(saved.record == program.record);
+    const auto vertex = saved.stages[0]->Request({}, {});
+    REQUIRE(vertex);
+    CHECK(vertex->facts.feedback == shader::FeedbackLayout{24, {159, 28, 29, 30, 33, 34}});
+    CHECK_FALSE(saved.stages[1]->feedback);
+}
+
 TEST_CASE_METHOD(ProgramFixture, "Subroutine linkage snapshots exactly the declaring stages") {
     constexpr u64 maps = kSecond + 0x100, vertex = maps + 16, fragment = vertex + 128;
     REQUIRE(m.arena->Write(kVertex + 0x7c0, 1u));
@@ -491,6 +528,67 @@ TEST_CASE_METHOD(ProgramFixture, "Subroutine linkage snapshots exactly the decla
     CHECK(Snapshot().stages[1]->linkage == linked.stages[1]->linkage);
     REQUIRE(Set() == 1);
     CHECK(Snapshot().stages[1]->linkage.empty());
+}
+
+TEST_CASE_METHOD(ProgramFixture, "A64 program policies require a live program and a supported stage",
+                 "[policy]") {
+    const auto sample = m.Lookup("nvnProgramSetSampleShading");
+    const auto subtile = m.Lookup("nvnProgramGetSubtileSize");
+    const auto select = m.Lookup("nvnCommandBufferSetProgramSubroutines");
+    m.Call("nvnProgramSetSampleShading", {kProgram, 0});
+    CHECK(m.Call("nvnProgramGetSubtileSize", {kProgram}) == 0);
+    for (u32 mode : {1u, 2u, 3u, ~0u}) {
+        m.Run(sample, {kProgram, mode});
+        CHECK(m.error == Error::Unsupported);
+    }
+    REQUIRE(Set(1) == 1);
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kStack});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (u32 stage : {1u, 2u, 6u, ~0u}) {
+        m.Run(select, {kCommand, kProgram, stage, 0, 1, kStack});
+        CHECK(m.error == Error::Unsupported);
+    }
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 0, 0x7fffffff, 1, kStack});
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 0, 0, 16384, kStack});
+    for (auto [first, count] : {std::pair{~0u, 1u}, {0u, 0u}, {0u, ~0u}, {0u, 16385u}, {0x7fffffffu, 2u}}) {
+        m.Run(select, {kCommand, kProgram, 0, first, count, kStack});
+        CHECK(m.error == Error::Unsupported);
+    }
+    for (u64 values : std::array{u64{}, kStack + 1, ~u64{} - 3}) {
+        m.Run(select, {kCommand, kProgram, 0, 0, 2, values});
+        CHECK(m.error == Error::InvalidMemory);
+    }
+    SECTION("Replaced guest record") {
+        REQUIRE(m.arena->Write(kProgram + 8, u64{}));
+    }
+    SECTION("Finalized program") {
+        m.Call("nvnProgramFinalize", {kProgram});
+    }
+    for (u64 call : {sample, subtile}) {
+        m.Run(call, {kProgram});
+        CHECK(m.error == Error::InvalidObject);
+    }
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kStack});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE_METHOD(ProgramFixture, "A64 selections cannot execute a declared subroutine", "[policy]") {
+    REQUIRE(m.arena->Write(kVertex + 0x7c0, 1u));
+    REQUIRE(Set() == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto select = m.Lookup("nvnCommandBufferSetProgramSubroutines");
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    constexpr u64 map = kBuilder + 8;
+    REQUIRE(m.arena->Write(kBuilder, map));
+    REQUIRE(
+        m.arena->Write(map, std::array<u32, 27>{0xfabffabc, 0,  1,   9,   0, 108, 0,  1, 0, 63, 1, 0,  80, 0,
+                                                1,          84, 100, 104, 0, 1,   80, 1, 1, 0,  0, 42, 0}));
+    REQUIRE(m.Call("nvnProgramSetSubroutineLinkage", {kProgram, 1, kBuilder}) == 1);
+    m.Run(select, {kCommand, kProgram, 0, 0, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 1, 0, 1, kStack});
 }
 
 TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.amberlith]") {
@@ -564,6 +662,158 @@ TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.a
     }
     m.pins.reset();
     m.Call("nvnProgramFinalize", {program});
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "A64 rendering policies leave draw and queue state intact",
+                 "[policy]") {
+    m.Call("nvnProgramSetSampleShading", {kProgram, 0});
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    REQUIRE(m.Call("nvnProgramSetSubroutineLinkage", {kProgram, 1, kBuilder}) == 0);
+    m.Call("nvnCommandBufferAddControlMemory", {kCommand, kData + 0x6000, 0x400});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    Target(kFirst);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    m.Call("nvnColorStateSetDefaults", {kBuilder});
+    m.Call("nvnColorStateSetBlendEnable", {kBuilder, 0, 1});
+    m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    m.Call("nvnBlendStateSetDefaults", {kBuilder});
+    m.Call("nvnBlendStateSetBlendFunc", {kBuilder, 5, 6, 5, 6});
+    m.Call("nvnCommandBufferBindBlendState", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto commands = m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand});
+    const auto control = m.Call("nvnCommandBufferGetControlMemoryUsed", {kCommand});
+    m.Call("nvnCommandBufferSetTiledCacheTileSize", {kCommand, 64, 128});
+    m.Call("nvnCommandBufferSetTiledCacheAction", {kCommand, 3});
+    m.Call("nvnCommandBufferSetStencilCullCriteria", {kCommand, 2, 5, 7});
+    m.Call("nvnCommandBufferSetZCullZF32CompressionEnable", {kCommand, 1});
+    m.Call("nvnCommandBufferSetColorReductionThresholds", {kCommand, 0, 128, 255});
+    m.Call("nvnCommandBufferSetColorReductionEnable", {kCommand, 1});
+    m.Call("nvnCommandBufferOverrideSubtileSize", {kCommand, 1, 8});
+    CHECK(m.Call("nvnProgramGetSubtileSize", {kProgram}) == 0);
+    m.Call("nvnCommandBufferSetProgramSubroutines", {kCommand, kProgram, 1, 0, 2, kStack});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == commands);
+    CHECK(m.Call("nvnCommandBufferGetControlMemoryUsed", {kCommand}) == control);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    Submit(handle);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    CHECK(m.trace.completed.size() == 2);
+    CHECK(m.trace.barriers == 0);
+    CHECK(m.trace.registered.size() == 1);
+    REQUIRE(m.trace.selected.size() == 3);
+    CHECK(m.trace.selected[0] == m.trace.selected[1]);
+    CHECK(m.trace.selected[0] == m.trace.selected[2]);
+    REQUIRE(m.trace.graphics.size() == 3);
+    for (const auto& draw : m.trace.graphics) {
+        CHECK(draw.color.blend);
+        CHECK(draw.color.color.source == BlendFactor::SrcAlpha);
+        CHECK(draw.color.color.destination == BlendFactor::InvSrcAlpha);
+        CHECK_FALSE(draw.depth.stencil_test);
+        CHECK_FALSE(draw.depth.depth_write);
+    }
+}
+
+TEST_CASE("A64 policy commands reject malformed arguments and stale or closed buffers", "[policy]") {
+    Machine m;
+    CreateTargets(m);
+    const auto reject = [&](std::string_view name, std::array<u64, 8> args, Error error) {
+        CAPTURE(name, args);
+        m.Run(m.Lookup(name), args);
+        CHECK(m.error == error);
+    };
+    reject("nvnCommandBufferSetTiledCacheAction", {kCommand, 1}, Error::InvalidState);
+    reject("nvnCommandBufferSetColorReductionEnable", {kCommand, 1}, Error::InvalidState);
+    reject("nvnCommandBufferSetZCullZF32CompressionEnable", {kBuilder, 1}, Error::InvalidObject);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (u32 size : {0u, 8u, 48u, 32768u, ~0u}) {
+        reject("nvnCommandBufferSetTiledCacheTileSize", {kCommand, 64, size}, Error::Unsupported);
+    }
+    for (u32 action : {0u, 7u}) {
+        reject("nvnCommandBufferSetTiledCacheAction", {kCommand, action}, Error::Unsupported);
+    }
+    reject("nvnCommandBufferSetStencilCullCriteria", {kCommand, 9}, Error::Unsupported);
+    reject("nvnCommandBufferSetStencilCullCriteria", {kCommand, 8, 256, 0}, Error::Unsupported);
+    reject("nvnCommandBufferSetStencilCullCriteria", {kCommand, 8, 0, ~0u}, Error::Unsupported);
+    reject("nvnCommandBufferSetColorReductionThresholds", {kCommand, 6}, Error::Unsupported);
+    reject("nvnCommandBufferSetColorReductionThresholds", {kCommand, 1, ~0u, 0}, Error::Unsupported);
+    reject("nvnCommandBufferSetColorReductionThresholds", {kCommand, 1, 0, 256}, Error::Unsupported);
+    reject("nvnCommandBufferOverrideSubtileSize", {kCommand, 1, 0}, Error::Unsupported);
+    reject("nvnCommandBufferOverrideSubtileSize", {kCommand, 1, ~0u}, Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "A64 feedback rejects unsupported bindings and unpaired controls") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    constexpr u64 control = kGpu + 0x5000;
+    SECTION("buffer one") {
+        m.Run(m.Lookup("nvnCommandBufferBindTransformFeedbackBuffer"), {kCommand, 1, control, 64});
+        CHECK(m.error == Error::Unsupported);
+        return;
+    }
+    SECTION("two ranges") {
+        m.Run(m.Lookup("nvnCommandBufferBindTransformFeedbackBuffers"), {kCommand, 0, 2, kBuilder});
+        CHECK(m.error == Error::Unsupported);
+        return;
+    }
+    SECTION("no capture layout") {
+        m.Call("nvnCommandBufferBeginTransformFeedback", {kCommand, control});
+    }
+    SECTION("pause without begin") {
+        m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, control});
+    }
+    SECTION("temporary pause without begin") {
+        m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, 0});
+    }
+    SECTION("temporary resume without pause") {
+        m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, 0});
+    }
+    SECTION("resume without pause") {
+        m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, control});
+    }
+    SECTION("end without begin") {
+        m.Call("nvnCommandBufferEndTransformFeedback", {kCommand, control});
+    }
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.trace.graphics.empty());
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Feedback draw reads whole vertex counts only at execution") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferDrawTransformFeedback", {kCommand, 4, kGpu + 0x5000});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    std::array<u32, 2> control{};
+    SECTION("invalid stride") {
+        control = {0, 48};
+    }
+    SECTION("partial vertex") {
+        control = {8, 44};
+    }
+    SECTION("empty stream") {
+        control = {8, 0};
+    }
+    REQUIRE(m.arena->Write(kStorage + 0x5000, control));
+    m.trace.expected_read = GuestRange{kStorage + 0x5000, 8};
+    m.pins.emplace(*m.arena);
+    const auto result = m.guest.Pump();
+    CHECK_FALSE(m.trace.expected_read);
+    if (control[1]) {
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidMemory);
+    } else {
+        REQUIRE(result);
+    }
+    CHECK(m.trace.graphics.empty());
 }
 
 TEST_CASE_METHOD(GraphicsFixture<Trace>, "Without shader draw parameters each direct draw pushes its base") {
@@ -1650,12 +1900,99 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
                               {"BindDepthStencilState", 0ULL},
                               {"BindMultisampleState", 0x4000000000001ULL},
                               {"BindMultisampleState", 0x1000000010001ULL},
-                              {"BindMultisampleState", 0x401ULL}}) {
+                              {"BindMultisampleState", 0x201ULL},
+                              {"BindMultisampleState", 0x801ULL}}) {
         REQUIRE(m.arena->Write(state, bits));
         reject(name, state);
     }
     REQUIRE(m.arena->Write(state, std::array<u32, 2>{0x22, 0xff}));
     reject("BindVertexAttribState", 2, state);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("A64 validates multisample state at consumption and rolls back the whole submission") {
+    Machine m;
+    CreateTargets(m);
+    constexpr u64 many = kSecond + 0x200;
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 8192});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto bind = [&](u64 target) {
+        REQUIRE(m.arena->Write(kBuilder, target));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    };
+    const auto clear = [&] {
+        REQUIRE(m.arena->Write(kBuilder, std::array{1.f, 0.f, 1.f, 1.f}));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+    };
+    bind(kFirst);
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 0, 0, 8, 6});
+    clear();
+    REQUIRE(m.arena->Write(kBuilder, 0x401ULL));
+    m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+    SECTION("four samples with a single-sample target") {
+        clear();
+    }
+    SECTION("default state with a multisample target") {
+        bind(many);
+        m.Call("nvnMultisampleStateSetDefaults", {kBuilder});
+        m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+        clear();
+    }
+    SECTION("disabled multisampling with four samples") {
+        bind(many);
+        REQUIRE(m.arena->Write(kBuilder, 0x400ULL));
+        m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+        clear();
+    }
+    SECTION("multisample geometry") {
+        bind(many);
+        m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error);
+    m.Drain();
+    CHECK(m.trace.completed.empty());
+    CHECK(m.trace.colors.empty());
+}
+
+TEST_CASE("A64 refuses invalid downsample pairs and ordinary copies of multisample storage") {
+    Machine m;
+    CreateTargets(m);
+    constexpr u64 many = kSecond + 0x200, alias = many + 0x200, small = alias + 0x200;
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 512});
+    REQUIRE(m.Call("nvnTextureInitialize", {alias, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 4, 3});
+    REQUIRE(m.Call("nvnTextureInitialize", {small, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto reject = [&](std::string_view name, std::array<u64, 8> args) {
+        CAPTURE(name, args);
+        m.Run(m.Lookup(name), args);
+        CHECK(m.error == Error::Unsupported);
+    };
+    reject("nvnCommandBufferDownsample", {kCommand, kFirst, kSecond});
+    reject("nvnCommandBufferDownsample", {kCommand, kFirst, many});
+    reject("nvnCommandBufferDownsample", {kCommand, many, many});
+    reject("nvnCommandBufferDownsample", {kCommand, many, kFirst});
+    reject("nvnCommandBufferDownsample", {kCommand, many, alias});
+    reject("nvnCommandBufferTiledDownsample", {kCommand, small, kSecond});
+    m.Call("nvnTextureViewSetDefaults", {kBuilder});
+    m.Call("nvnTextureViewSetLevels", {kBuilder, 0, 1});
+    reject("nvnCommandBufferDownsampleTextureView", {kCommand, many, kBuilder, kSecond, 0});
+    reject("nvnCommandBufferTiledDownsampleTextureView", {kCommand, many, 0, kSecond, kBuilder});
+    REQUIRE(m.arena->Write(kBuilder, std::array{0, 0, 0, 8, 6, 1}));
+    reject("nvnCommandBufferCopyTextureToBuffer", {kCommand, many, 0, kBuilder, kGpu + 8192});
+    reject("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 8192, many, 0, kBuilder});
+    reject("nvnCommandBufferCopyTextureToTexture", {kCommand, many, 0, kBuilder, kSecond, 0, kBuilder});
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
 }
 

@@ -4,6 +4,7 @@
 #include "gpu/renderer.hpp"
 #include "gpu/vk/buffer/buffers.hpp"
 #include "gpu/vk/renderer/descriptors.hpp"
+#include "gpu/vk/renderer/feedback.hpp"
 
 #include <chrono>
 #include <deque>
@@ -47,6 +48,9 @@ public:
                                                                     const shader::Translated& vertex,
                                                                     const shader::Translated& fragment,
                                                                     u32 push_bytes) override;
+    [[nodiscard]] std::expected<void, std::string>
+    RegisterPatches(Program program, const shader::Translated& vertex, const shader::Translated& evaluation,
+                    const shader::Translated& fragment, u32 push_bytes) override;
     [[nodiscard]] std::expected<void, Error>
     RegisterCompute(Program program, const shader::Translated& compute, u32 push_bytes);
     void Resize(VkExtent2D pixels);
@@ -100,7 +104,12 @@ private:
         u32 push_bytes;
         std::vector<ShaderHash> hashes;
         DescriptorPlan descriptors{};
+        u32 feedback_stride{};
+        const PipelineShader* evaluation{};
     };
+    std::expected<void, std::string> RegisterStages(Program program, const shader::Translated& vertex,
+                                                    const shader::Translated* evaluation,
+                                                    const shader::Translated& fragment, u32 push_bytes);
     const Stages& Lookup(const Bindings& bindings, bool graphics) const;
     void Bind(Pipeline pipeline, const Bindings& bindings, VkPipelineBindPoint point);
     void DrawIndirect(DrawState state, Topology topology, const Indirect& args);
@@ -123,6 +132,7 @@ private:
     std::optional<TimestampClock> clock_;
     std::unique_ptr<Target> target_, depth_target_, copy_source_;
     std::unique_ptr<HostBuffer> quad_indices_;
+    std::optional<FeedbackCapture> feedback_;
     std::map<SyncpointId, u64> signals_;
     std::deque<Submission> issued_;
     std::map<QueueId, SubmissionId> completed_;

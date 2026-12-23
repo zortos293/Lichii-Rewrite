@@ -15,9 +15,12 @@ surface or guest arena goes away.
 2. Map each fresh pool ID once. Outside CPU execution, call `WillWrite` **before**
    a host write. Use `WillRead` before a CPU read. `Resolve` lands pending work and
    returns the current generation for one checked pool range. Stop on `Failure()`.
-3. Specialize each shader with `Renderer::ShaderCaps(stage)`. Only vertex, fragment and
-   compute return capabilities. Use `Renderer::RegisterGraphics` for trusted vertex and
-   fragment output. Graphics and compute share one
+3. Specialize each shader with `Renderer::ShaderCaps(stage)`. Vertex, fragment and
+   compute return capabilities, as does evaluation on tessellation devices. Use
+   `Renderer::RegisterGraphics` for trusted vertex and fragment output. For direct
+   patch draws use `RegisterPatches` with vertex, evaluation and fragment modules
+   and their hashes in that order. Supply at least 80 push bytes including [the
+   six levels](../pipeline/README.md). Graphics and compute share one
    program key space. Use a fresh key per specialization and layout. G7 owns imported
    modules, even if the second import fails. See the [registration contract](../../../../docs/adr/gpu-contracts.md#translation-and-binding).
 4. Supply the replay resource provider. Pin buffer ranges, upload storage and image
@@ -45,6 +48,13 @@ On devices with `occlusionQueryPrecise`, each draw runs inside a precise occlusi
 query. `Drain` reads the completed result into the issuing queue's total before the
 next draw reuses the slot. No query spans a render pass boundary. Devices without
 precise queries can draw but cannot supply sample counts.
+
+For transform feedback, registration reads the vertex entry point's Xfb mode,
+buffer and stride. A direct draw with a capture target requires enabled
+`VK_EXT_transform_feedback`, one output of at most 64 MiB and a separate
+four-byte cursor. The renderer stages both, enables capture only around the
+draw, then commits the result and the device's byte count after the fence.
+The same pipeline can draw with capture paused or off.
 
 Clock reads submit a timestamp on the graphics queue after prior work drains. The
 first reading sets the origin. Subsequent readings use differences modulo the queue's
@@ -97,10 +107,27 @@ An empty area or zero mask leaves the generation unchanged. Resolve the image
 again before a subsequent clear or image-to-buffer copy. Integer readback copies
 the raw bytes without normalization.
 
+For block-linear four-sample RGBA8 UNORM, `Clear` doubles both dimensions and
+the clipped rectangle. The resulting single-sample Vulkan image holds every
+sample separately. The expanded extent must fit the host framebuffer limits.
+`Copy` reserves the 4× to 1× pair for full, unfiltered resolves between
+disjoint equal-size surfaces. It waits for earlier writes, unpacks the source,
+averages each 2×2 group per channel and rounds ties to even. It repacks into
+the previous destination bytes to preserve padding, then writes through the
+memory tracker. This path does not support multisample draws or depth resolves.
+
 Draws load both attachments from disjoint guest ranges. A full depth clear changes
 only D32Float, and a color clear changes only RGBA8. Both images stay alive until
 the draw fence signals. A draw with depth writes disabled can test against the
 uploaded depth without writing it back or advancing its storage generation.
+
+Devices with `depthBounds` use the native test. Otherwise a single-sample,
+read-only D32Float draw can use a private D32FloatS8Uint attachment. After prior
+writes land, the renderer unpacks the guest depth plane and sets a stencil byte
+to one for each stored depth inside the inclusive interval. It uploads both
+planes together. A read-only stencil comparison gates the ordinary depth test,
+color writes and precise sample counts. The guest layout stays D32Float.
+The fallback rejects depth writes, guest stencil tests and multisampling.
 
 Buffer uploads gather packed or pitched source rows into the destination's staging
 image before a Vulkan buffer-to-image copy. Readback copies the rectangle into packed

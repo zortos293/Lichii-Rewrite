@@ -66,6 +66,12 @@ struct DrawTexture {
     u64 handle;
     std::array<f32, 4> destination, source;
 };
+struct SetPointSize {
+    f32 size;
+};
+struct SetLineWidth {
+    f32 width;
+};
 struct DrawArrays {
     i32 primitive, first, count;
 };
@@ -163,6 +169,7 @@ using GraphicsStages = std::array<std::optional<ShaderHash>, 2>;
 struct BindProgram {
     u32 mask;
     GraphicsStages stages{};
+    u32 feedback_stride{};
 };
 struct BindTexture {
     i32 stage, slot;
@@ -211,6 +218,17 @@ struct BindChannelMask {
 };
 struct BindMultisample {
     bool alpha_to_coverage;
+    bool enabled;
+    u32 samples;
+};
+struct SetRasterizerDiscard {
+    bool enabled;
+};
+struct SetDepthClamp {
+    bool enabled;
+};
+struct SetProvokingVertex {
+    ProvokingVertex mode;
 };
 struct BindPolygon {
     PolygonMode polygon;
@@ -219,6 +237,12 @@ struct BindPolygon {
 };
 struct BindDepthStencil {
     DepthStencil state;
+};
+struct SetViewportDepthRange {
+    std::array<f32, 2> range;
+};
+struct SetDepthBounds {
+    std::optional<std::array<f32, 2>> bounds;
 };
 struct BindAttributes {
     std::vector<Attribute> attributes;
@@ -232,6 +256,18 @@ struct BindStreams {
 struct VertexRange {
     u64 address, size;
 };
+struct BindFeedback {
+    VertexRange range;
+};
+enum class FeedbackStep { Begin, Pause, Resume, End };
+struct FeedbackControl {
+    FeedbackStep step;
+    u64 address;
+};
+struct DrawFeedback {
+    i32 primitive;
+    u64 address;
+};
 struct BindVertexBuffers {
     u32 first;
     std::vector<VertexRange> ranges;
@@ -244,16 +280,16 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command =
-    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
-                 UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor,
-                 gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture,
-                 SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
-                 BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
-                 SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
-                 DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition,
-                 ClearTexture, ClearBuffer, SetViewportSwizzle>;
+using Command = std::variant<
+    DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindCoverage, SetScratch,
+    BindTextures, DeferredBindings, BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets,
+    DiscardTarget, SetViewport, SetScissor, gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage,
+    CopyImages, DrawTexture, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
+    BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
+    SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
+    SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
+    SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
+    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle>;
 
 enum class Error {
     UnknownFunction,
@@ -271,6 +307,7 @@ using SyncResolver = std::function<Sync*(u64 address)>;
 using EventResolver = std::function<const PoolEvent*(u64 address)>;
 using DescriptorResolver = std::function<std::optional<DescriptorRange>(DescriptorKind, u64 address)>;
 using ProgramResolver = std::function<std::expected<BindProgram, Error>(u64 address, i32 stages)>;
+using SubroutineCheck = std::function<std::expected<void, Error>(u64 program, u32 stage)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;
@@ -301,10 +338,10 @@ class Recorder {
 public:
     explicit Recorder(Memory memory, RefillHandler refill = {}, ImageResolver image = {},
                       SyncResolver sync = {}, EventResolver event = {}, DescriptorResolver descriptors = {},
-                      ProgramResolver program = {})
+                      ProgramResolver program = {}, SubroutineCheck subroutines = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
           sync_{std::move(sync)}, event_{std::move(event)}, descriptors_{std::move(descriptors)},
-          program_{std::move(program)} {}
+          program_{std::move(program)}, subroutines_{std::move(subroutines)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -402,6 +439,7 @@ private:
     EventResolver event_;
     DescriptorResolver descriptors_;
     ProgramResolver program_;
+    SubroutineCheck subroutines_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;
