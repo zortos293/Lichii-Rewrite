@@ -944,6 +944,57 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two transla
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 instances use local Maxwell IDs and base-relative streams") {
+    constexpr u64 instance_id = 0xefd87f802f87ff00, to_float = 0x5cb8000000072a02;
+    constexpr u64 position_xy = 0xefd8ff800807ff00, row_offset = 0xefd87f800907ff03;
+    constexpr u64 add_column = 0x5c58100000270000, add_row = 0x5c58100000370101;
+    constexpr std::array vertex{kSchedule,      instance_id,    to_float,  position_xy,    kSchedule,
+                                row_offset,     add_column,     add_row,   kSchedule,      Mov(3, 0),
+                                Mov(4, 1),      Position(0, 0), kSchedule, Position(1, 1), Position(2, 3),
+                                Position(3, 4), kSchedule,      kExit};
+    REQUIRE(m.arena->Write(kReadStorage + 128, vertex));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    constexpr std::array<f32, 12> quad{-1, -1, 0, -1, -1, 0, -1, 0, 0, -1, 0, 0};
+    constexpr std::array<f32, 5> rows{20, 0, 1, 1, 0};
+    REQUIRE(m.arena->Write(kStorage + 0x3000, quad));
+    REQUIRE(m.arena->Write(kStorage + 0x4000, rows));
+    REQUIRE(m.arena->Write(kStorage + 0x5000, std::array<u16, 6>{1, 2, 3, 4, 5, 6}));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    for (u64 slot : {0u, 1u}) {
+        const auto attribute = kBuilder + slot * 4, stream = kBuilder + 16 + slot * 8;
+        m.Call("nvnVertexAttribStateSetDefaults", {attribute});
+        m.Call("nvnVertexAttribStateSetFormat", {attribute, slot ? 0x0au : 0x16u, 0});
+        m.Call("nvnVertexAttribStateSetStreamIndex", {attribute, slot});
+        m.Call("nvnVertexStreamStateSetDefaults", {stream});
+        m.Call("nvnVertexStreamStateSetStride", {stream, slot ? 4u : 8u});
+        m.Call("nvnVertexStreamStateSetDivisor", {stream, slot});
+    }
+    m.Call("nvnCommandBufferBindVertexAttribState", {kCommand, 2, kBuilder});
+    m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 2, kBuilder + 16});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, kGpu + 0x3000, sizeof(quad)});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 1, kGpu + 0x4000, sizeof(rows)});
+    m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 0, 6, 1, 2});
+    SetColor(0, 1);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 2});
+    m.Call("nvnCommandBufferDrawElementsInstanced", {kCommand, 4, 1, 6, kGpu + 0x5000, ~0u, 3, 2});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 1);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            CAPTURE(x, y);
+            const auto expected = (x / 4 == y / 3) ? 0xff0000ffu : 0xff00ff00u;
+            CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (y * 8 + x) * 4) == expected);
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 direct indexed draws cover complementary Maxwell triangles") {
     constexpr u64 indices = 0x7000;
     REQUIRE(m.arena->Write(kStorage + indices, std::array<u16, 6>{0, 1, 2, 2, 4, 3}));

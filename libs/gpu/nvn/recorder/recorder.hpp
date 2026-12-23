@@ -63,6 +63,14 @@ struct DrawElementsBaseVertex {
     i32 primitive, index_type, count, base_vertex;
     u64 index_buffer;
 };
+struct DrawArraysInstanced {
+    DrawArrays draw;
+    i32 base_instance, instances;
+};
+struct DrawElementsInstanced {
+    DrawElementsBaseVertex draw;
+    i32 base_instance, instances;
+};
 struct DrawIndirect {
     struct Indices {
         i32 type;
@@ -213,7 +221,7 @@ using Command =
                  SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
                  BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
                  BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
-                 DrawIndirect, SetPrimitiveRestart>;
+                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart>;
 
 enum class Error {
     UnknownFunction,
