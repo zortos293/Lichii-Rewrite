@@ -1107,6 +1107,40 @@ TEST_CASE("A64 blend states copy by value, including advanced factors", "[state]
     CHECK(m.error == Error::Unsupported);
 }
 
+TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefix", "[bind-state]") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto reject = [&](std::string_view name, u64 a, u64 b = 0) {
+        CAPTURE(name, a, b);
+        m.Run(m.Lookup("nvnCommandBuffer" + std::string{name}), {kCommand, a, b});
+        CHECK(m.error == Error::Unsupported);
+    };
+    reject("BindVertexAttribState", 33);
+    reject("BindVertexStreamState", 17);
+    reject("BindVertexStreamState", 0xffffffff);
+    reject("BindVertexBuffer", 16);
+    reject("BindVertexBuffers", 15, 2);
+    reject("BindVertexBuffers", 0x7fffffff, 1);
+    constexpr auto state = kStack - 24;
+    for (auto [name, bits] : {std::pair{"BindBlendState", 0x480481040411ULL},
+                              {"BindBlendState", 0x480481040400ULL},
+                              {"BindColorState", 0x8200ULL},
+                              {"BindColorState", 0x7300ULL},
+                              {"BindPolygonState", 0x34ULL},
+                              {"BindPolygonState", 0x1cULL},
+                              {"BindDepthStencilState", 0ULL},
+                              {"BindMultisampleState", 0x4000000000001ULL},
+                              {"BindMultisampleState", 0x1000000010001ULL},
+                              {"BindMultisampleState", 0x401ULL}}) {
+        REQUIRE(m.arena->Write(state, bits));
+        reject(name, state);
+    }
+    REQUIRE(m.arena->Write(state, std::array<u32, 2>{0x22, 0xff}));
+    reject("BindVertexAttribState", 2, state);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
 TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmission", "[bind-state]") {
     Machine m;
     CreateTargets(m);

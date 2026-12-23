@@ -69,12 +69,12 @@ TEST_CASE("State binds preflight whole objects and arrays before charging Switch
     f.Init();
     constexpr auto end = f.kBase + 0x4000;
     f.Cmd("BeginRecording");
-    const auto reject = [&](std::string_view name, u64 a, u64 b, u64 c, Error error) {
+    const auto reject = [&](std::string_view name, u64 a, u64 b = 0, u64 c = 0) {
         CAPTURE(name, a, b, c);
         const auto result =
             f.recorder.Invoke("nvnCommandBuffer" + std::string{name}, Frame<u64>{{f.kBuffer, a, b, c}});
         REQUIRE_FALSE(result);
-        CHECK(result.error() == error);
+        CHECK(result.error() == Error::InvalidMemory);
     };
     for (auto [name, size] : {std::pair{"BindBlendState", 8u},
                               {"BindColorState", 4u},
@@ -82,33 +82,12 @@ TEST_CASE("State binds preflight whole objects and arrays before charging Switch
                               {"BindMultisampleState", 24u},
                               {"BindPolygonState", 4u},
                               {"BindDepthStencilState", 8u}}) {
-        reject(name, end - size + 1, 0, 0, Error::InvalidMemory);
+        reject(name, end - size + 1);
     }
-    reject("BindVertexAttribState", 2, end - 7, 0, Error::InvalidMemory);
-    reject("BindVertexStreamState", 2, end - 15, 0, Error::InvalidMemory);
-    reject("BindVertexBuffers", 0, 2, end - 31, Error::InvalidMemory);
-    reject("BindVertexAttribState", 33, 0, 0, Error::Unsupported);
-    reject("BindVertexStreamState", 17, 0, 0, Error::Unsupported);
-    reject("BindVertexStreamState", 0xffffffff, 0, 0, Error::Unsupported);
-    reject("BindVertexBuffer", 16, 0, 0, Error::Unsupported);
-    reject("BindVertexBuffers", 15, 2, 0, Error::Unsupported);
-    reject("BindVertexBuffers", 0x7fffffff, 1, 0, Error::Unsupported);
-    reject("BindVertexAttribState", 1, ~u64{1}, 0, Error::InvalidMemory);
-    for (auto [name, bits] : {std::pair{"BindBlendState", 0x480481040411ULL},
-                              {"BindBlendState", 0x480481040400ULL},
-                              {"BindColorState", 0x8200ULL},
-                              {"BindColorState", 0x7300ULL},
-                              {"BindPolygonState", 0x34ULL},
-                              {"BindPolygonState", 0x1cULL},
-                              {"BindDepthStencilState", 0ULL},
-                              {"BindMultisampleState", 0x4000000000001ULL},
-                              {"BindMultisampleState", 0x1000000010001ULL},
-                              {"BindMultisampleState", 0x401ULL}}) {
-        REQUIRE(f.memory.Write(f.kData, bits));
-        reject(name, f.kData, 0, 0, Error::Unsupported);
-    }
-    REQUIRE(f.memory.Write(f.kData, std::array<u32, 2>{0x22, 0xff}));
-    reject("BindVertexAttribState", 2, f.kData, 0, Error::Unsupported);
+    reject("BindVertexAttribState", 2, end - 7);
+    reject("BindVertexStreamState", 2, end - 15);
+    reject("BindVertexBuffers", 0, 2, end - 31);
+    reject("BindVertexAttribState", 1, ~u64{1});
     f.Counts(0, 16);
     REQUIRE(f.memory.Write(f.kData, 0x480481040410ULL));
     f.Cmd("BindBlendState", f.kData);
