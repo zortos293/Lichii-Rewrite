@@ -30,5 +30,6 @@ using AllSettings = SettingValues<AudioSettings, GraphicsSettings>;
 - `SettingValues` starts with the initial values. `Get<AudioSettings>().volume` reads one, and `ForEach`
   visits every setting with its value.
 
-These mistakes stop the build with a message that names the key: two settings with one key, a bad key,
-an initial value outside its range, and a value in the struct that no setting describes.
+These mistakes stop the build with a message that names the key: two settings with one key, two
+settings for one value, a bad key, an initial value outside its range, and a value in the struct that no
+setting describes.

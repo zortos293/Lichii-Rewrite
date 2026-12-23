@@ -64,7 +64,17 @@ struct Undeclared {
     };
 };
 
+struct SameValue {
+    i32 first;
+    i32 second;
+    static constexpr std::tuple kSettings{
+        Bind(&SameValue::first, {"test.first", 1, 0, 10, Scope::Global, Apply::Now}),
+        Bind(&SameValue::first, {"test.second", 2, 0, 10, Scope::Global, Apply::Now}),
+    };
+};
+
 static_assert(Problem<Audio, Graphics>() == "");
+static_assert(Problem<SameValue>() == "two settings share one value, the second is test.second");
 static_assert(Problem<Audio, SameKey>() == "two settings share the key audio.volume");
 static_assert(Problem<Audio, Audio>() == "two settings share the key audio.volume");
 static_assert(Problem<OutOfRange>() == "the initial value is out of range: test.value");

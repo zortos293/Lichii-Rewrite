@@ -92,6 +92,32 @@ constexpr size_t FieldCount() {
     return sizeof...(fields);
 }
 
+template <class A, class B>
+constexpr bool SameMember(const A& a, const B& b) {
+    if constexpr (std::same_as<A, B>) {
+        return a.member == b.member;
+    } else {
+        return false;
+    }
+}
+
+// The key of the first setting whose member another setting already has.
+template <class Group>
+consteval std::string_view SharedMember() {
+    size_t left_index = 0;
+    template for (constexpr auto& left : Group::kSettings) {
+        size_t right_index = 0;
+        template for (constexpr auto& right : Group::kSettings) {
+            if (left_index < right_index && SameMember(left, right)) {
+                return right.setting.key;
+            }
+            ++right_index;
+        }
+        ++left_index;
+    }
+    return {};
+}
+
 constexpr bool IsKey(std::string_view key) {
     bool after_letter = false;
     bool dotted = false;
@@ -118,6 +144,10 @@ consteval std::string Problem() {
         if (detail::FieldCount<Group>() != std::tuple_size_v<decltype(Group::kSettings)> && problem.empty()) {
             problem = "a group has a value without a setting, before the key ";
             problem += std::get<0>(Group::kSettings).setting.key;
+        }
+        if (constexpr auto shared = detail::SharedMember<Group>(); !shared.empty() && problem.empty()) {
+            problem = "two settings share one value, the second is ";
+            problem += shared;
         }
         std::apply(
             [&](const auto&... binding) {

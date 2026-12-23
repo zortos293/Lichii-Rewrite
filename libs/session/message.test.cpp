@@ -150,7 +150,13 @@ TEST_CASE("a value outside its range is refused") {
     CHECK(DecodeToFrontend(Raw(LX_MESSAGE_STATE, {6})) == bad);
 
     const float infinity = std::numeric_limits<float>::infinity();
-    CHECK(DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, infinity, 0}})) == bad);
+    for (const float outside : {infinity, -0.5f, 1.5f}) {
+        CHECK(DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, outside, 0}})) == bad);
+        CHECK(DecodeToEmulator(MustEncode(ToEmulator{TouchInput{0, TouchPhase::Down, 0, outside}})) == bad);
+    }
+    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_SHARED_IMAGES + 1, 1, 1, 1.0f, 0}})) ==
+          bad);
+    CHECK(DecodeToEmulator(MustEncode(ToEmulator{SetSurface{LX_SURFACE_NONE, 1, 1, 0.0f, 0}})) == bad);
 }
 
 TEST_CASE("a count larger than the message is refused without allocating for it") {

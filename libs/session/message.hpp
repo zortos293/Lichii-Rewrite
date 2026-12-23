@@ -55,6 +55,7 @@ struct SetSurface {
     f32 scale;
     u64 handle;
     bool operator==(const SetSurface&) const = default;
+    bool IsValid() const { return kind <= LX_SURFACE_SHARED_IMAGES && scale > 0; }
 };
 
 // The answer of a frontend that cannot show the applet. Always accepted.
@@ -94,9 +95,10 @@ struct TouchInput {
     static constexpr LxMessageType kType = LX_MESSAGE_TOUCH_INPUT;
     u32 finger;
     TouchPhase phase;
-    f32 x; // 0 to 1 across the surface
+    f32 x; // 0 to 1 across the surface; the frontend clamps a finger that leaves it
     f32 y;
     bool operator==(const TouchInput&) const = default;
+    bool IsValid() const { return x >= 0 && x <= 1 && y >= 0 && y <= 1; }
 };
 
 struct KeyInput {

@@ -102,6 +102,9 @@ public:
             static_assert(Aggregate<T>);
             auto& [... fields] = value;
             (Get(fields), ...);
+            if constexpr (requires { value.IsValid(); }) {
+                Check(value.IsValid(), MessageError::BadValue);
+            }
         }
     }
 
