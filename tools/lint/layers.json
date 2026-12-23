@@ -25,7 +25,8 @@
     "gpu/draw_state": [],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
     "gpu/shader": ["gpu/shader"],
-    "gpu/memory": ["cpu/fault"],
+    "gpu/memory": ["cpu/fault", "gpu/draw_state", "gpu/memory/protection"],
+    "gpu/memory/protection": [],
     "gpu/media": ["gpu", "gpu/memory"],
     "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host", "host/window/native"],
     "gpu/vk/overlay": ["gpu/vk/device", "host/overlay"],
@@ -104,7 +105,7 @@
     },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
-      "allowed": ["base", "cpu/*", "debug/loopback", "host/*", "os/kernel/memory", "session/*", "tests"]
+      "allowed": ["base", "cpu/*", "debug/loopback", "gpu/memory/protection", "host/*", "os/kernel/memory", "session/*", "tests"]
     }
   },
   "contracts": [
