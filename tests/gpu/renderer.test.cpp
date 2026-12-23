@@ -47,6 +47,29 @@ struct FakeRenderer final : Renderer {
     void RejectShader(ShaderHash, bool) override { FAIL(); }
 };
 
+TEST_CASE("A feedback layout belongs to the shader but capture belongs to one draw") {
+    shader::PipelineFacts facts;
+    CHECK_FALSE(facts.feedback);
+    CHECK(shader::HostCaps{}.max_feedback_stride == 0);
+    facts.feedback = shader::FeedbackLayout{12, {28, 29, 159}};
+    auto reordered = facts;
+    std::swap(reordered.feedback->slots[0], reordered.feedback->slots[1]);
+    CHECK(reordered != facts);
+    auto padded = facts;
+    padded.feedback->stride = 16;
+    CHECK(padded != facts);
+
+    DrawState draw{};
+    CHECK_FALSE(draw.feedback);
+    const BufferRange output{PoolId{5}, 64, 1024, 8}, counter{PoolId{7}, 4, 4, 13};
+    draw.feedback = FeedbackTarget{output, counter};
+    const auto active = draw;
+    draw.feedback.reset();
+    REQUIRE(active.feedback);
+    CHECK(active.feedback->output == output);
+    CHECK(active.feedback->counter == counter);
+}
+
 TEST_CASE("Existing copy calls preserve their filter and default to packed, unmirrored rows") {
     const BufferRange buffer{PoolId{5}, 64, 1024, 1};
     const ImageRegion image{{buffer, Format::Rgba8Unorm, {16, 16}, Linear{64}}, {0, 0, 16, 16}};

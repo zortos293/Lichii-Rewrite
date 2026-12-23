@@ -104,6 +104,15 @@ struct Scene {
     }
 };
 
+TEST_CASE("A vertex stage without feedback outputs cannot silently accept a capture target") {
+    Scene scene;
+    scene.state.feedback = FeedbackTarget{scene.Resolve(2048, 256), scene.Resolve(2304, 4)};
+    scene.gpu->Draw(scene.state, {Topology::Triangles, scene.draw});
+    REQUIRE(scene.gpu->Failure());
+    CHECK(scene.gpu->Failure()->result == VK_ERROR_FEATURE_NOT_PRESENT);
+    scene.CheckPixels(0);
+}
+
 TEST_CASE("Pool-backed attributes feed the signed viewport, scissor and depth range") {
     Scene scene;
     SECTION("positive height") {}

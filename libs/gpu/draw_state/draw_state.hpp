@@ -126,6 +126,11 @@ struct IndexBuffer {
     std::optional<u32> restart;
 };
 
+struct FeedbackTarget {
+    BufferRange output;
+    BufferRange counter;
+};
+
 struct DrawState {
     Submission submission;
     Bindings bindings{};
@@ -138,6 +143,7 @@ struct DrawState {
     Raster raster{};
     DepthStencil depth_stencil{};
     std::array<f32, 4> blend_constant{};
+    std::optional<FeedbackTarget> feedback{};
 };
 
 struct Direct {
