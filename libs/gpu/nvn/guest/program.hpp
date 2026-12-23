@@ -47,7 +47,7 @@ struct GuestProgram {
     std::array<std::optional<ProgramStage>, 2> stages{};
 
     [[nodiscard]] Result SetShaders(Memory memory, MappedResources& resources, u64 address, u64 serial,
-                                    i32 count, u64 shaders);
+                                    i32 count, u64 shaders, bool extended);
     [[nodiscard]] bool Link(Memory memory, i32 count, u64 maps);
 };
 

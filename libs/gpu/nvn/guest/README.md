@@ -153,8 +153,10 @@ and Amberlith's [builder and object cases](https://github.com/scarletnx/amberlit
 
 `ProgramInitialize` creates a 0x78-byte record on the live device. Its address and
 serial identify the program. Finalize every program before `DeviceFinalize`.
-`ProgramSetShaders` replaces the stage set and serial only after all checks and
-the guest record write succeed. A failed replacement preserves the previous set.
+`ProgramSetShaders` reads 16 bytes per stage. [`ProgramSetShadersExt`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2179-L2192)
+reads 24, including eight trailing bytes that do not affect the stage. Both
+replace the stage set and serial only after all checks and the guest record
+write succeed. A failed replacement preserves the previous set.
 
 Each A64 entry pairs a GPU address with a guest control pointer. The adapter checks
 the control words, stage, offsets, and Maxwell header against the full range of a
@@ -184,10 +186,13 @@ compares the complete SPIR-V and binding layout, including the source slots.
 
 The translator reports one set per stage. Uniform banks 3 through 17 map to
 [guest slots 0 through 14](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1190-L1200).
-Bank 2 supplies the driver table. Single 2D sampled images use combined handles
-at byte `32 + 8 * slot` in that bank. Arrays, shadow or multisample reads,
-separate samplers, storage and auxiliary resources fail the bind. A short
-uniform or invalid bound handle fails the submission at the draw that needs it.
+Bank 2 supplies the driver table. Single 2D sampled images use handles at byte
+`32 + 8 * slot` in that bank. A shader can combine the low words of two distinct
+slots. The NVN layout retains both slots and gives the renderer one combined
+image and sampler binding. Fragment shaders can request the native resolution
+scale uniform. Arrays, shadow or multisample reads, immediate sampler operands,
+storage and other auxiliary resources fail the bind. A short uniform or
+invalid bound handle fails the submission at the draw that needs it.
 
 The recorder saves IDs, not pointers into the program. Replacement, finalization
 or closing a separate shader pool cannot change an earlier bind. A null program
@@ -229,7 +234,7 @@ contain the upper field alone. An image handle is its texture-pool ID.
 These are the [pinned API encodings](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L284-L310).
 
 `SetTexturePool` and `SetSamplerPool` record the object's address and serial.
-`BindTexture` keeps a combined handle in the queue's stage and slot. At submission,
+`BindTexture` keeps the whole handle in the queue's stage and slot. At submission,
 each draw resolves it against the pools selected at that draw. A pool switch or
 registration change can redirect a later draw without changing an earlier submission.
 The resolver checks the backing ID and compares all 32 guest bytes with the last

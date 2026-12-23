@@ -753,6 +753,42 @@ TEST_CASE("Amberlith ClearAndRead returns every RGBA8 pixel after Vulkan complet
     CHECK(m.trace.completions == 2);
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 Maxwell texel fetch reads a tagged texture at native scale") {
+    constexpr u64 load_handle = 0x4c98078800a70006, fetch = 0xdd000007a0670400;
+    constexpr std::array fragment{kSchedule, Mov(4, 0), Mov(5, 0), load_handle, kSchedule, fetch, kExit};
+    REQUIRE(m.arena->Write(kReadStorage + 512 + 128, fragment));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    RegisterTextures();
+    const auto handle = m.Call("nvnDeviceGetTexelFetchHandle", {kDevice, 8});
+    constexpr u32 texel = 0xff1a72b3;
+    REQUIRE(m.arena->Write(kStorage + 0x4000, std::array<u32, 48>{texel}));
+    constexpr auto region = kBuilder + 128;
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 0x4000, kSecond, 0, region});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    Target(kFirst);
+    BindScene();
+    m.Call("nvnCommandBufferBindTexture", {kCommand, 1, 1, handle});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, region, kGpu + 0x8000});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    for (u32 pass : {1u, 2u}) {
+        Submit(list);
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnQueueFinish", {kQueue});
+        REQUIRE(m.trace.completions == pass);
+        for (u32 y = 0; y < 6; ++y) {
+            for (u32 x = 0; x < 8; ++x) {
+                const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+                CHECK(m.arena->Read<u32>(kStorage + 0x8000 + 4 * (8 * y + x)) == (inside ? texel : 0u));
+            }
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith scene stages need descriptors on lavapipe",
                  "[.amberlith]") {
     std::ifstream file("amberlith.nro", std::ios::binary);
