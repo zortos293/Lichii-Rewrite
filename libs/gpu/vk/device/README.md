@@ -32,6 +32,12 @@ the supplied surface qualify. Discrete GPUs rank above integrated, virtual and s
 and stage. A narrow subgroup does not count as a 32-lane warp. Check storage reads and writes
 separately and supply known image formats even on devices with formatless access.
 
+`Caps().max_custom_border_color_samplers` is zero when typed custom borders are unavailable.
+Otherwise it limits the number of live custom-border samplers. They also count towards
+`Caps().properties.limits.maxSamplerAllocationCount`. Supply the image view's format in
+`VkSamplerCustomBorderColorCreateInfoEXT` because the device does not enable
+`customBorderColorWithoutFormat`.
+
 ## Driver rules
 
 `quirks.py` compiles the

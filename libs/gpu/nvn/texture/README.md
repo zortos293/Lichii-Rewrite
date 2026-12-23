@@ -86,7 +86,9 @@ stride. It may select one array layer as 2D, swap RGBA8 and BGRA8, and override
 the texture's channel swizzle. API 55 depth channels default to `(R, 0, 0, 1)`.
 Other target conversions, depth/color reinterpretation and stencil views fail
 before writing the slot. The texture and its original backing pool must both
-be live. None of these choices change the renderer's `ImageView`.
+be live. The encoder also returns the original `ImageView` for sampling a complete
+2D RGBA8 or BGRA8 texture with identity swizzle and no format change. Other views
+and storage images still write TICs but cannot be bound as that sampled image.
 
 ## Evidence and sources
 

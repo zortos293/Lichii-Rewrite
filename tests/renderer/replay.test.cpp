@@ -98,7 +98,7 @@ struct Fixture final : nvn::Resources {
         REQUIRE_FALSE(test::Writable(*pin, {kBase + range->offset, size}).empty());
         return nvn::Pinned<BufferRange>{*range, pin};
     }
-    std::optional<nvn::Pinned<SampledImage>> Texture(u64) override { return {}; }
+    std::optional<nvn::Pinned<SampledImage>> Texture(u64, const nvn::DescriptorPools&) override { return {}; }
     std::optional<nvn::Pinned<BufferRange>> Upload(std::span<const std::byte> data) override {
         REQUIRE(staged.expired());
         REQUIRE(data.size() <= kTarget - kUpload);

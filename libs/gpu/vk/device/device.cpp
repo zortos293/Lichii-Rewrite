@@ -39,6 +39,21 @@ Capabilities Probe(const VolkInstanceTable& loader, VkPhysicalDevice physical) {
     return caps;
 }
 
+void ProbeCustomBorderColors(const VolkInstanceTable& loader, VkPhysicalDevice physical, Capabilities& caps) {
+    caps.custom_border_colors.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
+    VkPhysicalDeviceFeatures2 features{};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &caps.custom_border_colors;
+    loader.vkGetPhysicalDeviceFeatures2(physical, &features);
+    VkPhysicalDeviceCustomBorderColorPropertiesEXT border{};
+    border.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_PROPERTIES_EXT;
+    VkPhysicalDeviceProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &border;
+    loader.vkGetPhysicalDeviceProperties2(physical, &properties);
+    caps.max_custom_border_color_samplers = border.maxCustomBorderColorSamplers;
+}
+
 std::optional<Queues> FindQueues(const VolkInstanceTable& loader, VkPhysicalDevice physical,
                                  VkSurfaceKHR surface) {
     u32 count{};
@@ -108,6 +123,7 @@ std::expected<std::unique_ptr<Device>, Error> Device::Create(const Surface& nati
 }
 
 void Device::Select(Overrides ignore) {
+    bool custom_border_colors{};
     const auto devices =
         Enumerate<VkPhysicalDevice>("physical devices", [&](u32* count, VkPhysicalDevice* data) {
             return loader.vkEnumeratePhysicalDevices(instance, count, data);
@@ -150,6 +166,7 @@ void Device::Select(Overrides ignore) {
         caps = probe;
         families = *queues;
         portability = has(kPortability);
+        custom_border_colors = has(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     }
     if (!physical) {
         throw Error{surface ? "no Vulkan 1.3 graphics/compute device with presentation and required features"
@@ -161,6 +178,9 @@ void Device::Select(Overrides ignore) {
         caps.driver.driverInfo);
     quirks = Quirks({caps.driver.driverID, props.driverVersion, props.deviceID, HostSystem()}, ignore);
     quirks.Report(props.deviceName);
+    if (custom_border_colors) {
+        ProbeCustomBorderColors(loader, physical, caps);
+    }
     caps.Apply(quirks);
 }
 
@@ -175,7 +195,6 @@ void Device::CreateDevice() {
         return spec;
     };
     const std::array queues{queue(families.graphics), queue(families.present)};
-    const std::array extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME, kPortability};
     VkPhysicalDeviceVulkan13Features v13{};
     v13.sType = caps.v13.sType;
     v13.synchronization2 = VK_TRUE;
@@ -196,11 +215,21 @@ void Device::CreateDevice() {
     info.pNext = &v11;
     info.queueCreateInfoCount = families.graphics == families.present ? 1u : 2u;
     info.pQueueCreateInfos = queues.data();
-    info.enabledExtensionCount = (surface ? 1u : 0u) + (portability ? 1u : 0u);
-    info.ppEnabledExtensionNames = extensions.data() + (surface ? 0 : 1);
+    std::array<const char*, 3> extensions{};
+    if (surface) {
+        extensions[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    }
+    if (portability) {
+        extensions[info.enabledExtensionCount++] = kPortability;
+    }
+    if (caps.custom_border_colors.customBorderColors) {
+        extensions[info.enabledExtensionCount++] = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
+        v13.pNext = &caps.custom_border_colors;
+    }
+    info.ppEnabledExtensionNames = extensions.data();
     info.pEnabledFeatures = &caps.features;
     device = CreateHandle<VkDevice>("create device", loader.vkCreateDevice, physical, &info, nullptr);
-    v11.pNext = v12.pNext = nullptr;
+    v11.pNext = v12.pNext = v13.pNext = nullptr;
     caps.v11 = v11;
     caps.v12 = v12;
     caps.v13 = v13;
