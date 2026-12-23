@@ -35,6 +35,13 @@
       "ZSTD_BUILD_DICTBUILDER OFF", "ZSTD_LEGACY_SUPPORT OFF", "ZSTD_MULTITHREAD_SUPPORT OFF"
     ]
   },
+  "lz4": {
+    "repo": "lz4/lz4",
+    "version": "v1.10.0",
+    "hash": "8c4ceb217e6dc8e7e0beba99adc736aca8963867bcf9f970d621978ba11ce92855912f8b66138037a1d2ae171e8e17beb7be99281fea840106aa60373c455b28",
+    "source_subdir": "build/cmake",
+    "options": ["LZ4_BUILD_CLI OFF", "LZ4_BUNDLED_MODE ON"]
+  },
   "catch2": {
     "repo": "catchorg/Catch2",
     "version": "v3.13.0",
