@@ -62,8 +62,10 @@ It checks the arguments, replacement window and readback, not the full case.
 `DeviceInitialize` accepts one live API 55 device with zero flags. A builder can
 round-trip other flags, but initializing a debug or deferred-finalize device
 reports `Unsupported`. `DeviceGetInteger` answers the API version, descriptor sizes,
-pool limits, reserved counts, command and control alignments and minimum sizes, and shader
-code padding. Other items report `Unsupported` without writing the output.
+pool limits, reserved counts, command and control alignments and minimum sizes, shader
+code padding and [ZCull save/restore alignment](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn.h#L316)
+([32 bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L90)).
+Other items report `Unsupported` without writing the output.
 
 On this release path, `DeviceApplyDeferredFinalizes` has no deferred objects to
 free. `DeviceSetIntermediateShaderCache` addresses an offline compiler, not the

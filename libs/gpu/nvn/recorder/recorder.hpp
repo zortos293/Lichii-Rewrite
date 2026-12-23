@@ -122,6 +122,7 @@ struct DispatchCompute {
 struct Barrier {
     i32 bits;
 };
+struct ResolveDepthBuffer {};
 struct ResetSamples {};
 enum class Counter : u32 { Timestamp, SamplesPassed };
 struct Report {
@@ -300,8 +301,8 @@ using Command = std::variant<
     SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
     SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
     SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
-    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle, SetPatchSize,
-    SetInnerLevels, SetOuterLevels>;
+    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle,
+    ResolveDepthBuffer, SetPatchSize, SetInnerLevels, SetOuterLevels>;
 
 enum class Error {
     UnknownFunction,

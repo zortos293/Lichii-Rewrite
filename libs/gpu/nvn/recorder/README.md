@@ -37,8 +37,14 @@ The guest's counters track driver bytes, not the size of C++ objects. Each add r
 and resets its counters. A pending command range costs 32 bytes of control memory to open a block
 or 24 to extend it. Both check for 32 bytes plus 16 reserved for a link. A call charges one entry
 per handle. A copy charges the copied commands without charging their compute entries again.
-`EndRecording` charges four command bytes if a nonempty list counted none and four bytes fit.
+`EndRecording` charges four command bytes if a list with guest records counted none and four bytes fit.
 Those four bytes do not own the recording. Reusing the control entries retires it.
+
+`ResolveDepthBuffer` is a host visibility marker. The [pinned recorder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1905-L1908)
+and its [test](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/tests/nvn_names.c#L615-L621)
+record nothing for this call. We keep its position for replay without charging command or
+control bytes. A resolve-only list costs the same as an empty list, including the normal
+begin and end control entries. This is reference accounting, not a console measurement.
 
 Aligned draws, dispatches and inline updates use guest command bytes. Records that do not fit
 their charge, and the rest of that recording, use owned storage. Control memory is counted, not

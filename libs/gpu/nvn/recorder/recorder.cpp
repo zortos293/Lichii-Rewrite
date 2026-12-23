@@ -53,6 +53,9 @@ Cost Count(const DispatchCompute&) {
 Cost Count(const Barrier&) {
     return {12};
 }
+Cost Count(ResolveDepthBuffer) {
+    return {};
+}
 Cost Count(const ResetSamples&) {
     return {8};
 }
@@ -308,7 +311,7 @@ Result Recorder::AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size) {
     }
     buffer.command = {*range, 0, buffer.command.callback};
     buffer.pool = object->id;
-    if (buffer.open && !buffer.open->list.records.empty()) {
+    if (buffer.open && !buffer.open->list.commands.empty()) {
         buffer.open->spilled = true;
     }
     return 0;
@@ -487,7 +490,9 @@ Result Recorder::Store(Buffer& buffer, Command command, u64 size) {
                          std::array<u64, 2>{update->destination, update->data.size()}, update->data);
         }
     }
-    open.spilled = true;
+    if (!std::holds_alternative<ResolveDepthBuffer>(command)) {
+        open.spilled = true;
+    }
     open.list.records.emplace_back(std::move(command));
     return 0;
 }
@@ -547,7 +552,7 @@ Result Recorder::ResumeRecording(u64 address) {
 
 Result Recorder::Close(Buffer& buffer) {
     auto& open = *buffer.open;
-    if (!open.list.records.empty() && open.list.commands.empty() && buffer.command.Free() >= 4) {
+    if (open.spilled && open.list.commands.empty() && buffer.command.Free() >= 4) {
         buffer.command.used += 4;
     }
     if (open.overwritten) {

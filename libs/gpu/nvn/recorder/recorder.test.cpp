@@ -82,6 +82,30 @@ TEST_CASE("A32 depth range and bounds commands charge by slot and enable") {
     REQUIRE(records->size() == 4);
 }
 
+TEST_CASE("A32 depth visibility adds no guest command or control bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("ResolveDepthBuffer");
+    f.Counts(0, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    CHECK(list->size() == 1);
+    f.Counts(0, 24);
+
+    f.Cmd("BeginRecording");
+    f.Cmd("ResolveDepthBuffer");
+    f.Cmd("AddCommandMemory", f.kPool, 0, 0x400);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Cmd("ResolveDepthBuffer");
+    f.Counts(32, 40);
+    const Handle draws{f.Cmd("EndRecording")};
+    f.Counts(32, 80);
+    REQUIRE(f.recorder.Snapshot(draws));
+    REQUIRE(f.memory.Write(f.kCommands + 4, u32{}));
+    CHECK_FALSE(f.recorder.Snapshot(draws));
+}
+
 TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
     Fixture<> f;
     f.Init();
