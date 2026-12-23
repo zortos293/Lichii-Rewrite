@@ -677,7 +677,9 @@ TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots thro
     CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
     SECTION("A stale execution range cannot issue a clear or signal") {
         m.trace.unavailable = true;
-        CHECK(m.guest.Pump() == std::unexpected(Error::InvalidMemory));
+        const auto pumped = m.guest.Pump();
+        REQUIRE_FALSE(pumped);
+        CHECK(pumped.error() == Error::InvalidMemory);
         CHECK(m.trace.colors.empty());
         CHECK(m.trace.copies.empty());
         CHECK(m.trace.signals == 0);
