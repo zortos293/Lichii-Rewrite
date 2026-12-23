@@ -24,8 +24,9 @@ recording at the first charge that needs memory. It keeps only the remaining dec
 commands and control entries, including the unrecorded suffix of a list copy.
 The [A64 adapter](../guest/README.md#memory-callbacks) takes the request, runs the
 application's callback and resumes those entries in order. The interrupted entry
-must fit before recording continues. The minimum request is 512 bytes for command
-memory or 256 for control memory, not an extra reservation.
+must fit before recording continues. The request covers the interrupted entry
+and, for control memory, the reserved link. It asks for at least 512 command
+bytes or 256 control bytes, not an extra reservation.
 
 See [ScarletNX's memory requests](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L877-L896)
 and [Amberlith's callback](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L630-L714).

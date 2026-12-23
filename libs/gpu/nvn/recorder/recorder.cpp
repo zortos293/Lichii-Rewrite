@@ -281,8 +281,9 @@ void Recorder::Charge(Window& window, std::vector<GuestRange>& ranges, u64 bytes
     window.used += bytes;
 }
 
-void Recorder::Ask(Buffer& buffer, Event event, u64 minimum) {
+void Recorder::Ask(Buffer& buffer, Event event, u64 required) {
     if (buffer.callback) {
+        const auto minimum = std::max<u64>(event == Event::Command ? 0x200 : 0x100, required);
         const Request request{buffer.callback, buffer.address, buffer.data, event, minimum};
         if (auto* guest = std::get_if<GuestRefill>(&refill_)) {
             guest->request = request;
@@ -313,7 +314,7 @@ void Recorder::Control(Buffer& buffer, u64 bytes, u64 need) {
     const auto required = kLink + std::max(bytes, need);
     auto& work = buffer.open->refill;
     if (!work && window.callback && window.Free() < required) {
-        Ask(buffer, Event::Control, 0x100);
+        Ask(buffer, Event::Control, required);
     }
     if (work) {
         work->entries.emplace_back(ControlEntry{bytes, required});
@@ -365,7 +366,7 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
 
     auto& window = buffer.command;
     if (!open.refill && cost.command > window.Free() && window.callback) {
-        Ask(buffer, Event::Command, std::max<u64>(0x200, cost.command));
+        Ask(buffer, Event::Command, cost.command);
     }
     if (open.refill) {
         if (cost.command && (window.callback || cost.command <= window.Free())) {
@@ -460,7 +461,7 @@ Result Recorder::ResumeRecording(u64 address) {
                 if (work.next == start) {
                     return std::unexpected(Error::InvalidMemory);
                 }
-                Ask(buffer, Event::Control, 0x100);
+                Ask(buffer, Event::Control, control->need);
                 return 0;
             }
             ChargeControl(buffer, control->bytes);
@@ -471,7 +472,7 @@ Result Recorder::ResumeRecording(u64 address) {
                 if (work.next == start) {
                     return std::unexpected(Error::InvalidMemory);
                 }
-                Ask(buffer, Event::Command, std::max<u64>(0x200, size));
+                Ask(buffer, Event::Command, size);
                 return 0;
             }
             if (auto result = Store(buffer, std::move(command), size); !result) {

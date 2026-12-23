@@ -363,7 +363,7 @@ private:
     void Retire(GuestRange range);
     void Retire(const Pool& pool);
     void Charge(Window& window, std::vector<GuestRange>& ranges, u64 bytes);
-    void Ask(Buffer& buffer, Event event, u64 minimum);
+    void Ask(Buffer& buffer, Event event, u64 required);
     void Control(Buffer& buffer, u64 bytes, u64 need = 0);
     void ChargeControl(Buffer& buffer, u64 bytes);
     void Flush(Buffer& buffer);

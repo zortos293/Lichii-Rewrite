@@ -708,6 +708,35 @@ TEST_CASE("An interrupted copy keeps its decoded suffix across multiple guest re
     CHECK(std::get<DrawArrays>(copy->at(2)).first == 9);
 }
 
+TEST_CASE("Control callbacks can supply exactly the requested bytes for a large array") {
+    for (const bool flush : {false, true}) {
+        CAPTURE(flush);
+        Fixture<> f;
+        f.recorder = Recorder{f.memory, GuestRefill{}};
+        f.Init(1024, 32);
+        f.Cmd("SetMemoryCallback", f.kData);
+        f.Cmd("BeginRecording");
+        if (flush) {
+            f.Cmd("DrawArrays");
+        }
+        f.Run("nvnCommandBufferBindTexturesDeferred", {{f.kBuffer, 5, 0, 32, f.kData}});
+        const auto supply = [&](u64 offset, u64 minimum) {
+            const auto request = f.recorder.TakeCallback();
+            REQUIRE(request);
+            REQUIRE(request->event == Event::Control);
+            CHECK(request->minimum == minimum);
+            f.Cmd("AddControlMemory", f.kControl + offset, request->minimum);
+            REQUIRE(f.recorder.ResumeRecording(f.kBuffer));
+        };
+        if (flush) {
+            supply(256, 256);
+        }
+        supply(512, 528);
+        CHECK_FALSE(f.recorder.TakeCallback());
+        f.Counts(flush ? 320u : 288u, 512, 1024, 528);
+    }
+}
+
 TEST_CASE("A guest callback must provide room for the interrupted command") {
     Fixture<> f;
     f.recorder = Recorder{f.memory, GuestRefill{}};
