@@ -139,8 +139,20 @@ uses simulated addresses and completion, so the guest's readback preset stays in
 `tests/nvn/clear` uses simulated GPU addresses but actual Vulkan fences and G6 writes.
 It checks every pixel returned by the guest against Amberlith's
 [red and mid-red cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3861-L3867).
+
+The same test enters the compiled
+[BringCopies and CopyCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L449-L598)
+blocks after report setup at image offsets `0xefbec` and `0xe8c04`. The harness
+supplies the stack and live registers, including the case selector in W22, and
+returns at `ReportCase`. The guest stages the pattern, records the work, waits
+and compares 20,480 bytes per case, including row padding and the unused tail.
+The six cases cover round trip, image blit, buffer copy, Y-mirrored readback,
+X-mirrored blit and 288-byte readback pitch. The harness checks the guest's
+exact-success report arguments after each Vulkan completion.
+
 The default Linux `tests/nvn/readback` needs no NRO. It uses synthetic A64 calls to
-check scissored clears, target switches and packed subrectangles on lavapipe.
+check scissored clears, target switches, strided uploads and mirrored subrectangles
+on lavapipe.
 
 ## Sources
 

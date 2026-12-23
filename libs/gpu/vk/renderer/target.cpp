@@ -130,9 +130,18 @@ void Target::Transition(VkCommandBuffer commands, VkImageLayout layout) {
     layout_ = layout;
 }
 
-void Target::Upload(Buffers& buffers, VkCommandBuffer commands) {
+void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
+                    std::optional<BufferRows> source) {
     if (!transfer_->Upload(buffers.View(storage_), bytes_)) {
         throw Error{"stage target", VK_ERROR_UNKNOWN};
+    }
+    if (source) {
+        const auto input = buffers.View(source->buffer);
+        const auto row = u64{region.width} * 4;
+        for (u32 y = 0; y < region.height; ++y) {
+            const auto offset = ((u64(region.y) + y) * copy_.imageExtent.width + u64(region.x)) * 4;
+            std::ranges::copy(input.subspan(y * source->pitch, row), bytes_.data() + offset);
+        }
     }
     Check(device_.Api().vkFlushMappedMemoryRanges(device_.Handle(), 1, &mapped_), "flush staging");
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -159,7 +168,34 @@ void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const std::arra
     device_.Api().vkCmdBeginRendering(commands, &rendering);
 }
 
-void Target::Readback(VkCommandBuffer commands, Rect region, BufferRange destination) {
+void Target::Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, bool mirror_x,
+                  bool mirror_y) {
+    VkFormatProperties properties{};
+    device_.Loader().vkGetPhysicalDeviceFormatProperties(device_.Physical(), VK_FORMAT_R8G8B8A8_UNORM,
+                                                         &properties);
+    constexpr auto required = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    if ((properties.optimalTilingFeatures & required) != required) {
+        throw Error{"RGBA8 image blit", VK_ERROR_FORMAT_NOT_SUPPORTED};
+    }
+    source.Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit blit{};
+    blit.srcSubresource = blit.dstSubresource = copy_.imageSubresource;
+    blit.srcOffsets[0] = {from.x, from.y, 0};
+    blit.srcOffsets[1] = {from.x + static_cast<i32>(from.width), from.y + static_cast<i32>(from.height), 1};
+    if (mirror_x) {
+        std::swap(blit.srcOffsets[0].x, blit.srcOffsets[1].x);
+    }
+    if (mirror_y) {
+        std::swap(blit.srcOffsets[0].y, blit.srcOffsets[1].y);
+    }
+    blit.dstOffsets[0] = {to.x, to.y, 0};
+    blit.dstOffsets[1] = {to.x + static_cast<i32>(to.width), to.y + static_cast<i32>(to.height), 1};
+    device_.Api().vkCmdBlitImage(commands, source.image_, source.layout_, image_, layout_, 1, &blit,
+                                 VK_FILTER_NEAREST);
+}
+
+void Target::Readback(VkCommandBuffer commands, Rect region, BufferRows destination) {
     copy_.imageOffset = {region.x, region.y, 0};
     copy_.imageExtent = {region.width, region.height, 1};
     destination_ = destination;
@@ -189,8 +225,24 @@ void Target::Commit(Buffers& buffers) {
     }
     Check(device_.Api().vkInvalidateMappedMemoryRanges(device_.Handle(), 1, &mapped_), "read target");
     if (destination_) {
-        if (!buffers.Write(*destination_, bytes_.first(destination_->size))) {
-            throw Error{"land texture copy", VK_ERROR_UNKNOWN};
+        const auto& [buffer, pitch, mirror_y] = *destination_;
+        const auto row = u64{copy_.imageExtent.width} * 4;
+        const auto height = copy_.imageExtent.height;
+        if (!mirror_y && pitch == row) {
+            if (!buffers.Write(buffer, bytes_.first(buffer.size))) {
+                throw Error{"land texture copy", VK_ERROR_UNKNOWN};
+            }
+            return;
+        }
+        if (buffers.View(buffer).empty()) {
+            throw Error{"stale texture copy", VK_ERROR_UNKNOWN};
+        }
+        for (u32 y = 0; y < height; ++y) {
+            const auto source = mirror_y ? height - 1 - y : y;
+            const auto range = buffers.Resolve(buffer.pool, buffer.offset + y * pitch, row);
+            if (!range || !buffers.Write(*range, bytes_.subspan(source * row, row))) {
+                throw Error{"land texture copy", VK_ERROR_UNKNOWN};
+            }
         }
         return;
     }

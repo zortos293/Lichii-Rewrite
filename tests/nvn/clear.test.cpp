@@ -71,6 +71,122 @@ struct Vulkan final : Mappings {
     }
 };
 
+TEST_CASE("Amberlith CopyCase judges all six readback pools including padding", "[.amberlith]") {
+    GuestMachine<Vulkan> m;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    const auto judge = [&](u64 offset, u32 kind) {
+        cpu::Registers regs{};
+        regs.pc = image + offset;
+        regs.sp = kStack - 0x1000;
+        regs.x[19] = image + 0x20b000;
+        regs.x[22] = kind;
+        regs.x[26] = 0x11a000;
+        regs.x[27] = image + 0x186b000;
+        regs.x[28] = regs.sp + 0x670;
+        m.calls.clear();
+        m.RunRegisters(regs);
+        REQUIRE_FALSE(m.error);
+        REQUIRE(regs.x[3] == 1);
+        REQUIRE(regs.x[4] == 0);
+        return regs;
+    };
+    const auto setup = judge(0xefbec, 0);
+    REQUIRE(setup.x[30] == image + 0xefdd0);
+    REQUIRE(std::ranges::count(m.calls, Function::TextureInitialize) == 2);
+    for (u32 kind = 0; kind < 6; ++kind) {
+        CAPTURE(kind);
+        const auto result = judge(0xe8c04, kind);
+        REQUIRE(result.x[2] == 1);
+        REQUIRE(result.x[5] == 0);
+        REQUIRE(m.calls.back() == Function::QueueFinish);
+        REQUIRE(m.trace.completions == kind + 1);
+    }
+}
+
+TEST_CASE("A64 subregion copies preserve surrounding texels, pitched rows and guards") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 source = 0x8000, destination = 0x9000;
+    constexpr std::array<u32, 8> pattern{1, 2, 3, 0xff, 0xff, 4, 5, 6};
+    auto* storage = m.arena->Base() + kStorage;
+    std::memcpy(storage + source, pattern.data(), sizeof(pattern));
+    std::memset(storage + destination, 0xa5, 512);
+    const auto region = [&](u64 address, std::array<i32, 6> rect) {
+        std::memcpy(m.arena->Base() + address, rect.data(), sizeof(rect));
+    };
+    region(kBuilder, {1, 2, 0, 3, 2, 1});
+    region(kBuilder + 32, {4, 3, 0, 3, 2, 1});
+    region(kBuilder + 64, {0, 0, 0, 8, 6, 1});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetCopyRowStride", {kCommand, 20});
+    m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + source, kFirst, 0, kBuilder});
+    m.Call("nvnCommandBufferCopyTextureToTexture",
+           {kCommand, kFirst, 0, kBuilder, kSecond, 0, kBuilder + 32, 4});
+    m.Call("nvnCommandBufferCopyTextureToBuffer",
+           {kCommand, kSecond, 0, kBuilder + 32, kGpu + destination + 4, 8});
+    m.Call("nvnCommandBufferSetCopyRowStride", {kCommand, 0});
+    m.Call("nvnCommandBufferCopyTextureToBuffer",
+           {kCommand, kSecond, 0, kBuilder + 64, kGpu + destination + 64});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 608);
+    std::memset(m.arena->Base() + kBuilder, 0, 96);
+    std::memcpy(m.arena->Base() + kBuilder, &handle, sizeof(handle));
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, handle});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    constexpr u32 guard = 0xa5a5a5a5;
+    constexpr std::array<u32, 10> pitched{guard, 6, 5, 4, guard, guard, 3, 2, 1, guard};
+    for (u64 i = 0; i < pitched.size(); ++i) {
+        CHECK(m.arena->Read<u32>(kStorage + destination + i * 4) == pitched[i]);
+    }
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            const auto pixel = x >= 4 && x < 7 && y >= 3 && y < 5 ? (y - 3) * 3 + 7 - x : 0;
+            CHECK(m.arena->Read<u32>(kStorage + destination + 64 + 4 * (y * 8 + x)) == pixel);
+        }
+    }
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("Vulkan refuses invalid buffer layouts without writing the destination") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    const auto texture = m.Image(kFirst);
+    REQUIRE(texture);
+    const auto buffer = m.trace.Resolve(PoolId{1}, 0x8000, 24);
+    REQUIRE(buffer);
+    const ImageRegion image{texture->value, {0, 0, 3, 2}};
+    CopyCall copy{{}, image, *buffer};
+    SECTION("short row") {
+        copy.buffer_row_stride = 11;
+    }
+    SECTION("undersized destination") {
+        copy.buffer_row_stride = 13;
+    }
+    SECTION("overflowing pitch") {
+        copy.buffer_row_stride = ~u64{};
+    }
+    SECTION("mirror on a buffer-only transfer") {
+        const auto source = m.trace.Resolve(PoolId{1}, 0x9000, 24);
+        REQUIRE(source);
+        copy.source = *source;
+        copy.mirror_y = true;
+    }
+    std::memset(m.arena->Base() + kStorage + 0x8000, 0xa5, 24);
+    m.trace.renderer->Copy(copy);
+    REQUIRE(m.trace.renderer->Failure());
+    CHECK_FALSE(m.trace.renderer->NextCompletion());
+    for (u64 i = 0; i < 24; ++i) {
+        CHECK(m.arena->Read<u8>(kStorage + 0x8000 + i) == 0xa5);
+    }
+}
+
 TEST_CASE("Amberlith ClearAndRead returns every RGBA8 pixel after Vulkan completion", "[.amberlith]") {
     GuestMachine<Vulkan> m;
     BringUp(m);

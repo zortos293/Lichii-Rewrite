@@ -84,6 +84,7 @@ void VulkanRenderer::Drain() {
         if (target_) {
             target_->Commit(*buffers_);
             target_.reset();
+            copy_source_.reset();
         }
     }
     if (!buffers_->LandWrites()) {
@@ -234,24 +235,61 @@ void VulkanRenderer::Copy(const CopyCall& call) {
         Drain();
         const auto* src = std::get_if<BufferRange>(&call.source);
         const auto* dst = std::get_if<BufferRange>(&call.destination);
-        if (const auto* image = std::get_if<ImageRegion>(&call.source)) {
-            const auto& [x, y, width, height] = image->region;
-            const auto extent = image->image.extent;
-            if (!dst || call.linear_filter || image->image.format != Format::Rgba8Unorm || image->z ||
-                x < 0 || y < 0 || !width || !height || u64(x) + width > extent.width ||
-                u64(y) + height > extent.height || dst->size % 4 || dst->size / 4 != u64{width} * height ||
-                buffers_->View(*dst).empty()) {
-                throw Error{"packed RGBA8 texture readback", VK_ERROR_FEATURE_NOT_PRESENT};
+        if (call.linear_filter) {
+            throw Error{"filtered copy", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+        if (src && dst) {
+            if (call.buffer_row_stride || call.mirror_x || call.mirror_y || !buffers_->Copy(*src, *dst)) {
+                throw Error{"mapped buffer copy", VK_ERROR_FEATURE_NOT_PRESENT};
             }
-            BeginTarget(image->image, 0);
-            target_->Upload(*buffers_, commands_);
-            target_->Readback(commands_, image->region, *dst);
-            Send(commands_);
             return;
         }
-        if (!src || !dst || call.linear_filter || !buffers_->Copy(*src, *dst)) {
-            throw Error{"mapped buffer copy", VK_ERROR_FEATURE_NOT_PRESENT};
+        const auto check = [](const ImageRegion& image) {
+            const auto [x, y, width, height] = image.region;
+            const auto extent = image.image.extent;
+            if (image.image.format != Format::Rgba8Unorm || image.z || x < 0 || y < 0 || !width || !height ||
+                u64(x) + width > extent.width || u64(y) + height > extent.height) {
+                throw Error{"RGBA8 copy region", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+        };
+        if (!src && !dst) {
+            const auto& from = std::get<ImageRegion>(call.source);
+            const auto& to = std::get<ImageRegion>(call.destination);
+            check(from);
+            check(to);
+            if (call.buffer_row_stride || from.region.width != to.region.width ||
+                from.region.height != to.region.height) {
+                throw Error{"unscaled image copy", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            BeginTarget(to.image, 0);
+            copy_source_ = std::make_unique<Target>(*device_);
+            copy_source_->Create(*buffers_, from.image, 0);
+            copy_source_->Upload(*buffers_, commands_);
+            target_->Upload(*buffers_, commands_);
+            target_->Blit(commands_, *copy_source_, from.region, to.region, call.mirror_x, call.mirror_y);
+            target_->Readback(commands_);
+        } else {
+            const auto& image = std::get<ImageRegion>(src ? call.destination : call.source);
+            check(image);
+            const auto& buffer = src ? *src : *dst;
+            const auto row = u64{image.region.width} * 4;
+            const auto pitch = call.buffer_row_stride ? call.buffer_row_stride : row;
+            if (call.mirror_x || (src && call.mirror_y) || pitch < row || buffer.size < row ||
+                (buffer.size - row) % pitch || (buffer.size - row) / pitch != image.region.height - 1 ||
+                buffers_->View(buffer).empty()) {
+                throw Error{"RGBA8 buffer layout", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            const BufferRows rows{buffer, pitch, call.mirror_y};
+            BeginTarget(image.image, 0);
+            if (src) {
+                target_->Upload(*buffers_, commands_, image.region, rows);
+                target_->Readback(commands_);
+            } else {
+                target_->Upload(*buffers_, commands_);
+                target_->Readback(commands_, image.region, rows);
+            }
         }
+        Send(commands_);
     });
 }
 

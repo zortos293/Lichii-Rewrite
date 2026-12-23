@@ -5,7 +5,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     PATHS /usr/share/vulkan/icd.d REQUIRED)
   lichii_program(test-nvn-clear SOURCES clear.test.cpp
     DEPS gpu/nvn/guest gpu/vk/renderer cpu/core os/kernel/memory LINK Catch2::Catch2WithMain xcb)
-  add_test(NAME tests/nvn/readback COMMAND xvfb-run -a $<TARGET_FILE:test-nvn-clear>)
+  add_test(NAME tests/nvn/readback
+    COMMAND xvfb-run -a -s "-noreset -screen 0 640x480x24" $<TARGET_FILE:test-nvn-clear>)
   set_tests_properties(tests/nvn/readback PROPERTIES ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 30)
 endif()
@@ -18,7 +19,8 @@ if(BUILD_TESTING AND LICHII_AMBERLITH_NRO AND NOT CMAKE_SYSTEM_NAME STREQUAL "An
   configure_file("${LICHII_AMBERLITH_NRO}" amberlith.nro COPYONLY)
   add_test(NAME tests/nvn/amberlith COMMAND test-tests-nvn-guest "[.amberlith]")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_test(NAME tests/nvn/clear COMMAND xvfb-run -a $<TARGET_FILE:test-nvn-clear> "[.amberlith]")
+    add_test(NAME tests/nvn/clear
+      COMMAND xvfb-run -a -s "-noreset -screen 0 640x480x24" $<TARGET_FILE:test-nvn-clear> "[.amberlith]")
     set_tests_properties(tests/nvn/clear PROPERTIES ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
       FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 30)
   endif()

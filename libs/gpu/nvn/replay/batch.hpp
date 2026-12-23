@@ -9,6 +9,7 @@ struct QueueState {
     std::map<Slot, Pinned<std::variant<BufferRange, SampledImage>>> slots;
     std::optional<Pinned<ImageView>> color;
     std::optional<Viewport> viewport;
+    u32 row_stride{};
 };
 
 struct Rendering {
@@ -34,11 +35,6 @@ struct Dispatch {
     std::vector<Binding> bindings;
 };
 
-struct Copy {
-    std::variant<BufferRange, ImageRegion> source;
-    BufferRange destination;
-};
-
 struct Shaders {
     ProgramKey key{};
     std::vector<ShaderHash> hashes;
@@ -50,7 +46,7 @@ struct Batch {
     Submission submission;
     std::vector<Submission> waits;
     Shaders graphics, compute;
-    std::vector<std::variant<Draw, Dispatch, Clear, Copy, BarrierKind>> commands;
+    std::vector<std::variant<Draw, Dispatch, Clear, CopyCall, BarrierKind>> commands;
     std::vector<Lease> leases;
 };
 

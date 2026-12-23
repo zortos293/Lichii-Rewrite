@@ -61,8 +61,12 @@ nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `A
 
 No guest queue, sync, event or window API is wired here. There is no guest CPU wait, event
 polling, present, program switch, vertex layout or general graphics state recording.
-Texture copies support one RGBA8 image region to a packed buffer. Both ranges
-refresh by pool identity immediately before the copy. The
+Replay applies recorded row strides in queue order, including nested lists.
+Each copy keeps the pitch active at that point. A rejected submission leaves the
+previous queue state intact. RGBA8 buffer ranges end at the last copied texel,
+not at the next row start. An undersized pitch, overlapping buffer copy or
+out-of-pool access rejects the submission. Both endpoints refresh by pool identity
+immediately before the copy. See the [layout contract](../../draw_state/README.md). The
 [Vulkan integration test](../../vk/renderer/README.md) exercises a subset of replay.
 Task and mesh stages are unsupported. The CPU/OS bridge must still build checked
 frames, route guest calls, supply mappings and return ABI results. See the

@@ -43,8 +43,17 @@ Cost Count(const SetScissor&) {
 Cost Count(const ClearColorF&) {
     return {48};
 }
-Cost Count(const CopyTextureToBuffer&) {
+Cost Count(const SetCopyRowStride&) {
+    return {24};
+}
+Cost Count(const CopyBuffers&) {
+    return {32};
+}
+Cost Count(const CopyBufferImage&) {
     return {120};
+}
+Cost Count(const CopyImages&) {
+    return {200};
 }
 Cost Count(const ClearDepthStencil&) {
     return {0};

@@ -782,6 +782,93 @@ TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
 }
 
+TEST_CASE("A64 copy pitch is recorded in queue order and only successful submissions change it") {
+    Machine m;
+    CreateTargets(m);
+    constexpr std::array<i32, 6> region{0, 0, 0, 3, 2, 1};
+    constexpr u64 other = kCommand + 0x200;
+    REQUIRE(m.Call("nvnCommandBufferInitialize", {other, kDevice}) == 1);
+    const auto pitch = m.Lookup("nvnCommandBufferSetCopyRowStride");
+    m.Run(pitch, {kCommand, 32});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (const auto bad : {~u64{}, u64{1} << 32}) {
+        m.Run(pitch, {kCommand, bad});
+        CHECK(m.error == Error::Unsupported);
+    }
+    CHECK(m.Call("nvnCommandBufferGetCopyRowStride", {kCommand}) == 0);
+    const auto read = [&](u64 address) {
+        std::memcpy(m.arena->Base() + kBuilder, region.data(), sizeof(region));
+        m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, address});
+    };
+    const auto submit = [&](bool accepted) {
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+        m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+        REQUIRE(m.error.has_value() != accepted);
+    };
+    read(kGpu + 0x8000);
+    m.Call("nvnCommandBufferSetCopyRowStride", {kCommand, 32});
+    CHECK(m.Call("nvnCommandBufferGetCopyRowStride", {other}) == 0);
+    read(kGpu + 0x10000 - 44);
+    submit(true);
+    CHECK(m.Call("nvnCommandBufferGetCopyRowStride", {kCommand}) == 32);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetCopyRowStride", {kCommand, 11});
+    read(kGpu + 0x8000);
+    submit(false);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    read(kGpu + 0x10000 - 43);
+    submit(false);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    read(kGpu + 0x8000);
+    submit(true);
+    m.Drain();
+    REQUIRE(m.trace.copies.size() == 3);
+    CHECK(m.trace.copies[0].size == 24);
+    CHECK(m.trace.copies[1].size == 44);
+    CHECK(m.trace.copies[2].size == 44);
+    CHECK(m.trace.signals == 2);
+}
+
+TEST_CASE("A64 copy commands refuse invalid images, flags, overlap and unmapped buffers") {
+    Machine m;
+    CreateTargets(m);
+    constexpr std::array<i32, 6> region{0, 0, 0, 8, 6, 1};
+    std::memcpy(m.arena->Base() + kBuilder, region.data(), sizeof(region));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto upload = m.Lookup("nvnCommandBufferCopyBufferToTexture");
+    m.Run(upload, {kCommand, kGpu, kFirst, kBuilder, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(upload, {kCommand, kGpu, kFirst, 0, kBuilder, 1});
+    CHECK(m.error == Error::Unsupported);
+    const auto blit = m.Lookup("nvnCommandBufferCopyTextureToTexture");
+    m.Run(blit, {kCommand, kFirst, 0, kBuilder, kSecond, 0, kStack - 12});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(blit, {kCommand, kFirst, 0, kBuilder, kSecond, 0, kBuilder, 16});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Run(blit, {kCommand, kFirst, 0, kBuilder, kSecond, 0, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    SECTION("overlapping buffers") {
+        m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu, kGpu + 4, 8});
+    }
+    SECTION("overflowing source address") {
+        m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, ~u64{} - 3, kGpu, 8});
+    }
+    SECTION("short source mapping") {
+        m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 0xfffc, kFirst, 0, kBuilder});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error);
+    m.Drain();
+    CHECK(m.trace.copies.empty());
+    CHECK(m.trace.signals == 0);
+}
+
 TEST_CASE("Recorded draw state persists per queue and a rejected list cannot replace it") {
     Machine m;
     CreateTargets(m);

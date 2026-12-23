@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "gpu/draw_state/draw_state.hpp"
 #include "gpu/nvn/api/abi.hpp"
 #include "gpu/nvn/objects/objects.hpp"
 
@@ -34,10 +35,22 @@ struct SetScissor {
 struct ClearColorF {
     std::array<f32, 4> rgba;
 };
-struct CopyTextureToBuffer {
-    Pinned<ImageView> source;
-    Rect region;
-    u64 destination;
+struct SetCopyRowStride {
+    u32 bytes;
+};
+struct CopyBuffers {
+    u64 source, destination, size;
+};
+struct CopyBufferImage {
+    enum class Direction { Upload, Readback };
+    Direction direction;
+    u64 buffer;
+    Pinned<ImageRegion> image;
+    bool mirror_y;
+};
+struct CopyImages {
+    Pinned<ImageRegion> source, destination;
+    bool mirror_x, mirror_y;
 };
 struct DrawArrays {
     i32 primitive, first, count;
@@ -73,9 +86,10 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                             BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport,
-                             SetScissor, ClearColorF, CopyTextureToBuffer>;
+using Command =
+    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindTexture,
+                 BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages>;
 
 enum class Error {
     UnknownFunction,
@@ -153,6 +167,7 @@ private:
         PoolId pool{};
         Window command{}, control{};
         u64 callback{}, data{};
+        u32 row_stride{};
         std::optional<Open> open{};
     };
     struct Reservation {

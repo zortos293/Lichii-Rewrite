@@ -29,9 +29,34 @@ bool SingleColor(const ImageView& view) {
            view.layers == 1 && view.levels == 1 && !view.base_layer && !view.base_mip;
 }
 
-Result Unsupported(Function fn) {
+constexpr i32 kMirrorX = 4, kMirrorY = 8;
+
+std::unexpected<Error> Unsupported(Function fn) {
     Unimplemented(kNames[static_cast<u16>(fn)]);
     return std::unexpected(Error::Unsupported);
+}
+
+std::expected<Pinned<ImageRegion>, Error> Region(Function fn, const Memory& memory,
+                                                 const ImageResolver& resolve, u64 texture, u64 address) {
+    if (!resolve) {
+        return Unsupported(fn);
+    }
+    auto image = resolve(texture);
+    if (!image || !image->owner) {
+        return std::unexpected(Error::InvalidObject);
+    }
+    const auto region = memory.Read<CopyRegion>(address);
+    if (!region) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+    const auto [x, y, z, width, height, depth] = *region;
+    const auto extent = image->value.extent;
+    if (!SingleColor(image->value) || z || depth != 1 || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        i64{x} + width > extent.width || i64{y} + height > extent.height) {
+        return Unsupported(fn);
+    }
+    const Rect rect{x, y, static_cast<u32>(width), static_cast<u32>(height)};
+    return Pinned<ImageRegion>{{image->value, rect}, std::move(image->owner)};
 }
 
 } // namespace
@@ -136,6 +161,8 @@ Result Recorder::Execute(const Binding& args) {
             return buffer.control.Free();
         } else if constexpr (fn == CommandBufferIsRecording) {
             return buffer.open.has_value();
+        } else if constexpr (fn == CommandBufferGetCopyRowStride) {
+            return buffer.row_stride;
         } else if constexpr (fn == CommandBufferBeginRecording) {
             if (buffer.open) {
                 return std::unexpected(Error::InvalidState);
@@ -193,26 +220,56 @@ Result Recorder::Execute(const Binding& args) {
                 return std::unexpected(Error::InvalidMemory);
             }
             return Append(buffer, ClearColorF{*rgba});
-        } else if constexpr (fn == CommandBufferCopyTextureToBuffer) {
-            if (!image_ || args.v.address || args.flags) {
+        } else if constexpr (fn == CommandBufferSetCopyRowStride) {
+            if (args.stride < 0 || args.stride > std::numeric_limits<i32>::max()) {
                 return Unsupported(fn);
             }
-            auto source = image_(args.t.address);
-            if (!source || !source->owner) {
-                return std::unexpected(Error::InvalidObject);
+            const auto stride = static_cast<u32>(args.stride);
+            const auto result = Append(buffer, SetCopyRowStride{stride});
+            if (result) {
+                buffer.row_stride = stride;
             }
-            const auto region = memory_.Read<CopyRegion>(args.region.address);
-            if (!region) {
-                return std::unexpected(Error::InvalidMemory);
-            }
-            const auto [x, y, z, width, height, depth] = *region;
-            const auto extent = source->value.extent;
-            if (!SingleColor(source->value) || z || depth != 1 || x < 0 || y < 0 || width <= 0 ||
-                height <= 0 || i64{x} + width > extent.width || i64{y} + height > extent.height) {
+            return result;
+        } else if constexpr (fn == CommandBufferCopyBufferToBuffer) {
+            if (args.flags || !args.size) {
                 return Unsupported(fn);
             }
-            const Rect rect{x, y, static_cast<u32>(width), static_cast<u32>(height)};
-            return Append(buffer, CopyTextureToBuffer{std::move(*source), rect, args.dst});
+            return Append(buffer, CopyBuffers{args.src, args.dst, args.size});
+        } else if constexpr (fn == CommandBufferCopyBufferToTexture ||
+                             fn == CommandBufferCopyTextureToBuffer) {
+            constexpr bool upload = fn == CommandBufferCopyBufferToTexture;
+            if (args.v.address || (args.flags & ~(upload ? 0 : kMirrorY))) {
+                return Unsupported(fn);
+            }
+            auto image = Region(fn, memory_, image_, args.t.address, args.region.address);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            using enum CopyBufferImage::Direction;
+            if constexpr (upload) {
+                return Append(buffer, CopyBufferImage{Upload, args.src, std::move(*image), false});
+            } else {
+                return Append(buffer,
+                              CopyBufferImage{Readback, args.dst, std::move(*image), args.flags != 0});
+            }
+        } else if constexpr (fn == CommandBufferCopyTextureToTexture) {
+            if (args.sv.address || args.dv.address || (args.flags & ~(kMirrorX | kMirrorY))) {
+                return Unsupported(fn);
+            }
+            auto source = Region(fn, memory_, image_, args.s.address, args.sr.address);
+            if (!source) {
+                return std::unexpected(source.error());
+            }
+            auto destination = Region(fn, memory_, image_, args.d.address, args.dr.address);
+            if (!destination) {
+                return std::unexpected(destination.error());
+            }
+            if (source->value.region.width != destination->value.region.width ||
+                source->value.region.height != destination->value.region.height) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, CopyImages{std::move(*source), std::move(*destination),
+                                             (args.flags & kMirrorX) != 0, (args.flags & kMirrorY) != 0});
         } else if constexpr (fn == CommandBufferClearDepthStencil) {
             return Append(buffer,
                           ClearDepthStencil{args.depth, args.depth_mask, args.stencil, args.stencil_mask});
@@ -317,6 +374,11 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferSetScissor{}, a64::CommandBufferSetScissor{});
     route(a32::CommandBufferClearColor{}, a64::CommandBufferClearColor{});
     route(a32::CommandBufferCopyTextureToBuffer{}, a64::CommandBufferCopyTextureToBuffer{});
+    route(a32::CommandBufferSetCopyRowStride{}, a64::CommandBufferSetCopyRowStride{});
+    route(a32::CommandBufferGetCopyRowStride{}, a64::CommandBufferGetCopyRowStride{});
+    route(a32::CommandBufferCopyBufferToBuffer{}, a64::CommandBufferCopyBufferToBuffer{});
+    route(a32::CommandBufferCopyBufferToTexture{}, a64::CommandBufferCopyBufferToTexture{});
+    route(a32::CommandBufferCopyTextureToTexture{}, a64::CommandBufferCopyTextureToTexture{});
     route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
     route(a32::CommandBufferBindUniformBuffer{}, a64::CommandBufferBindUniformBuffer{});
