@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
+// Ported from nxnative (MIT), Copyright (c) 2026 seedds: dm/gfx/nvn/hle_nvn.c
+#include "gpu/nvn/recorder/recorder.hpp"
+
+#include <limits>
+
+#include "base/unimplemented.hpp"
+#include "gpu/nvn/api/bindings.hpp"
+
+namespace lichii::gpu::nvn {
+namespace {
+
+struct BufferObject {
+    u64 id, device;
+    u64 guest_flag;
+};
+static_assert(offsetof(BufferObject, guest_flag) == 0x10);
+static_assert(sizeof(BufferObject) <= 0x90);
+
+} // namespace
+
+template <class Binding>
+Result Recorder::Execute(const Binding& args) {
+    using enum Function;
+    constexpr auto fn = Binding::kFunction;
+    if constexpr (fn == MemoryPoolBuilderSetDefaults) {
+        if (!memory_.Write(args.b.address, PoolBuilder{})) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+    } else if constexpr (fn == MemoryPoolBuilderSetStorage || fn == MemoryPoolBuilderSetDevice ||
+                         fn == MemoryPoolBuilderSetFlags || fn == MemoryPoolInitialize) {
+        auto builder = memory_.Read<PoolBuilder>(args.b.address);
+        if (!builder) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        if constexpr (fn == MemoryPoolInitialize) {
+            return pools_.Initialize(args.p.address, *builder);
+        } else if constexpr (fn == MemoryPoolBuilderSetStorage) {
+            builder->storage = {args.memory.address, args.size};
+        } else if constexpr (fn == MemoryPoolBuilderSetDevice) {
+            builder->device = args.d.address;
+        } else if constexpr (fn == MemoryPoolBuilderSetFlags) {
+            builder->flags = args.flags;
+        }
+        if (!memory_.Write(args.b.address, *builder)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+    } else if constexpr (fn == MemoryPoolGetFlags) {
+        const auto* pool = pools_.Find(args.p.address);
+        if (!pool) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        return static_cast<u32>(pool->description.flags);
+    } else if constexpr (fn == MemoryPoolFinalize) {
+        const auto pool = pools_.Finalize(args.p.address);
+        if (!pool) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        const auto range = pool->description.storage;
+        Retire(range);
+        for (auto& [_, buffer] : buffers_) {
+            if (buffer.pool == pool->id) {
+                buffer.command = {{}, 0, buffer.command.callback};
+                buffer.pool = {};
+            }
+        }
+    } else if constexpr (fn == DeviceFinalizeCommandHandle) {
+        if (!Release(Handle{args.handle})) {
+            return std::unexpected(Error::InvalidHandle);
+        }
+    } else if constexpr (fn == CommandBufferInitialize) {
+        const BufferObject object{next_id_++, args.d.address, 0};
+        if (!memory_.Write(args.cb.address, object)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        buffers_.insert_or_assign(args.cb.address, Buffer{args.cb.address, object.id});
+        return 1;
+    } else {
+        const auto it = buffers_.find(args.cb.address);
+        if (it == buffers_.end() || memory_.Read<u64>(args.cb.address) != it->second.id) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        auto& buffer = it->second;
+        if (refilling_ && buffer.address != *refilling_) {
+            return std::unexpected(Error::InvalidState);
+        }
+        if constexpr (fn == CommandBufferFinalize) {
+            if (!memory_.Write(buffer.address, BufferObject{})) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            buffers_.erase(it);
+        } else if constexpr (fn == CommandBufferAddCommandMemory) {
+            return AddCommand(buffer, args.pool.address, args.offset, args.size);
+        } else if constexpr (fn == CommandBufferAddControlMemory) {
+            return AddControl(buffer, {args.memory.address, args.size});
+        } else if constexpr (fn == CommandBufferSetMemoryCallback) {
+            if (args.fn.address && !refill_) {
+                Unimplemented(kNames[static_cast<u16>(fn)]);
+                return std::unexpected(Error::Unsupported);
+            }
+            buffer.callback = args.fn.address;
+        } else if constexpr (fn == CommandBufferSetMemoryCallbackData) {
+            buffer.data = args.data.address;
+        } else if constexpr (fn == CommandBufferSetCommandMemoryCallbackEnabled) {
+            buffer.command.callback = args.on;
+        } else if constexpr (fn == CommandBufferSetControlMemoryCallbackEnabled) {
+            buffer.control.callback = args.on;
+        } else if constexpr (fn == CommandBufferGetCommandMemorySize) {
+            return buffer.command.range.size;
+        } else if constexpr (fn == CommandBufferGetCommandMemoryUsed) {
+            return buffer.command.used;
+        } else if constexpr (fn == CommandBufferGetCommandMemoryFree) {
+            return buffer.command.Free();
+        } else if constexpr (fn == CommandBufferGetControlMemorySize) {
+            return buffer.control.range.size;
+        } else if constexpr (fn == CommandBufferGetControlMemoryUsed) {
+            return buffer.control.used;
+        } else if constexpr (fn == CommandBufferGetControlMemoryFree) {
+            return buffer.control.Free();
+        } else if constexpr (fn == CommandBufferIsRecording) {
+            return buffer.open.has_value();
+        } else if constexpr (fn == CommandBufferBeginRecording) {
+            if (buffer.open) {
+                return std::unexpected(Error::InvalidState);
+            }
+            buffer.open.emplace();
+            Control(buffer, 0x10);
+            buffer.open->started = true;
+        } else if (!buffer.open) {
+            return std::unexpected(Error::InvalidState);
+        } else if constexpr (fn == CommandBufferEndRecording) {
+            return End(buffer);
+        } else if constexpr (fn == CommandBufferDrawArrays) {
+            return Append(buffer, DrawArrays{static_cast<i32>(args.prim), args.first, args.count});
+        } else if constexpr (fn == CommandBufferDrawElementsBaseVertex) {
+            return Append(buffer,
+                          DrawElementsBaseVertex{static_cast<i32>(args.prim), static_cast<i32>(args.type),
+                                                 args.count, args.base_vertex, args.ib});
+        } else if constexpr (fn == CommandBufferDispatchCompute) {
+            return Append(buffer, DispatchCompute{args.x, args.y, args.z});
+        } else if constexpr (fn == CommandBufferBarrier) {
+            return Append(buffer, Barrier{args.bits});
+        } else if constexpr (fn == CommandBufferClearDepthStencil) {
+            return Append(buffer,
+                          ClearDepthStencil{args.depth, args.depth_mask, args.stencil, args.stencil_mask});
+        } else if constexpr (fn == CommandBufferBindTexture) {
+            return Append(buffer, BindTexture{static_cast<i32>(args.stage), args.slot, args.handle});
+        } else if constexpr (fn == CommandBufferBindUniformBuffer || fn == CommandBufferBindStorageBuffer) {
+            return Append(buffer, BindBuffer{static_cast<i32>(args.stage), args.index, args.address,
+                                             args.size, fn == CommandBufferBindStorageBuffer});
+        } else if constexpr (fn == CommandBufferUpdateUniformBuffer) {
+            const auto bytes = memory_.View({args.data.address, args.size});
+            if (bytes.size() != args.size || args.offset < 0 || args.size > args.buffer_size ||
+                static_cast<u64>(args.offset) > args.buffer_size - args.size ||
+                args.buffer_size > std::numeric_limits<u64>::max() - args.buffer ||
+                args.size > std::numeric_limits<u32>::max() - 39) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, UpdateUniform{args.buffer + static_cast<u64>(args.offset),
+                                                {bytes.begin(), bytes.end()}});
+        } else if constexpr (fn == CommandBufferCallCommands || fn == CommandBufferCopyCommands) {
+            return Lists(buffer, args.handles.address, args.n, fn == CommandBufferCopyCommands);
+        } else {
+            static_assert(false, "NVN route has no handler");
+        }
+    }
+    return 0;
+}
+
+template <class Word>
+Result Recorder::Invoke(std::string_view name, const Frame<Word>& frame) {
+    const auto fn = Resolve(name);
+    if (!fn) {
+        return std::unexpected(Error::UnknownFunction);
+    }
+    if (refilling_ && *fn != Function::CommandBufferAddCommandMemory &&
+        *fn != Function::CommandBufferAddControlMemory) {
+        return std::unexpected(Error::InvalidState);
+    }
+    std::optional<Result> result;
+    const auto route = [&]<class Narrow, class Wide>(Narrow, Wide) {
+        static_assert(Narrow::kFunction == Wide::kFunction);
+        using Binding = std::conditional_t<sizeof(Word) == 4, Narrow, Wide>;
+        if (*fn == Binding::kFunction) {
+            Binding args{};
+            if (!Binding::Decode(frame, args)) {
+                result = std::unexpected(Error::ShortStack);
+            } else {
+                result = Execute(args);
+            }
+        }
+    };
+    route(a32::MemoryPoolBuilderSetDefaults{}, a64::MemoryPoolBuilderSetDefaults{});
+    route(a32::MemoryPoolBuilderSetDevice{}, a64::MemoryPoolBuilderSetDevice{});
+    route(a32::MemoryPoolBuilderSetFlags{}, a64::MemoryPoolBuilderSetFlags{});
+    route(a32::MemoryPoolBuilderSetStorage{}, a64::MemoryPoolBuilderSetStorage{});
+    route(a32::MemoryPoolInitialize{}, a64::MemoryPoolInitialize{});
+    route(a32::MemoryPoolGetFlags{}, a64::MemoryPoolGetFlags{});
+    route(a32::MemoryPoolFinalize{}, a64::MemoryPoolFinalize{});
+    route(a32::DeviceFinalizeCommandHandle{}, a64::DeviceFinalizeCommandHandle{});
+    route(a32::CommandBufferInitialize{}, a64::CommandBufferInitialize{});
+    route(a32::CommandBufferFinalize{}, a64::CommandBufferFinalize{});
+    route(a32::CommandBufferAddCommandMemory{}, a64::CommandBufferAddCommandMemory{});
+    route(a32::CommandBufferAddControlMemory{}, a64::CommandBufferAddControlMemory{});
+    route(a32::CommandBufferGetCommandMemorySize{}, a64::CommandBufferGetCommandMemorySize{});
+    route(a32::CommandBufferGetCommandMemoryFree{}, a64::CommandBufferGetCommandMemoryFree{});
+    route(a32::CommandBufferGetCommandMemoryUsed{}, a64::CommandBufferGetCommandMemoryUsed{});
+    route(a32::CommandBufferGetControlMemorySize{}, a64::CommandBufferGetControlMemorySize{});
+    route(a32::CommandBufferGetControlMemoryFree{}, a64::CommandBufferGetControlMemoryFree{});
+    route(a32::CommandBufferGetControlMemoryUsed{}, a64::CommandBufferGetControlMemoryUsed{});
+    route(a32::CommandBufferSetMemoryCallback{}, a64::CommandBufferSetMemoryCallback{});
+    route(a32::CommandBufferSetMemoryCallbackData{}, a64::CommandBufferSetMemoryCallbackData{});
+    route(a32::CommandBufferSetCommandMemoryCallbackEnabled{},
+          a64::CommandBufferSetCommandMemoryCallbackEnabled{});
+    route(a32::CommandBufferSetControlMemoryCallbackEnabled{},
+          a64::CommandBufferSetControlMemoryCallbackEnabled{});
+    route(a32::CommandBufferBeginRecording{}, a64::CommandBufferBeginRecording{});
+    route(a32::CommandBufferIsRecording{}, a64::CommandBufferIsRecording{});
+    route(a32::CommandBufferEndRecording{}, a64::CommandBufferEndRecording{});
+    route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
+    route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
+    route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
+    route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
+    route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
+    route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
+    route(a32::CommandBufferBindUniformBuffer{}, a64::CommandBufferBindUniformBuffer{});
+    route(a32::CommandBufferBindStorageBuffer{}, a64::CommandBufferBindStorageBuffer{});
+    route(a32::CommandBufferUpdateUniformBuffer{}, a64::CommandBufferUpdateUniformBuffer{});
+    route(a32::CommandBufferCallCommands{}, a64::CommandBufferCallCommands{});
+    route(a32::CommandBufferCopyCommands{}, a64::CommandBufferCopyCommands{});
+    if (!result) {
+        Unimplemented(name);
+        return std::unexpected(Error::Unsupported);
+    }
+    return *result;
+}
+
+template Result Recorder::Invoke(std::string_view, const Frame<u32>&);
+template Result Recorder::Invoke(std::string_view, const Frame<u64>&);
+
+} // namespace lichii::gpu::nvn

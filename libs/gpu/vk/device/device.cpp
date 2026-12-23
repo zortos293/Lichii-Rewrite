@@ -1,0 +1,239 @@
+#include "gpu/vk/device/device.hpp"
+
+#include "base/log.hpp"
+#include "gpu/vk/device/check.hpp"
+#include "gpu/vk/device/surface.hpp"
+
+#include <algorithm>
+#include <array>
+#include <mutex>
+
+namespace lichii::gpu::vk {
+namespace {
+
+constexpr auto kPortability = "VK_KHR_portability_subset";
+
+Capabilities Probe(const VolkInstanceTable& loader, VkPhysicalDevice physical) {
+    Capabilities caps;
+    caps.driver.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+    caps.subgroup.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES;
+    caps.subgroup.pNext = &caps.driver;
+    VkPhysicalDeviceProperties2 properties{};
+    properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    properties.pNext = &caps.subgroup;
+    loader.vkGetPhysicalDeviceProperties2(physical, &properties);
+    caps.properties = properties.properties;
+    caps.subgroup.pNext = nullptr;
+
+    caps.v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    caps.v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    caps.v12.pNext = &caps.v13;
+    caps.v11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    caps.v11.pNext = &caps.v12;
+    VkPhysicalDeviceFeatures2 features{};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &caps.v11;
+    loader.vkGetPhysicalDeviceFeatures2(physical, &features);
+    caps.features = features.features;
+    caps.v11.pNext = caps.v12.pNext = nullptr;
+    return caps;
+}
+
+std::optional<Queues> FindQueues(const VolkInstanceTable& loader, VkPhysicalDevice physical,
+                                 VkSurfaceKHR surface) {
+    u32 count{};
+    loader.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+    std::vector<VkQueueFamilyProperties> families(count);
+    loader.vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
+    std::vector<VkBool32> support(count);
+    for (u32 i = 0; i < count; ++i) {
+        Check(loader.vkGetPhysicalDeviceSurfaceSupportKHR(physical, i, surface, &support[i]),
+              "surface support");
+    }
+    return SelectQueues(families, support);
+}
+
+} // namespace
+
+std::expected<std::unique_ptr<Device>, Error> Device::Open(const host::NativeSurface& window,
+                                                           Overrides ignore) try {
+    const auto native = Describe(window);
+    if (!native.create) {
+        return std::unexpected(Error{"native surface", VK_ERROR_INITIALIZATION_FAILED});
+    }
+    static const auto init = volkInitialize();
+    Check(init, "Vulkan loader");
+    if (volkGetInstanceVersion() < VK_API_VERSION_1_3) {
+        return std::unexpected(Error{"Vulkan 1.3 loader", VK_ERROR_INCOMPATIBLE_DRIVER});
+    }
+    std::unique_ptr<Device> owner{new Device};
+    auto& self = *owner;
+    const std::array extensions{VK_KHR_SURFACE_EXTENSION_NAME, native.extension};
+    VkApplicationInfo app{};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "Lichii";
+    app.apiVersion = VK_API_VERSION_1_3;
+    VkInstanceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.pApplicationInfo = &app;
+    info.enabledExtensionCount = extensions.size();
+    info.ppEnabledExtensionNames = extensions.data();
+    self.instance = CreateHandle<VkInstance>("create instance", vkCreateInstance, &info, nullptr);
+    // volkLoadInstanceTable sets the global vkGetDeviceProcAddr used by volkLoadDeviceTable.
+    static std::mutex tables;
+    const std::lock_guard lock{tables};
+    volkLoadInstanceTable(&self.loader, self.instance);
+    if (!self.loader.vkDestroySurfaceKHR || !self.loader.vkGetPhysicalDeviceSurfaceSupportKHR ||
+        !self.loader.vkGetPhysicalDeviceSurfaceFormatsKHR ||
+        !self.loader.vkGetPhysicalDeviceSurfaceCapabilitiesKHR) {
+        throw Error{"surface entry points", VK_ERROR_EXTENSION_NOT_PRESENT};
+    }
+    self.surface =
+        CreateHandle<VkSurfaceKHR>("create surface", native.create, self.instance, vkGetInstanceProcAddr);
+    self.Select(ignore);
+    self.CreateDevice();
+    return owner;
+} catch (const Error& error) {
+    return std::unexpected(error);
+}
+
+void Device::Select(Overrides ignore) {
+    const auto devices =
+        Enumerate<VkPhysicalDevice>("physical devices", [&](u32* count, VkPhysicalDevice* data) {
+            return loader.vkEnumeratePhysicalDevices(instance, count, data);
+        });
+    for (auto candidate : devices) {
+        VkPhysicalDeviceProperties props{};
+        loader.vkGetPhysicalDeviceProperties(candidate, &props);
+        if (props.apiVersion < VK_API_VERSION_1_3 ||
+            (physical && Preference(props.deviceType) <= Preference(caps.properties.deviceType))) {
+            continue;
+        }
+        auto probe = Probe(loader, candidate);
+        if (!probe.MeetsFloor()) {
+            continue;
+        }
+        const auto extensions = Enumerate<VkExtensionProperties>(
+            "device extensions", [&](u32* count, VkExtensionProperties* data) {
+                return loader.vkEnumerateDeviceExtensionProperties(candidate, nullptr, count, data);
+            });
+        const auto has = [&](std::string_view name) {
+            return std::ranges::any_of(extensions,
+                                       [&](const auto& ext) { return ext.extensionName == name; });
+        };
+        if (!has(VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+            continue;
+        }
+        const auto queues = FindQueues(loader, candidate, surface);
+        if (!queues || !SurfaceFormat(loader, candidate, surface)) {
+            continue;
+        }
+        VkSurfaceCapabilitiesKHR support{};
+        Check(loader.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(candidate, surface, &support),
+              "surface capabilities");
+        if (!(support.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+            continue;
+        }
+        physical = candidate;
+        caps = probe;
+        families = *queues;
+        portability = has(kPortability);
+    }
+    if (!physical) {
+        throw Error{"no Vulkan 1.3 graphics/compute device with presentation and required features",
+                    VK_ERROR_FEATURE_NOT_PRESENT};
+    }
+    const auto& props = caps.properties;
+    Log(LogLevel::Info, "Vulkan", "{}: {} ({})", props.deviceName, caps.driver.driverName,
+        caps.driver.driverInfo);
+    quirks = Quirks({caps.driver.driverID, props.driverVersion, props.deviceID, HostSystem()}, ignore);
+    quirks.Report(props.deviceName);
+    caps.Apply(quirks);
+}
+
+void Device::CreateDevice() {
+    const float priority = 1.0f;
+    const auto queue = [&](u32 family) {
+        VkDeviceQueueCreateInfo spec{};
+        spec.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        spec.queueFamilyIndex = family;
+        spec.queueCount = 1;
+        spec.pQueuePriorities = &priority;
+        return spec;
+    };
+    const std::array queues{queue(families.graphics), queue(families.present)};
+    const std::array extensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME, kPortability};
+    VkPhysicalDeviceVulkan13Features v13{};
+    v13.sType = caps.v13.sType;
+    v13.synchronization2 = VK_TRUE;
+    v13.dynamicRendering = VK_TRUE;
+    VkPhysicalDeviceVulkan12Features v12{};
+    v12.sType = caps.v12.sType;
+    v12.pNext = &v13;
+    v12.shaderFloat16 = caps.v12.shaderFloat16;
+    v12.timelineSemaphore = VK_TRUE;
+    v12.bufferDeviceAddress = VK_TRUE;
+    v12.shaderOutputLayer = caps.v12.shaderOutputLayer;
+    VkPhysicalDeviceVulkan11Features v11{};
+    v11.sType = caps.v11.sType;
+    v11.pNext = &v12;
+    v11.shaderDrawParameters = caps.v11.shaderDrawParameters;
+    VkDeviceCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    info.pNext = &v11;
+    info.queueCreateInfoCount = families.graphics == families.present ? 1u : 2u;
+    info.pQueueCreateInfos = queues.data();
+    info.enabledExtensionCount = portability ? 2u : 1u;
+    info.ppEnabledExtensionNames = extensions.data();
+    info.pEnabledFeatures = &caps.features;
+    device = CreateHandle<VkDevice>("create device", loader.vkCreateDevice, physical, &info, nullptr);
+    v11.pNext = v12.pNext = nullptr;
+    caps.v11 = v11;
+    caps.v12 = v12;
+    caps.v13 = v13;
+    volkLoadDeviceTable(&api, device);
+    if (!api.vkCreateSwapchainKHR || !api.vkDestroySwapchainKHR || !api.vkGetSwapchainImagesKHR ||
+        !api.vkAcquireNextImageKHR || !api.vkQueuePresentKHR) {
+        throw Error{"swapchain entry points", VK_ERROR_EXTENSION_NOT_PRESENT};
+    }
+    api.vkGetDeviceQueue(device, families.graphics, 0, &graphics);
+    api.vkGetDeviceQueue(device, families.present, 0, &present);
+    VkCommandPoolCreateInfo pool_info{};
+    pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pool_info.queueFamilyIndex = families.graphics;
+    pool = CreateHandle<VkCommandPool>("create command pool", api.vkCreateCommandPool, device, &pool_info,
+                                       nullptr);
+    VkCommandBufferAllocateInfo allocate{};
+    allocate.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocate.commandPool = pool;
+    allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    allocate.commandBufferCount = 1;
+    Check(api.vkAllocateCommandBuffers(device, &allocate, &commands), "allocate commands");
+    VkSemaphoreCreateInfo semaphore{};
+    semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+    acquired =
+        CreateHandle<VkSemaphore>("acquire semaphore", api.vkCreateSemaphore, device, &semaphore, nullptr);
+    VkFenceCreateInfo fence{};
+    fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    submitted = CreateHandle<VkFence>("submission fence", api.vkCreateFence, device, &fence, nullptr);
+}
+
+Device::~Device() {
+    if (device) {
+        api.vkDeviceWaitIdle(device);
+        ReleaseSwapchain();
+        api.vkDestroyFence(device, submitted, nullptr);
+        api.vkDestroySemaphore(device, acquired, nullptr);
+        api.vkDestroyCommandPool(device, pool, nullptr);
+        api.vkDestroyDevice(device, nullptr);
+    }
+    if (surface) {
+        loader.vkDestroySurfaceKHR(instance, surface, nullptr);
+    }
+    if (instance) {
+        loader.vkDestroyInstance(instance, nullptr);
+    }
+}
+
+} // namespace lichii::gpu::vk
