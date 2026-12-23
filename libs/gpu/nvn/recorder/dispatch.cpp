@@ -7,6 +7,7 @@
 
 #include "base/unimplemented.hpp"
 #include "gpu/nvn/api/bindings.hpp"
+#include "gpu/nvn/recorder/return.hpp"
 
 namespace lichii::gpu::nvn {
 namespace {
@@ -150,7 +151,10 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, BindBuffer{static_cast<i32>(args.stage), args.index, args.address,
                                              args.size, fn == CommandBufferBindStorageBuffer});
         } else if constexpr (fn == CommandBufferUpdateUniformBuffer) {
-            const auto bytes = memory_.View({args.data.address, args.size});
+            if (args.size > (64 << 20)) {
+                return std::unexpected(Error::LimitExceeded);
+            }
+            const auto bytes = memory_.ReadBytes({args.data.address, args.size});
             if (bytes.size() != args.size || args.offset < 0 || args.size > args.buffer_size ||
                 static_cast<u64>(args.offset) > args.buffer_size - args.size ||
                 args.buffer_size > std::numeric_limits<u64>::max() - args.buffer ||
@@ -174,20 +178,35 @@ Result Recorder::Invoke(std::string_view name, const Frame<Word>& frame) {
     if (!fn) {
         return std::unexpected(Error::UnknownFunction);
     }
-    if (refilling_ && *fn != Function::CommandBufferAddCommandMemory &&
-        *fn != Function::CommandBufferAddControlMemory) {
+    return Dispatch(*fn, frame, nullptr);
+}
+
+std::expected<void, Error> Recorder::InvokeA64(Function fn, Frame<u64>& frame) {
+    if (static_cast<u16>(fn) >= kNames.size()) {
+        return std::unexpected(Error::UnknownFunction);
+    }
+    return Dispatch(fn, frame, &frame.core[0]).transform([](u64) {});
+}
+
+template <class Word>
+Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
+    if (refilling_ && fn != Function::CommandBufferAddCommandMemory &&
+        fn != Function::CommandBufferAddControlMemory) {
         return std::unexpected(Error::InvalidState);
     }
     std::optional<Result> result;
     const auto route = [&]<class Narrow, class Wide>(Narrow, Wide) {
         static_assert(Narrow::kFunction == Wide::kFunction);
         using Binding = std::conditional_t<sizeof(Word) == 4, Narrow, Wide>;
-        if (*fn == Binding::kFunction) {
+        if (fn == Binding::kFunction) {
             Binding args{};
             if (!Binding::Decode(frame, args)) {
                 result = std::unexpected(Error::ShortStack);
             } else {
                 result = Execute(args);
+                if (x0 && *result) {
+                    ReturnA64<Wide>(*x0, **result);
+                }
             }
         }
     };
@@ -230,7 +249,7 @@ Result Recorder::Invoke(std::string_view name, const Frame<Word>& frame) {
     route(a32::CommandBufferCallCommands{}, a64::CommandBufferCallCommands{});
     route(a32::CommandBufferCopyCommands{}, a64::CommandBufferCopyCommands{});
     if (!result) {
-        Unimplemented(name);
+        Unimplemented(kNames[static_cast<u16>(fn)]);
         return std::unexpected(Error::Unsupported);
     }
     return *result;

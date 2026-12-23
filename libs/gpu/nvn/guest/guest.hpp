@@ -1,0 +1,59 @@
+#pragma once
+
+#include "gpu/nvn/guest/resources.hpp"
+
+namespace lichii::gpu::nvn {
+
+struct Wait {
+    Submission target;
+    std::optional<u64> timeout_ns;
+};
+
+using Outcome = std::expected<std::optional<Wait>, Error>;
+
+class Guest {
+public:
+    static constexpr u32 kSvc = 0x4e56;
+    [[nodiscard]] static std::span<const u32> Code();
+
+    Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings);
+    [[nodiscard]] u64 Bootstrap() const;
+    [[nodiscard]] std::optional<Function> Trap(u64 next_pc, u32 svc) const;
+    [[nodiscard]] Outcome Invoke(Function fn, Frame<u64>& frame, Inputs inputs = {});
+    [[nodiscard]] bool Resume(Wait wait, Frame<u64>& frame, bool expired) const;
+    Replay& Stream() { return replay_; }
+    MappedResources& Storage() { return resources_; }
+
+private:
+    struct Queue {
+        QueueId id;
+        std::optional<Submission> tail{};
+    };
+    struct Sync {
+        u64 id;
+        std::optional<Submission> fence{};
+    };
+
+    u64 Address(Function fn) const;
+    Result Lookup(u64 name) const;
+    bool Device(u64 address) const;
+    Queue* FindQueue(u64 address);
+    Sync* FindSync(u64 address);
+    Result Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs);
+    template <class Binding>
+    Outcome Execute(const Binding& args, Frame<u64>& frame, Inputs inputs);
+
+    u64 code_base_;
+    u32 api55_minor_;
+    Memory memory_;
+    Recorder recorder_;
+    MappedResources resources_;
+    Replay replay_;
+    u64 device_{};
+    u32 next_queue_{1};
+    u64 next_sync_{1};
+    std::unordered_map<u64, Queue> queues_;
+    std::unordered_map<u64, Sync> syncs_;
+};
+
+} // namespace lichii::gpu::nvn
