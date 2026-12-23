@@ -537,7 +537,7 @@ TEST_CASE("Device maintenance preserves active lists and cannot complete a submi
     CHECK(m.error == Error::InvalidHandle);
     m.Call("nvnMemoryPoolFinalize", {pool});
     m.Call("nvnCommandBufferFinalize", {kCommand});
-    REQUIRE(m.guest.Pump() == 1u);
+    REQUIRE((m.guest.Pump() == 1u));
     REQUIRE(m.trace.copies == std::vector{BufferRange{PoolId{1}, 20, 4, 1}});
     m.Call("nvnDeviceApplyDeferredFinalizes", {kDevice, 0});
     m.Run(m.Lookup("nvnQueueFinalize"), {kQueue});
