@@ -1,0 +1,1287 @@
+family	suite	name	tier	reason	result
+judge	selfcheck	integer arithmetic	none		pass
+judge	selfcheck	ulp neighbours are one apart	none		pass
+judge	selfcheck	ulp zero tolerance rejects a neighbour	none		pass
+judge	selfcheck	the ulp measure counts one between neighbours	none		pass
+judge	selfcheck	three units below a power of two is six representable values	none		pass
+judge	selfcheck	and the seventh is outside it	none		pass
+judge	selfcheck	three units above a power of two is three representable values	none		pass
+judge	selfcheck	signed zeroes compare equal	none		pass
+judge	selfcheck	nan never compares equal	none		pass
+judge	selfcheck	no budget is large enough to accept a nan	none		pass
+judge	selfcheck	absolute tolerance accepts within	none		pass
+judge	selfcheck	absolute tolerance rejects beyond	none		pass
+judge	selfcheck	absolute tolerance never accepts a nan	none		pass
+judge	selfcheck	absolute tolerance is symmetric	none		pass
+judge	selfcheck	channel threshold accepts within	none		pass
+judge	selfcheck	channel threshold rejects beyond	none		pass
+judge	support	the services a machine may answer in a game's code are asked the way the mode file says	none		pass
+judge	support	a case name becomes the file name it reads like	none		pass
+judge	support	punctuation and case leave the file name alone	none		pass
+judge	support	a name with nothing usable in it still names a file	none		pass
+judge	support	two names that agree for longer than a stem still get one each	none		pass
+judge	support	a name with no room for its number gives characters up instead	none		pass
+judge	support	a case named after another's expected picture does not land on it	none		pass
+judge	support	and not the other way round either	none		pass
+judge	support	a hundred cases spelling one name never share a file	none		pass
+judge	support	a root too long to hold whole is refused and nothing is written	none		pass
+judge	support	a root that fits is taken	none		pass
+judge	support	there is a corner of the memory card to write in and read back	none		pass
+judge	support	a picture is written where the line says it is	none		pass
+judge	support	a colour picture keeps no raw file beside it	none		pass
+judge	support	the picture parses back as the image its header claims	none		pass
+judge	support	the picture holds the bytes the readback handed over	none		pass
+judge	support	the expected picture holds what the judge expected	none		pass
+judge	support	the diff picture is three colours deep and no more	none		pass
+judge	support	the diff carries the judge's verdict, not a comparison of two images	none		pass
+judge	support	a root as long as one can be still reads back what it wrote	none		pass
+judge	support	a pixel no judge looked at is not drawn as one it accepted	none		pass
+judge	support	a picture the judge keeps itself is written whole, whatever its size, and not kept for the screens	none		pass
+judge	support	a picture of bit patterns keeps the bytes beside it	none		pass
+judge	support	the raw file is every byte the target held and nothing more	none		pass
+judge	support	two case names that spell one file name get a file each	none		pass
+judge	support	a passing case leaves no picture unless one was asked for	none		pass
+judge	support	a case with no picture reports the line it always did	none		pass
+judge	support	a case with pictures names them at the end of its own line	none		pass
+judge	support	a case that says where its expected value comes from says it after its tier	none		pass
+judge	support	a line says what its case said its expected value comes from, else its suite's source, and nothing when it compares nothing	none		pass
+judge	support	a skip is its own result and the summary counts it apart	none		pass
+judge	support	a run under way says its report is still open	none		pass
+judge	support	a line too big for its buffer comes back whole or not at all	none		pass
+judge	support	the longest line a case can make still fits the buffer it is given	none		pass
+judge	support	the pad is waited for until it answers and then not at all	none		pass
+judge	support	the detailed screen leaves by itself when nothing is pressed	none		pass
+judge	support	holding the button asks for the detailed mode and never cancels it	none		pass
+judge	support	the word stress, and nothing else, asks for the stress cases	none		pass
+judge	support	the word fatal changes nothing, and the mode line says so once	none		pass
+judge	support	the word listen asks for the listening sequence and the audio family	none		pass
+judge	support	the word noprogress turns the running screen off and nothing else	none		pass
+judge	support	the word nowindow keeps the mod's window closed and nothing else	none		pass
+judge	support	the mode file is read a whole word at a time	none		pass
+judge	support	the report says what the mode file was and what was not understood	none		pass
+judge	support	a label in the mode file names the run's folder, and a bad one is refused	none		pass
+judge	support	the words game and frames=<n> run the scene and set its frames, and a bad number says the one it keeps	none		pass
+judge	support	each level=<n> adds a level of the Wimsy scene, and a bad one says the levels the run has	none		pass
+judge	support	the game level's shape takes each key's range or words, and a bad value says the one in effect	none		pass
+judge	support	the word vram=<MiB> says the machine's graphics memory, and a bad number says the one it keeps	none		pass
+judge	support	machine= names the run's machine and its version, and a bad one says the machine in effect	none		pass
+judge	support	skip= names the suites a run leaves out, and a bad one says the suites in effect	none		pass
+judge	support	all runs every family but pad, nvn, demo, music and pace, which named beside it add theirs	none		pass
+judge	support	the word demo runs the demo family, only when named, and all leaves it out	none		pass
+judge	support	the word hooks asks the services through the SDK's functions, a word of the key	none		pass
+judge	support	the widest mode goes into the journal whole and a launch goes on in it	none		pass
+judge	support	libc, jni and framework are words, and each frontend runs its own families	none		pass
+judge	support	the runner names its files under a frontend's root, and refuses one too long	none		pass
+judge	support	a card an edenprobe build left runs from its folder whole until an Amberlith build has run on it	none		pass
+judge	support	costonly and costboth parse cleanly, GUI mode is default, and headless mode files bypass the bootsplash and launcher	none		pass
+judge	support	the diff panel puts the judge's colours where the pixels were	none		pass
+judge	support	a scaled up pixel is one colour and not an average	none		pass
+judge	support	a failed case shouts its verdict on the heading and a passing one does not	none		pass
+judge	support	the three colours of a verdict are named under the pictures	none		pass
+judge	support	all four colours of a verdict are named under the pictures	none		pass
+judge	support	the two panels show two pictures and not one twice	none		pass
+judge	support	the screens gather the cases into their suites, families in the order the run met them	none		pass
+judge	support	every case the run has reported is on record for the screens, or none is	none		pass
+judge	support	every suite a run reports is shown under its own family	none		pass
+judge	support	a kept case holds what a reader of its line gets back, and no more	none		pass
+judge	support	the walk from the overview to a case and back lands where it should	none		pass
+judge	support	a frame is owed until one is drawn, and not again until something moves	none		pass
+judge	support	stepping through a group's cases comes round to where it started	none		pass
+judge	support	the failure jumps skip every pass and skip and come round	none		pass
+judge	support	left and right move between families on the overview and groups inside	none		pass
+judge	support	the view cycles only on a case that kept pictures	none		pass
+judge	support	quit leaves from every level, and a run that kept nothing can leave	none		pass
+judge	support	a press before the pad has settled is not a press	none		pass
+judge	support	every button means one thing, and everything at once still quits	none		pass
+judge	support	a held direction repeats after a delay, and only after a press that counted	none		pass
+judge	support	what repeats is the direction pressed, whatever else is held	none		pass
+judge	support	the listening screen names the part, the take and what to listen for, and its buttons are not the results screens'	none		pass
+judge	support	the listening screen shows its steps done in a bar, as the running screen	none		pass
+judge	support	the listening screen names its buttons on its foot	none		pass
+judge	support	the pad screen shows the prompt large, what the controller sends and the prompt before in its colour	none		pass
+judge	support	the pad family runs only when named, and the start screen has its row	none		pass
+judge	support	a tap is one finger down after the screen settled, counted when lifted	none		pass
+judge	support	on the start and resume screens a tapped row is the cursor's, then chosen	none		pass
+judge	support	on the results a tapped row is the cursor's, then opened; the foot's keys do what they say	none		pass
+judge	support	the pad screen's question takes yes or no on the bar, and only then	none		pass
+judge	support	the touch screen draws each target where its case aims and writes over none	none		pass
+judge	support	the overview marks failed groups red, skipped ones amber, and the cursor	none		pass
+judge	support	a group marks every case in its result's colour	none		pass
+judge	support	a long group scrolls to keep the selected case on screen	none		pass
+judge	support	a group shows the selected case's detail under its list, wrapped	none		pass
+judge	support	a case with no pictures opens on its whole detail	none		pass
+judge	support	a drawing case opens on its pictures	none		pass
+judge	support	every screen names its keys on its foot, and the countdown takes the foot's first row	none		pass
+judge	support	a list longer than the overview says there is more, whole, where there is	none		pass
+judge	support	cases the screens could not hold are counted and the overview says so	none		pass
+judge	support	a frame too small for the screens gets one line and nothing past its edge	none		pass
+judge	support	a group of hundreds of failures still draws its bar inside its row	none		pass
+judge	support	a case with no detail is only said to have passed when it did	none		pass
+judge	support	the start screen asks only with something to choose, X for the crash list	none		pass
+judge	support	the start screen waits ten seconds for a person, and a press keeps it	none		pass
+judge	support	Y and X in one edge change nothing, and A in that edge still begins	none		pass
+judge	support	the start screen warns exactly while the crash list's choice is on	none		pass
+judge	support	the start screen draws Wimsy as Amberlith under its rows, clear of them and of the tip	none		pass
+judge	support	the start screen says nvn's window case is skipped in a run begun there, when the mode file names nvn	none		pass
+judge	support	the start screen opens on begin the run, every row as the mode file says	none		pass
+judge	support	the start screen's menu turns the row under the cursor, listen with audio	none		pass
+judge	support	the start screen draws the cursor's row, each box and icon, and no warning for an empty crash list	none		pass
+judge	support	what the start screen chooses is the run's mode, the label the file's	none		pass
+judge	support	the start screen keeps the video, kernel, display and service families the file names, which have no row	none		pass
+judge	support	the words the start screen saves and the journal keeps read back the same	none		pass
+judge	support	with no pad to read, the start screen draws no tab and no key, and says its run begins by itself	none		pass
+judge	support	with no pad to read, the running screen offers no B and says the results come up by themselves	none		pass
+judge	support	with no pad to read, the results draw no key and no hint to press, and count down in words	none		pass
+judge	support	the resume screen goes on unless start over is chosen, and a mask chooses nothing	none		pass
+judge	support	the resume screen shows where it stopped and which choice the cursor is on	none		pass
+judge	support	the running screen draws twice a second and counts a step's cases by pass	none		pass
+judge	support	B cancels a run only once it was seen up on the running screen	none		pass
+judge	support	inside a case that lasts the running screen is drawn four times a second from its second second on, never in a timed step	none		pass
+judge	support	the running screen shows the step, the case and the steps done in proportion	none		pass
+judge	support	a case the program ended inside is counted apart and in a colour of its own	none		pass
+judge	support	the unified bootsplash, launch chooser and Simple tier render cleanly across every target size from 240x160 to 1280x720	none		pass
+judge	support	the start screen's loop with no pad draws its countdown and begins at ten seconds	none		pass
+judge	support	the start screen's loop takes plus as a press only once the pad settled	none		pass
+judge	support	with no browser the start screen offers no tabs, L or R chooses nothing, and a cancel leads to the results	none		pass
+judge	support	the resume screen's loop goes on unattended and starts over on a choice	none		pass
+judge	support	the running screen's loop draws at a step, at most every half second between cases, and its keeper only in a step that is not 	none		pass
+judge	support	the results' loop leaves at ten seconds unattended and walks with the pad	none		pass
+judge	support	a step's own frame is scaled by whole steps and centred on the screen	none		pass
+judge	support	the bootsplash skips on input, the launcher picks Measure Costs, and the quiet notice draws one frame	none		pass
+judge	support	the browser lists every suite the screens know once, under its family	none		pass
+judge	support	a report's case line reads back into the browser as it was written	none		pass
+judge	support	the catalogue keeps one case for a suite and a name, the newest	none		pass
+judge	support	a pick runs the judge, its suites whole, its cases with their suite's bring-up, and the steps that hold them	none		pass
+judge	support	a pick asks a suite for the levels its cases name, or all of them whole	none		pass
+judge	support	the run's mode line says what the browser picked	none		pass
+judge	support	the browser walks its tabs, its levels and its marks as its keys say	none		pass
+judge	support	the options start as the mode file leaves them and change on their row	none		pass
+judge	support	a tap on a tab and on a key of the foot do what the buttons do	none		pass
+judge	support	every foot the browser draws holds all its keys, one box after another	none		pass
+judge	support	on the browser's results a tap on Y, minus and B does what the button does	none		pass
+judge	support	every demo plays one of the music's tracks, the game scene's on its own renderer	none		pass
+judge	support	no mode file a script writes opens the browser, and the word browse opens it in a detailed run	none		pass
+judge	support	the browser the word opens counts a minute down on its foot, and the start screen's never leaves	none		pass
+judge	support	the judge question clears a margin round its box, so no line under it shows cut	none		pass
+judge	support	the HUD and the pause menu draw over a demo's frame with nothing blended	none		pass
+judge	support	the pause menu changes the level and the frames, resumes and goes back	none		pass
+judge	support	motion brings a new screen in from the top, whole at its last step	none		pass
+judge	support	every journal record reads back as it was written	none		pass
+judge	support	a journal record too long for its buffer is not written in part	none		pass
+judge	support	a line that is not a whole journal record is not read as one	none		pass
+judge	support	a journal's last line with no newline is left unread	none		pass
+judge	support	a start whose newline an abort took is the case the program ended inside	none		pass
+judge	support	the journal says which case the program ended inside, and no other	none		pass
+judge	support	a run's counts come back from the journal where it stopped	none		pass
+judge	support	a launch a runner stopped at its limit leaves a timeout, not a crash	none		pass
+judge	support	a case a runner stopped the program inside is skipped as timeout, with the limit and how long it ran	none		pass
+judge	support	a launch goes on with a run only for the same build, the same words and its report	none		pass
+judge	support	a detailed launch asks before going on, and starting over keeps the crash	none		pass
+judge	support	a run the start screen chose goes on after a crash in the mode it chose	none		pass
+judge	support	the crash list reads the cases it names and nothing else	none		pass
+judge	support	the crash list writes back what it holds	none		pass
+judge	support	a line written to the card is whole in the file before the next starts	none		pass
+judge	support	the launch after an abort ends the open line before its own records	none		pass
+judge	support	several lines written forward are the file, with nothing missing between	none		pass
+judge	support	a case on the crash list is skipped as crashed until retry asks for it	none		pass
+judge	support	a case that ended this run is skipped even under retry	none		pass
+judge	support	a skip says why in one word of a few, beside the sentence	none		pass
+judge	support	a case that ended without starting, or started over another, is counted	none		pass
+judge	support	the report tells its watcher each case's start and end, and no one else	none		pass
+judge	support	a case its frontend says could not be asked ends as a skip, whatever its verdict	none		pass
+judge	support	a case that ends the program runs with no word, and only a crash skips it	none		pass
+judge	support	a case known to hang is skipped until hang asks, and retry does not run it	none		pass
+judge	support	a case known to hang runs on a machine a run showed it return on	none		pass
+judge	support	a case banned on this machine is skipped as banned, its line said, until unban	none		pass
+judge	support	a ban comes after a crash in this run and before the crash list	none		pass
+judge	support	a suite skip= names is skipped as asked, after a crash in this run and before hang, unban and the crash list	none		pass
+judge	support	a ban's versions are every one, a list, or bounds on dotted numbers	none		pass
+judge	support	source/bans.txt's lines are whole, and the two runs' lines are there	none		pass
+judge	support	a new run says how many ban lines hold for its machine, with the version	none		pass
+judge	support	the checks that record a crash for this run take it back	none		pass
+judge	support	the words retry and nojournal ask for what they say and nothing else	none		pass
+judge	support	the journal keeps the words that change a report, in one order	none		pass
+judge	support	the word hang asks for the cases that hang, and only beside retry for both	none		pass
+judge	support	the word deterministic asks for one thread of one core, and no other does	none		pass
+judge	support	a run's work is spread over the machine's cores, and deterministic makes them one	none		pass
+judge	support	baseline: samples that agree get the threshold, around their median	none		pass
+judge	support	baseline: a case that runs at two speeds gets one and a half its spread	none		pass
+judge	support	baseline: the slow speed is no move, past it is	none		pass
+judge	support	baseline: of two middle samples the reference is the lower	none		pass
+judge	support	baseline: a move under the floor is none, whatever its percentage	none		pass
+judge	support	baseline: a case line reads back as written, quotes and all	none		pass
+judge	support	baseline: the line that opens a sample reads back its number, build and cases	none		pass
+judge	support	baseline: a line cut short or not this program's is no line of a sample	none		pass
+judge	support	baseline: the report's line for a case held to its samples	none		pass
+judge	support	baseline: the report's line that sums a comparison up	none		pass
+judge	support	baseline: the two names among the words, and the mode line	none		pass
+judge	support	baseline: a name a file cannot carry is refused and said	none		pass
+judge	support	baseline: the names stay out of the key, and the start screen keeps them	none		pass
+judge	support	baseline: a name cut by the file's limit is dropped	none		pass
+judge	support	baseline: a name's word cut just before its sign is dropped, not unknown	none		pass
+judge	support	baseline: a mode line too long for a note says where it was cut	none		pass
+judge	support	baseline: a missing file is made, and each run adds the next sample	none		pass
+judge	support	baseline: a run within its samples moves nothing	none		pass
+judge	support	baseline: a slower case, a faster one and one with no samples are told apart	none		pass
+judge	support	baseline: every case compared gets its line, a same one too	none		pass
+judge	support	baseline: this check takes its file away again	none		pass
+judge	support	baseline: a run with both words is held to the samples before it, then added	none		pass
+judge	support	baseline: a run that went on after the program ended is compared, not added	none		pass
+judge	support	baseline: a run with notime compares and adds nothing, and says both	none		pass
+judge	support	baseline: a run that timed no case adds no sample, and says so	none		pass
+judge	support	baseline: the run checks take their file away again	none		pass
+judge	support	baseline: a name with a tab, quotes, a line end or past the cut is found	none		pass
+judge	support	baseline: a line cut short is no case, and hides no slower run	none		pass
+judge	support	baseline: a file cut short gets its line end before the next sample	none		pass
+judge	support	baseline: a sample short of the cases it opened with is left out, and said	none		pass
+judge	support	baseline: samples of more than one build say how many and the first two	none		pass
+judge	support	baseline: a case with more than 64 samples is held to its newest, and said	none		pass
+judge	support	baseline: a case reported twice in a run is held by its last time	none		pass
+judge	support	baseline: two names a file cannot tell apart are one case, and said	none		pass
+judge	support	baseline: a made-up timed suite's case that draws	none		pass
+judge	support	baseline: a made-up timed suite's case that draws nothing	none		pass
+judge	support	baseline: a made-up timed suite's case that draws twice	none		pass
+judge	support	baseline: a timed suite's verdict pass alone is kept, at its lines' times	none		pass
+judge	support	this suite takes its own files away again	none		pass
+judge	support	the median is the middle value, or between the two middle ones	none		pass
+judge	support	a case's number is the smallest of its samples	none		pass
+judge	support	a suite's summary counts, adds and orders its cases' times	none		pass
+judge	support	a suite that timed nothing sums up to nothing	none		pass
+judge	support	a case reads the work it has done so far, outside the timed passes too	none		pass
+judge	support	only the verdict pass hands a time to a line	none		pass
+judge	support	the time is the smallest sample, rounded to the microsecond	none		pass
+judge	support	a case that put nothing on the graphics unit reports no time	none		pass
+judge	support	the perf line sums up the times the verdict pass reported	none		pass
+judge	support	a case inherits neither another case's samples nor a pass's leftovers	none		pass
+judge	support	times round to the nearest microsecond, never below one	none		pass
+judge	support	untimed suites report no time	none		pass
+judge	support	a timed line is the untimed line with its time last	none		pass
+judge	support	the time comes after the pictures a case names	none		pass
+judge	support	a time with no room on its line is left off, never cut	none		pass
+judge	support	a perf line says what the summary says, or nothing at all	none		pass
+judge	support	a rehearsal leaves no count and no picture behind	none		pass
+judge	support	a rehearsal knows each case's name from the pass before it	none		pass
+judge	support	the log line before a rehearsed case names the suite, pass and case	none		pass
+judge	support	the word notime turns the timing passes off and says so	none		pass
+judge	support	a readback slot is filled with the preset and nothing past it	none		pass
+judge	support	a slot has arrived once any of its bytes is not the preset	none		pass
+judge	support	a slot of no bytes has nothing to wait for	none		pass
+judge	support	the preset is not the zero a cleared pixel holds	none		pass
+judge	support	a run whose copies all landed by the idle says nothing	none		pass
+judge	support	a late copy is counted, with the longest wait rounded up	none		pass
+judge	support	a copy that never arrived is counted apart	none		pass
+judge	support	the note is cut to its buffer, never past it	none		pass
+judge	reference	clip space origin is the middle of the target	none		pass
+judge	reference	clip space plus y is the top of the target	none		pass
+judge	reference	clip space minus y is the bottom of the target	none		pass
+judge	reference	an offset viewport moves the rectangle	none		pass
+judge	reference	an interior point is covered	none		pass
+judge	reference	an exterior point is not covered	none		pass
+judge	reference	a point on the top edge is covered	none		pass
+judge	reference	a point on the left edge is covered	none		pass
+judge	reference	a point on an edge that is neither top nor left is not covered	none		pass
+judge	reference	winding does not change which pixels are covered	none		pass
+judge	reference	a triangle with no area covers nothing	none		pass
+judge	reference	the slanted triangle lands on whole pixel boundaries	none		pass
+judge	reference	the offset viewport halves the triangle and moves it	none		pass
+judge	reference	the fill rule triangles are the two halves of a whole pixel square	none		pass
+judge	reference	a shared edge is drawn exactly once	none		pass
+judge	reference	the triangle whose left edge it is takes the shared centres	none		pass
+judge	reference	edge distance is the perpendicular one in pixels	none		pass
+judge	reference	a margin holds back the pixels an edge runs through	none		pass
+judge	reference	a centre exactly a margin away is still judged	none		pass
+judge	reference	with no margin every pixel is judged	none		pass
+judge	reference	a pixel well outside is called outside	none		pass
+judge	reference	the mixed value overflows and wraps	none		pass
+judge	reference	the fragment coordinate reference carries the half pixel	none		pass
+judge	reference	the integer reference matches the arithmetic worked out by hand	none		pass
+judge	reference	the division agrees with a long division done a bit at a time	none		pass
+judge	reference	the bit count agrees with a table of nibbles	none		pass
+judge	reference	the two right shifts differ exactly on the values with the top bit set	none		pass
+judge	reference	the grown integer reference matches the values worked out by hand	none		pass
+judge	reference	the integer to float conversions agree with the processor's own	none		pass
+judge	reference	every packed component is at least a 256th of a code from a half	none		pass
+judge	reference	the shifts clamp their count to 32 and the sweep reaches past it	none		pass
+judge	reference	the signed division's operands keep a float reciprocal exact	none		pass
+judge	reference	the bit scans agree with counting leading and trailing noughts	none		pass
+judge	reference	the bitfield modes agree with masks and shifts and see negative fields	none		pass
+judge	reference	the minimum, maximum and clamps agree with 64 bit comparisons	none		pass
+judge	reference	the half patterns raise exponent nought and quiet nothing else	none		pass
+judge	reference	an snorm round trip returns every half but 0x8000, which becomes 0x8001	none		pass
+judge	reference	the half precision patterns agree with the format reference both ways	none		pass
+judge	reference	the wide multiplies agree with 64 bit products, and catch a lost high half	none		pass
+judge	reference	every byte survives the trip through a normalised float	none		pass
+judge	reference	each blend case's sentence is the arithmetic the reference does	none		pass
+judge	reference	no blend case asks for an alpha destination factor of its own	none		pass
+judge	reference	a blend case catches the alpha equation taken from the colour one	none		pass
+judge	reference	a blend case catches the alpha source factor taken from the colour one	none		pass
+judge	reference	no blend case lands near the halfway point between two bytes	none		pass
+judge	reference	adding the source at full weight to nothing gives the source back	none		pass
+judge	reference	the minimum is always one of its two operands	none		pass
+judge	reference	repeating folds every index onto a texel	none		pass
+judge	reference	clamping to the edge folds every index onto a texel	none		pass
+judge	reference	mirroring folds every index onto a texel	none		pass
+judge	reference	one texture across the target puts sixteen pixels on each texel	none		pass
+judge	reference	three copies across the target still miss every texel boundary	none		pass
+judge	reference	the linear layout asks for exactly half of each of two texels	none		pass
+judge	reference	an RGBA8 texel read as R32_Uint and rotated is its word least significant first	none		pass
+judge	reference	the block linear rule puts hand worked bytes where a gob keeps them	none		pass
+judge	reference	the block linear rule gives each texel of the suite's texture its own four bytes	none		pass
+judge	reference	a region's pixels sample the texel whose centre they sit on	none		pass
+judge	reference	a moved rectangle lands at its offset and nothing else changes	none		pass
+judge	reference	a rectangle moved over itself reads each source texel before it goes	none		pass
+judge	reference	a rectangle moved down or up over itself keeps every source row	none		pass
+judge	reference	an aliased move writes what the alias shader writes	none		pass
+judge	reference	painting cells covers exactly the cells in the mask	none		pass
+judge	reference	sampling a region one texel per pixel moves the texture to its corner	none		pass
+judge	reference	four quadrants take their own green, and each lag the green that far back	none		pass
+judge	reference	a rectangle not wholly inside is refused and changes nothing	none		pass
+judge	reference	the coherence pattern is the four sums, modulo 256	none		pass
+judge	reference	no coherence pattern texel is the sentinel	none		pass
+judge	reference	no two texels of one coherence pattern are the same	none		pass
+judge	reference	no two coherence patterns agree at any texel	none		pass
+judge	reference	the reference's multiply and add rounds once, not twice	none		pass
+judge	reference	every float operand and argument is exactly representable	none		pass
+judge	reference	the logarithm's operand stays where one budget covers it	none		pass
+judge	reference	the sine and cosine angles stay inside minus pi to pi	none		pass
+judge	reference	the reference's addition is the one a float would have done	none		pass
+judge	reference	the reference's multiplication is the one a float would have done	none		pass
+judge	reference	no ordinary float case produces an infinity or a nan	none		pass
+judge	reference	every float mode has its budget written down here	none		pass
+judge	reference	every float budget is the one the tables give	none		pass
+judge	reference	every float budget's reason begins with the number it is	none		pass
+judge	reference	every float budget's reason fits the note that carries it	none		pass
+judge	reference	the power of two's allowance grows with its argument	none		pass
+judge	reference	the runtime's transcendentals give the answers written down here	none		pass
+judge	reference	the rounding modes round where the first two never do, ties among them	none		pass
+judge	reference	the references' own floor and ceil are C's, each zero's sign and NaN too	none		pass
+judge	reference	the float edge reference matches the values worked out by hand	none		pass
+judge	reference	the float judge takes the console's answer, noughts by their sign	none		pass
+judge	reference	the answer the console never gives is refused and named at every pixel	none		pass
+judge	reference	the edge operands are where their budgets say	none		pass
+judge	reference	the format table has the sixty renderable colour formats	none		pass
+judge	reference	every format packs the pixels worked out from its name	none		pass
+judge	reference	every format's fields fit its pixel and the mask is exactly them	none		pass
+judge	reference	every normalised value times its largest code is a code in single precision	none		pass
+judge	reference	the clear and the drawn value differ in every stored channel	none		pass
+judge	reference	the format conversions invert over every code and round at the ends	none		pass
+judge	reference	the format quad covers exactly its rectangle, no centre near its edges	none		pass
+judge	reference	a wrong nsd expansion says whether the name came back as asked, with another environment, or with the placeholder left in	none		pass
+judge	reference	the stream cases skip only when the machine refuses a stream socket and says its network is off	none		pass
+judge	reference	the net file is read a line at a time	none		pass
+judge	reference	the net file's report line, and whether it says the machine is online	none		pass
+judge	reference	the account nobody knows is one no line names	none		pass
+judge	reference	account ids and dotted addresses are read whole or refused	none		pass
+judge	reference	the placeholder is replaced everywhere, and a name that will not fit is refused	none		pass
+judge	reference	an address length recvfrom left unset is not answered with	none		pass
+judge	reference	a bearer token's alphabet, and two id lists compared as sets	none		pass
+judge	reference	a result code reads as the platform prints it	none		pass
+judge	reference	a serialised hostent reads back as its name and addresses	none		pass
+judge	reference	a serialised addrinfo list reads back entry by entry to its sentinel	none		pass
+judge	reference	a PEM certificate decodes to the DER openssl writes for it	none		pass
+judge	reference	a self-signed root names itself as issuer and the certificate it signed does not	none		pass
+judge	reference	the certificate a handshake hands back is found in either form	none		pass
+judge	reference	an HTTP response head says where its body is and when it is whole	none		pass
+judge	reference	the status request is one GET that asks the server to close	none		pass
+judge	reference	a status document says nothing is wrong only with both lists empty	none		pass
+judge	reference	a friend profile is read at the offsets the guest reads it at	none		pass
+judge	reference	nsd is expected to answer a rewrite, then the placeholder, else the name	none		pass
+judge	reference	sfdnsres is expected to answer loopback only for a session's own names	none		pass
+judge	reference	the sign-in wait ends only on the answer a signed in session gives	none		pass
+judge	reference	every {size} in a picture url becomes the size asked for	none		pass
+judge	reference	a profile slot is judged by its id as well as its fields	none		pass
+judge	reference	clz of each 8-bit lane the cpu suite uses	none		pass
+judge	reference	clz of each 16-bit lane the cpu suite uses	none		pass
+judge	reference	clz of each 32-bit lane the cpu suite uses	none		pass
+judge	reference	the 16-bit upper lanes hold answers a lost half cannot give	none		pass
+judge	reference	frintx and frinta's roundings the cpu suite uses	none		pass
+judge	reference	sqshlu's lanes and saturation the cpu suite uses	none		pass
+judge	reference	fcvtzs and fcvtzu's lanes the cpu suite uses	none		pass
+judge	reference	sm4's inputs are the standard's key, FK and CK	none		pass
+judge	reference	sqrshl and uqrshl lanes worked out by hand	none		pass
+judge	reference	sqdmlal, sqdmlsl and sqdmull lanes worked out by hand	none		pass
+judge	reference	sqrshrn, uqrshrn and sqrshrun scalars worked out by hand	none		pass
+judge	reference	sshl to uqshl lanes worked out by hand	none		pass
+judge	reference	crc32 and crc32c give the standard check values	none		pass
+judge	reference	the header that writes the two index limit words is 0x200205f4	none		pass
+judge	reference	the header of one instanced array draw word is 0x20010485	none		pass
+judge	reference	an inline wait for idle is 0x80000044	none		pass
+judge	reference	six triangle list vertices from vertex 6 are the word 0x40060006	none		pass
+judge	reference	viewport 0's y scale of 32 is the words 0x20010281 0x42000000	none		pass
+judge	reference	viewport 0's clip range of 0.3125 to 0.4375 is the words 0x20020302 0x3ea00000 0x3ee00000	none		pass
+judge	reference	an index limit goes high word first	none		pass
+judge	reference	a draw texture of 16 by 16 at (40, 24) is twelve words from 0x420	none		pass
+judge	reference	a draw texture from texel -2 carries 0xffffe000 as its source x	none		pass
+judge	reference	alpha to coverage with alpha to one is the inline word 0x8011054f	none		pass
+judge	reference	a render enable is 0x20030554, the address high word first, the mode	none		pass
+judge	reference	the tight limit of six 16-bit indices at 0x1000 is 0x100b	none		pass
+judge	reference	each astc block and astcimage picture says its texels are astcenc's where a hash pins them, the specification's otherwise	none		pass
+judge	reference	the reference decodes the void block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the q16 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the q32even block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the q32odd block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the tritw block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the quintw block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the trite block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the quinte block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the part2 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the part3 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the part4 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the dual block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the hdrfirst block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the error block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the infill8 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the infill12 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the grid6x10 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the grid10x6 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the lumdelta block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the contract13 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the part6x5 block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the cutquints block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the cuttrits block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the reserved block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the weightbits block as ARM's decoder does	none		pass
+judge	reference	the reference decodes the dual4 block as ARM's decoder does	none		pass
+judge	reference	a luminance base 0xe7 and offset 0xff run from 0xf9 to a clamped 0xff	none		pass
+judge	reference	RGBA base and offset endpoints with a negative sum swap, blue contracted, alpha with them	none		pass
+judge	reference	a group of quints cut after two values takes its missing bits as nought	none		pass
+judge	reference	the reference decodes the picture's 4x4 blocks to FP16 as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 4x4 blocks to eight bits as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 6x6 blocks to FP16 as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 6x6 blocks to eight bits as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 8x8 blocks to FP16 as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 8x8 blocks to eight bits as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 12x12 blocks to FP16 as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 12x12 blocks to eight bits as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 4x4srgb blocks as ARM's decoder does	none		pass
+judge	reference	the reference decodes the picture's 8x8srgb blocks as ARM's decoder does	none		pass
+judge	reference	the 16-bit texel 0x8101 is 128 from FP16 and 129 the other two ways	none		pass
+judge	reference	4-bit weights 7, 8 and 13 unquantize to 29, 35 and 56	none		pass
+judge	reference	5-bit weights 3 and 21 unquantize to 6 and 44	none		pass
+judge	reference	a 3-level weight is 0, 32 or 64	none		pass
+judge	reference	the 16-bit texel 0x8000 is 128 either way to eight bits	none		pass
+judge	reference	the 16-bit texel 0x7f80 is 127 either way to eight bits	none		pass
+judge	reference	an EAC texel is base * 8 + 4 plus modifier * multiplier * 8, clamped	none		pass
+judge	reference	an EAC multiplier of nought adds the bare modifier	none		pass
+judge	reference	EAC indices run down each column	none		pass
+judge	reference	the 11-bit value 2047 is 255 either way	none		pass
+judge	reference	the ETC2 builders make the blocks the etc2 suite samples	none		pass
+judge	reference	the reference decodes the ETC2 individual block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 differential block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 T block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 H-high block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 H-low block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 planar block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 pta-diff block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 pta-t block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 pta-planar block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 rgba block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 columns block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 H-equal block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 H-green block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 edge-high block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 edge-low block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 planar-bits block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 pta-h block as Mesa does	none		pass
+judge	reference	the reference decodes the ETC2 rgba-flat block as Mesa does	none		pass
+judge	reference	an ETC2 T mode paint colour is base 2 plus the distance, clamped	none		pass
+judge	reference	an ETC2 H mode distance index takes its last bit from the base order	none		pass
+judge	reference	an ETC2 planar block starts from its origin colour	none		pass
+judge	reference	a see-through ETC2 punch-through block has no modifier at index 0	none		pass
+judge	reference	ETC2 RGBA alpha is base plus modifier times multiplier, clamped	none		pass
+judge	reference	ETC2 pixel indices run down the columns	none		pass
+judge	reference	an ETC2 H mode base that is equal is not smaller, and red alone does not order two	none		pass
+judge	reference	an ETC2 second base of 31 or 0 is still inside the range	none		pass
+judge	reference	an ETC2 planar colour of six bits repeats its top two bits below	none		pass
+judge	reference	a see-through ETC2 punch-through H block is transparent at index 2	none		pass
+judge	reference	ETC2 RGBA alpha with a multiplier of nought is its base	none		pass
+judge	reference	an ETC2 block's own bytes sampled as RGBA8 read as an upload of the block	none		pass
+judge	reference	no ETC2 block's decoded colours read as an upload of its bytes	none		pass
+judge	reference	a 4x4 BC4 array's levels are one gob each and a layer is three	none		pass
+judge	reference	a BC4 block one down and one across sits 24 bytes into its gob	none		pass
+judge	reference	a 64x64 BC4 array uses two-gob tiles on level 0 and one-gob tiles below	none		pass
+judge	reference	a solid BC4 block is its value twice and sixteen nought indices	none		pass
+judge	reference	the bcnimage suite's picture is the astcimage suite's	none		pass
+judge	reference	the bcnimage suite's large textures repeat its BC1 and BC7 pictures	none		pass
+judge	reference	the BC1 picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC1 RGB picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC2 picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC3 picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC4 picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC5 picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC6H picture's blocks decode as bcdec 0.985 decodes them	none		pass
+judge	reference	the BC7 picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC7 in every mode picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC1 sRGB picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC2 sRGB picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC3 sRGB picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	the BC7 sRGB picture's blocks decode as Pillow 12.3.0 decodes them	none		pass
+judge	reference	a block of every BC7 mode decodes as Pillow 12.3.0 decodes it	none		pass
+judge	reference	a block of every BC6H mode and reserved code decodes unsigned and signed as bcdec 0.985 decodes it	none		pass
+judge	reference	each rule's BC1 thirds and midpoints are its own numbers	none		pass
+judge	reference	each rule's BC3 alphas are its own numbers	none		pass
+judge	reference	each rule's BC4 weights are its own numbers	none		pass
+judge	reference	a decoded value reaches a UNORM8 target as the nearest byte or the other one beside it	none		pass
+judge	reference	the bcnimage judge: the console's decode exact, other GPUs' and RADV's bound, a block read down its columns or aside wrong	none		pass
+judge	reference	audio: each probe tone fills a frame with whole periods	none		pass
+judge	reference	audio: a sine is read back at its amplitude	none		pass
+judge	reference	audio: a tone reads as nothing at another tone's frequency	none		pass
+judge	reference	audio: two tones mixed read back each at its own level	none		pass
+judge	reference	audio: frames split back into their channels	none		pass
+judge	reference	audio: the limiter rule holds a steady input at its threshold	none		pass
+judge	reference	audio: the limiter rule brings a sine to the threshold times pi over two	none		pass
+judge	reference	audio: the listening signals stay inside their level and start at rest	none		pass
+judge	reference	audio: the hiss is white noise with its low end taken off	none		pass
+judge	reference	audio: the sweep starts and ends at its frequencies	none		pass
+judge	reference	audio: the conversion tables' formula gives the renderer's values	none		pass
+judge	reference	audio: a tone keeps the level the conversion's table gives it	none		pass
+judge	reference	audio: the two-step reciprocal's estimate and its steps	none		pass
+judge	reference	audio: mode 0's two answers are the rule's level and the two-step one	none		pass
+judge	reference	vic: the BT.601 colours, truncated and rounded, are the table asked for	none		pass
+judge	reference	vic: the shift before the constant gives 128s, after it 255, 26, 255	none		pass
+judge	reference	vic: the soft clamp at 64..940 holds white at 235 and black at 16	none		pass
+judge	reference	vic: the passthrough job's structure holds the words vic40.h's layout gives	none		pass
+judge	reference	vic: every case packs the structures tools/vic-expect.py packs	none		pass
+judge	reference	vic: a one-slot job's command words are tools/vic-expect.py's	none		pass
+judge	reference	vic: two slots and an NV12 output add their methods as the script does	none		pass
+judge	reference	vic: vic_passthrough expects what the script expects	none		pass
+judge	reference	vic: vic_chroma_order expects what the script expects	none		pass
+judge	reference	vic: vic_order_argb expects what the script expects	none		pass
+judge	reference	vic: vic_order_x8 expects what the script expects	none		pass
+judge	reference	vic: vic_matrix_601 expects what the script expects	none		pass
+judge	reference	vic: vic_matrix_shift expects what the script expects	none		pass
+judge	reference	vic: vic_soft_clamp expects what the script expects	none		pass
+judge	reference	vic: vic_clamp_nomatrix expects what the script expects	none		pass
+judge	reference	vic: vic_alpha_opaque expects what the script expects	none		pass
+judge	reference	vic: vic_planar_alpha expects what the script expects	none		pass
+judge	reference	vic: vic_target_clip expects what the script expects	none		pass
+judge	reference	vic: vic_target_clip_matrix expects what the script expects	none		pass
+judge	reference	vic: vic_target_odd expects what the script expects	none		pass
+judge	reference	vic: vic_background expects what the script expects	none		pass
+judge	reference	vic: vic_background_ring expects what the script expects	none		pass
+judge	reference	vic: vic_source_crop expects what the script expects	none		pass
+judge	reference	vic: vic_two_slots expects what the script expects	none		pass
+judge	reference	vic: vic_pitch expects what the script expects	none		pass
+judge	reference	vic: vic_nv12_out expects what the script expects	none		pass
+judge	reference	vic: the judge passes each case's own model under each of its answers	none		pass
+judge	reference	vic: a pass says which answers fit, and either where both do	none		pass
+judge	reference	vic: a failure names the first wrong byte, or that nothing was written	none		pass
+judge	reference	vic: the run's note adds up the answers and names a disagreement	none		pass
+judge	reference	pad: sixteen buttons are asked for, each once and by one bit	none		pass
+judge	reference	pad: the controller answers first, the style case after every button	none		pass
+judge	reference	pad: the bits are named low first, and a short buffer stays whole	none		pass
+judge	reference	pad: the styles and the ids are named as the service names them	none		pass
+judge	reference	pad: a press is what goes down in its first tenth of a second	none		pass
+judge	reference	pad: a button pressed again counts, and the window closes on time	none		pass
+judge	reference	pad: a stick direction is not a press, and nothing for 10 s times out	none		pass
+judge	reference	pad: up answers yes, down no, both or neither nothing	none		pass
+judge	reference	pad: a stick's distance is the integer square root	none		pass
+judge	reference	pad: sticks at rest pass only at nought	none		pass
+judge	reference	pad: a stick's edge is full scale within 2%, and its shape is named	none		pass
+judge	reference	pad: player 1 with the full key style passes, and nothing else does	none		pass
+judge	reference	pad: every connected slot needs a style, and one must be connected	none		pass
+judge	reference	pad: each controller's press is the slots that went down together	none		pass
+judge	reference	touch: the screen answers, then four corners and the middle, two fingers, the drag and its lift	none		pass
+judge	reference	touch: a prompt waits out a finger already down, then takes the next tap	none		pass
+judge	reference	touch: the first prompt tells a touch from a docked console, a silent screen and nobody there	none		pass
+judge	reference	touch: a tap passes within 48 pixels of its target, judged where it lifted	none		pass
+judge	reference	touch: two fingers need two ids, and a drag one finger, one id, going right	none		pass
+judge	reference	touch: a lifted finger is followed by states with no touch for half a second	none		pass
+judge	reference	touch: the note gives every touch's diameter and angle range and the ids	none		pass
+judge	reference	md5: RFC 1321's "" whole and in pieces	none		pass
+judge	reference	md5: RFC 1321's "a" whole and in pieces	none		pass
+judge	reference	md5: RFC 1321's "abc" whole and in pieces	none		pass
+judge	reference	md5: RFC 1321's "message digest" whole and in pieces	none		pass
+judge	reference	md5: RFC 1321's "abcdefghijklmnopqrstuvwx..." whole and in pieces	none		pass
+judge	reference	md5: RFC 1321's "ABCDEFGHIJKLMNOPQRSTUVWX..." whole and in pieces	none		pass
+judge	reference	md5: RFC 1321's "123456789012345678901234..." whole and in pieces	none		pass
+judge	reference	md5: a million a's	none		pass
+judge	reference	vp9: every job fits the buffer and its surface is the setup's	none		pass
+judge	reference	vp9: the patches rebuild the tables tools/vp9-jobs.py wrote	none		pass
+judge	reference	vp9: surfaces are rows of 64 bytes, heights of 32, chroma after luma	none		pass
+judge	reference	vp9: two cases are built both ways, the others once	none		pass
+judge	reference	vp9: the B forms change only LastShowFrame, or the chroma deltas	none		pass
+judge	reference	vp9: a job's command words, word by word	none		pass
+judge	reference	vp9: the next job reads what the one before wrote	none		pass
+judge	reference	vp9: command words that do not fit are none	none		pass
+judge	reference	vp9: surfaces are read as nvtegra's copy walks them	none		pass
+judge	reference	vp9: a picture written block linear reads back as its planes' MD5s	none		pass
+judge	reference	vp9: a case's line counts its images and names the first wrong one	none		pass
+judge	reference	vp9: two forms say which decodes, and the note adds the cases up	none		pass
+judge	reference	sched: a step keeps its first place and time, and one not taken comes last	none		pass
+judge	reference	sched: inheritance passes on the console's order and names what stalled	none		pass
+judge	reference	sched: the chain passes when its end runs at 44, and fails one level deep	none		pass
+judge	reference	sched: preemption gives the time the core changed hands, or that it never did	none		pass
+judge	reference	sched: the owner's drop back is read from the order, and Q1 from its priority	none		pass
+judge	reference	sched: migration passes on an idle core and fails behind the spinner	none		pass
+judge	reference	sched: svcSleepThread(0) must keep the core, and the cores answer Q2 and Q3	none		pass
+judge	reference	sched: a better thread started on the caller's core must run before the call returns	none		pass
+judge	reference	sched: a case that could not run says why, and the note adds the cases up	none		pass
+judge	reference	binder: both of reden's layouts pass, and a history must be newest first	none		pass
+judge	reference	binder: a reply in no known layout fails with its bytes	none		pass
+judge	reference	binder: the cases run with no frame, 3 and 10, asking for nought, 8 and 8	none		pass
+judge	reference	blit2d: the source and the filled destination are the script's	none		pass
+judge	reference	blit2d: every case under every answer is the image the script works out	none		pass
+judge	reference	blit2d: the 2D engine's words are the script's, from NVIDIA's offsets	none		pass
+judge	reference	blit2d: a case passes on any answer's image and its line names the answers	none		pass
+judge	reference	blit2d: the copy kept in a cache fails on the raw read, with both named	none		pass
+judge	reference	blit2d: a write outside the window and a third rule fail with their texels	none		pass
+judge	reference	blit2d: the note says Q1 and Q2 from passing cases, else from the copies	none		pass
+judge	reference	scene: the four quarters, the hidden quad and the moved square are where the scene's description puts them	exact		pass
+judge	reference	scene: no two of its colours and texels are alike, and a wrong pixel is named by the part it shows	exact		pass
+judge	reference	mandel: the grid's counts are the ones unbounded integers give	exact		pass
+judge	reference	mandel: the picture is the bars painted from the furthest row to the nearest	exact		pass
+judge	reference	service: every case is under a suite of the service family, once	none		pass
+judge	reference	service: hwopus passes 24 decoders and the 25th refused out of decoders	none		pass
+judge	reference	service: a closed decoder passes only when the next one opens	none		pass
+judge	reference	service: am passes a save size that reads back as ExtendSaveData asked	none		pass
+judge	reference	service: fsp passes a temporary storage whose last marker is gone	none		pass
+judge	reference	service: account passes 52 answering what 51 answers	none		pass
+judge	reference	service: ldn passes a monitor that comes and takes this process	none		pass
+judge	reference	service: ldn passes each step's state, and None or Error outside them	none		pass
+judge	reference	service: ldn passes an event signaled when a network comes and goes	none		pass
+judge	reference	service: ldn passes every command out of its state refused as BadState	none		pass
+judge	reference	service: ldn passes the network asked, with this console as node 0	none		pass
+judge	reference	service: ldn passes node 0's connection read once, into one to eight	none		pass
+judge	reference	service: ldn passes the address in host order and the network's config	none		pass
+judge	reference	service: ldn passes advertise data of 384 carried and 385 refused	none		pass
+judge	reference	service: ldn passes a station with nothing near and nothing to join	none		pass
+judge	reference	service: set passes reden's language codes and fails what strays from them	none		pass
+judge	reference	service: csrng passes two buffers written whole and apart	none		pass
+judge	reference	service: nfp passes 25 answering what 3 answers	none		pass
+judge	reference	service: aoc passes an empty end and no record past it	none		pass
+judge	reference	service: aoc passes none listed, lists that fit their room and the base id	none		pass
+judge	reference	service: aoc passes a prepare of a missing index answered with success	none		pass
+judge	reference	service: time passes a user clock its context's offset past steady	none		pass
+judge	reference	service: time passes a steady clock one or two seconds on	none		pass
+judge	reference	service: time passes the epoch and the known time dated under UTC	none		pass
+judge	reference	service: time passes ToPosixTime giving the known time back	none		pass
+judge	reference	service: time passes the device's rule dating as the service's own	none		pass
+judge	reference	service: pl passes six loaded fonts behind the decrypted magic	none		pass
+judge	reference	service: pl passes the six in order of priority, each as told	none		pass
+judge	reference	service: profile passes one base twice, of the user, by a name	none		pass
+judge	reference	service: profile passes a 256x256 JPEG of the size told	none		pass
+judge	reference	service: profile passes the user found and nobody made up	none		pass
+judge	reference	service: am-state passes a mode with its own resolution	none		pass
+judge	reference	service: am-state passes an application in focus	none		pass
+judge	reference	service: am-state passes message 95 after 130	none		pass
+judge	reference	service: am-state passes 3D VR mode on, then off	none		pass
+judge	reference	service: am-state passes the region Global	none		pass
+judge	reference	service: am-self passes a setting read back as set	none		pass
+judge	reference	service: am-functions passes a desired language set lists	none		pass
+judge	reference	service: am-functions passes every start event handed out	none		pass
+judge	reference	service: am-functions passes two empty channels refused as empty	none		pass
+judge	reference	service: auddev passes the active output among those listed	none		pass
+judge	reference	service: auddev passes a volume read back as set	none		pass
+judge	reference	service: fsdir passes a directory renamed with what it holds	none		pass
+judge	reference	service: fsdir passes the one file listed once	none		pass
+judge	reference	service: fsdir passes a directory gone with what it held	none		pass
+judge	reference	service: am-audio passes volumes read back as set	none		pass
+judge	reference	service: am-channel passes a user channel that keeps what is unpopped	none		pass
+judge	reference	service: am-storage passes a storage that keeps its size and its end	none		pass
+judge	reference	service: mii passes the six default Miis	none		pass
+judge	reference	service: am-mode passes VR mode as turned and a normal boot	none		pass
+judge	reference	service: bsd-local passes the answers of a BSD stack	none		pass
+judge	reference	service: sm's refusal of a bad name passes 0xc15 alone	none		pass
+judge	reference	service: ipc passes the controller's answers and a Close	none		pass
+judge	reference	service: hid passes npad entries doubled and one apart	none		pass
+judge	reference	service: time-snap passes a snapshot of the user clock and its span	none		pass
+judge	reference	service: vi passes the default display, the scaling table and the rounding	none		pass
+judge	reference	service: renderer passes its parameters and two settings kept	none		pass
+judge	reference	service: ngc passes a clean name found clean and given back	none		pass
+judge	reference	service: ngc in hooks mode passes a clean name found clean and left as it was	none		pass
+judge	reference	service: apm passes a configuration kept per mode and the boost mode's	none		pass
+judge	reference	service: am-lock passes a lock taken, held and freed, and its event	none		pass
+judge	reference	service: set-sys passes settings read back as set and flags put back	none		pass
+judge	reference	service: time-zone passes names listed, the location and a date back	none		pass
+judge	reference	service: time-perm passes every write time:u asks refused	none		pass
+judge	reference	service: time-perm in hooks mode passes the SDK's clock setters refused	none		pass
+judge	reference	service: audout passes one output opened, buffers held and given back	none		pass
+judge	reference	service: hwopus through the SDK passes 24 decoders and the 25th OutOfResource	none		pass
+judge	reference	service: a silence packet passes only as 960 samples of nought a channel	none		pass
+judge	reference	service: audin passes none or each named, inside the room given	none		pass
+judge	reference	service: pctl passes only nothing restricted, communication free, level 0	none		pass
+judge	reference	service: fs-file passes files resized, renamed, cleaned, dated and space	none		pass
+judge	reference	service: acc-app passes every user qualified and a thumbnail checked	none		pass
+judge	reference	service: sdk passes a tail call that reaches what a call reaches	none		pass
+judge	reference	service: renderer passes a renderer stopped, started and stopped	none		pass
+judge	reference	game: the world steps and bounces as worked out by hand	none		pass
+judge	reference	game: each frame's fill leaves the nearest quad, which is not the last drawn	none		pass
+judge	reference	game: a frame's image has the texture, the fill and the cells where they belong	none		pass
+judge	reference	game: a quarter's hash is FNV-1a over its pixels, row by row	none		pass
+judge	reference	game: the file thread reads the whole file in 1024 frames, each chunk's hash the pattern's	none		pass
+judge	reference	game: frame times sum up to a mean, a 99th percentile, the longest and the hitches	none		pass
+judge	reference	game: the audio thread stops once its tone settled, or 5000 ms after the frames	none		pass
+judge	reference	game: the timed cases carry each measure past the warm-up, in order	none		pass
+judge	reference	game: the timing notes say the warm-up, each measure and the hitches by number	none		pass
+judge	reference	game: the work note says each frame's draws, dispatches and submissions, the time a draw, and the thread's counted time	none		pass
+judge	reference	wimsy: the model's turn is the true sine and cosine to 2^-24, in whole numbers	none		pass
+judge	reference	wimsy: a run's judged frames are its first, its quarters and its last, along a path that ends with the run	none		pass
+judge	reference	wimsy: the sprite is the model seen from the front, the drawing's colours where the drawing has them	none		pass
+judge	reference	wimsy: sprites cover one another in order, mirrored, doubled and cut by the target's edges	none		pass
+judge	reference	wimsy: level 0's frames are held bit for bit, and one a frame late, a pixel aside or a byte off is refused	none		pass
+judge	reference	wimsy: the model's transform puts her middle in the target's, the camera where the path says, and nothing nearer than it sees	none		pass
+judge	reference	wimsy: the machine that draws level 1 as asked is inside the reference's ranges, near and far	none		pass
+judge	reference	wimsy: level 1 drawn with one sample, no depth test, no light, a frame late, a pixel aside or not at all is refused	none		pass
+judge	reference	wimsy: level 2's world, view and textures are where and what worked out by hand	none		pass
+judge	reference	wimsy: level 2 as asked passes near and far, and the wrong level of detail, no depth bias, no depth test or 16 bits of depth a	none		pass
+judge	reference	wimsy: the heavy levels' crowd, their floors' ASTC blocks, and the machine that draws them as asked	none		pass
+judge	reference	wimsy: the heavy levels' hills and grass, from their seeds, and the machines without them refused	none		pass
+judge	reference	wimsy: the heavy levels' smoke, its puffs by seed and frame, and the machines without it or with it over everything refused	none		pass
+judge	reference	wimsy: the heavy levels' walls: the screens of what a compute program stores, a chain of targets comes to and the processor lo	none		pass
+judge	reference	wimsy: the game level's crowd, its world, its drawings' textures, and the machine that draws it as asked	none		pass
+judge	reference	wimsy: the game level's shape: its keys' words, the line, the names' tag, a model's draws, a small crowd	none		pass
+judge	reference	wimsy: what a line says of a verdict	none		pass
+judge	reference	wimsy: a frame drawn and judged on every core is the frame one thread draws and judges	none	unavailable	skip
+judge	reference	a demo's times leave the warm-up out and carry the frames asked for	none		pass
+judge	reference	a fractal frame's uniform block is laid out as both programs read it	none		pass
+judge	reference	the zooms go in for 600 frames, back out and in again, the palette turning	none		pass
+judge	reference	every frame of both zooms keeps neighbouring pixels 16 floats apart	none		pass
+judge	reference	the iteration counts escapes worked out by hand	none		pass
+judge	reference	a count's colour is the turned palette's, black where it never escaped	none		pass
+judge	reference	fluid: the script's jets and bursts at frames 0, 60, 71, 72, 180 and 240, worked out by hand	none		pass
+judge	reference	fluid: the splat, divergence, Jacobi, gradient and advection passes on fields made to order, worked out by hand	none		pass
+judge	reference	fluid: a 16 by 9 run of 64 frames gives the pinned bits, and the fused rounding others within the early budget	none		pass
+judge	reference	fluid: the frames a run of 1, 2, 64, 100, 600 and 36000 frames judges, on each level	none		pass
+judge	reference	fluid: the aliasing level's shifts and storage words, and a frame's fields handed to the next, on frames made to order	none		pass
+judge	reference	fluid: the comparison's budgets, a NaN and an infinity, and the sanity of fields made to order	none		pass
+judge	reference	fluid: the judge on eleven machines made to order, each wrong in one way, fails the checks that way reaches and no other	none		pass
+judge	reference	the FM synthesizer's log-sine and exponential tables read a sine within 8 of 4095 sin, halving each octave	none		pass
+judge	reference	the chip's eight waveforms hold their peaks and silences	none		pass
+judge	reference	a note's phase step: A4 at 440 Hz, every note within a cent of equal temperament	none		pass
+judge	reference	the envelope's attack and decay keep the OPL's rates, within 1% to 3%	none		pass
+judge	reference	every voice a score names is a patch the synthesizer has, the drums at their notes, and the right chip 4.7 cents above the lef	none		pass
+judge	reference	every note 32 seeds compose of each track is in its key, the pads on the bar's chord, the lead in range and on the chord at th	none		pass
+judge	reference	each seed composes a song of its own, 64 seeds 64 first passes, a seed twice the same; the intro only on the first pass	none		pass
+judge	reference	each channel plays its part: the kit on one channel, the echo the lead's notes late and softer, the double and the harmony whe	none		pass
+judge	reference	tex8k's textures are tried with no vram word or 4096 MiB, and with less say what the machine has	none		pass
+judge	reference	tex8k's BC7 mode 6 blocks are the bytes and texels Pillow decodes	exact		pass
+judge	reference	tex8k's BC1 blocks are one colour, the bytes and texels Pillow decodes	exact		pass
+judge	reference	tex8k's BC1 takes either way a five or six bit code becomes eight	exact		pass
+judge	reference	tex8k's RGBA8 texels are their place and salt, filled a word at a time	exact		pass
+judge	reference	tex8k's ASTC texels are the picture's, from the block their tile shifts in	exact		pass
+judge	reference	tex8k's BC7 bound a region is the worst texel measured there	exact		pass
+judge	reference	tex8k's ASTC tiles and frames take other blocks of the picture	exact		pass
+judge	reference	tex8k's regions, levels, samples and copy-out sit where its judge says	none		pass
+judge	reference	tex8k's many textures each fill a cell, every texel apart from the others'	none		pass
+judge	reference	tex8k's raw copies into the BC7 texture cover the blocks its judge expects	none		pass
+judge	reference	tex8k's percentile is numpy's and its distance the worst channel's	exact		pass
+judge	reference	points of size 1, 3, 4 and 8 cover their squares of pixels	none		pass
+judge	reference	the fixed suite's points put no pixel centre on an edge	none		pass
+judge	reference	a rectangle lands where each viewport of the fixed suite puts it	none		pass
+judge	reference	a counter clockwise triangle's face under each viewport of the fixed suite	none		pass
+judge	reference	z of -1, -0.5, 0 and 0.5 are depths 0, 0.25, 0.5 and 0.75 from minus one	none		pass
+judge	reference	depth bounds keep a stored 0.5 at either end and reject it outside	none		pass
+judge	reference	with the clamp off a primitive past a depth plane is clipped, with it on kept	none		pass
+judge	reference	the clamp off holds 1.5, 0.875 and -0.5 to 1, 0.875 and 0; the clamp on holds 1.5, 0.125 and 0.375 to 0.5, 0.25 and 0.375	none		pass
+judge	reference	an alpha of 0.5 at three references tells the eight alpha tests apart	none		pass
+judge	reference	the alpha tests' names read as the fixed suite's cases do	none		pass
+judge	reference	the standard four samples sit at (6,2) (14,6) (2,10) (10,14) sixteenths	none		pass
+judge	reference	a rectangle to a pixel's centre covers 0x5 of the standard four	none		pass
+judge	reference	a rectangle to a pixel's centre covers 0x2 of the standard two	none		pass
+judge	reference	a rectangle to a pixel's centre covers 0x3a of the standard eight	none		pass
+judge	reference	a rectangle past a pixel covers every one of eight	none		pass
+judge	reference	every sample at the centre leaves a pixel cut a quarter in uncovered	none		pass
+judge	reference	the standard four put sample 2 inside a pixel cut a quarter in	none		pass
+judge	reference	the coverage suite's own four split a pixel at its centre as 0x3	none		pass
+judge	reference	the grid pattern splits even columns as 0x3 and odd ones as 0xc in both rows	none		pass
+judge	reference	a quarter, a half, three quarters and all read table entries 3, 7, 11, 15	none		pass
+judge	reference	every modulated channel is a whole byte with room under an eight bit factor	none		pass
+judge	reference	half of 0xa0 is 0x50 and half of 0x81 is refused	none		pass
+judge	reference	the eight stencil compares pass the three bands in eight different ways	none		pass
+judge	reference	each stencil op leaves its own byte at 0xa5 and at 0x5a	none		pass
+judge	reference	incr stops at 0xff and incr_wrap goes to nought; decr stops at nought and decr_wrap goes to 0xff	none		pass
+judge	reference	inverting 0x0f through the write mask 0xf0 gives 0xff	none		pass
+judge	reference	0x3a equals 0x5a under the compare mask 0x1f and not without it	none		pass
+judge	reference	gradients of one, two, four and eight texels give lambdas 0 to 3 exactly	none		pass
+judge	reference	one texel along x and four along y give lambda 2	none		pass
+judge	reference	nearest mip filtering keeps level 0 up to lambda one half and stops at the last level	none		pass
+judge	reference	13/32 lands at least 3/16 of a texel from a boundary on every level	none		pass
+judge	reference	an offset in a level's own texels reads another texel than one in level nought's on levels 1 to 3	none		pass
+judge	reference	lambda 1.25 blends level 1's 1019 and level 2's 2001 to 1264.5, a float exactly	none		pass
+judge	reference	lists, strips, fans, quads, quad strips and polygons make the triangles and provoking vertices OpenGL's table gives	none		pass
+judge	reference	line loops close, line strips do not, and quads and polygons drawn as lines show their outlines alone	none		pass
+judge	reference	an index list splits at its restart index, and indexed triangles add the vertex offset	none		pass
+judge	reference	the topology suite's quads, quad strip, polygon and fan cover exactly their rectangles	none		pass
+judge	reference	every edge where the topology suite's colour changes keeps a twentieth of a pixel from every pixel centre	none		pass
+judge	reference	a line loop's closing side is judged drawn, a line strip's clear, and a quad's diagonal clear when drawn as lines	none		pass
+judge	reference	a missed restart in the topology suite's strips and fans draws pixels the cases judge clear	none		pass
+judge	reference	the copy suite's pictures give every texel a value of its own, and the full texels every combination of nought and full	none		pass
+judge	reference	the copy suite's channels of nought and full become the bytes each format holds them in	none		pass
+judge	reference	a flipped, layered, scaled or padded copy puts each texel where worked out by hand	none		pass
+judge	reference	the vertex suite's layouts give hand-worked floats and its vertices read where worked out by hand	none		pass
+judge	reference	the svc suite's kernel results are the codes the console returns	none		pass
+judge	reference	an svc case's line names a kernel result and gives a code it does not know	none		pass
+judge	reference	frint's roundings of a single worked out by hand	none		pass
+judge	reference	the estimate tables and the unsigned estimates give hand-worked values	none		pass
+judge	reference	frecpe, frsqrte and frecpx give hand-worked singles and flags	none		pass
+judge	reference	half precision under AHP and DN gives hand-worked values and flags	none		pass
+judge	reference	fmax, fmin, fmaxnm and fminnm order hand-worked NaNs and noughts	none		pass
+judge	reference	pace: the middle, the ends, the hundredths and the scatter of a case's samples	none		pass
+judge	reference	pace: a product past 64 bits divides whole, and a window's work gives its time and its rate	none		pass
+judge	reference	pace: the number a line carries and the sentence beside it	none		pass
+judge	reference	pace: the integer loop leaves the sums worked out apart	none		pass
+judge	reference	pace: the floating point loop leaves the sums worked out apart	none		pass
+judge	reference	pace: the vector loop leaves the sums worked out apart	none		pass
+judge	reference	pace: the memory walk reads every slot once before it is back at its start	none		pass
+judge	reference	pace-code: the four integer chains kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the umulh and madd kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the udiv and sdiv kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the calls kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the indirect calls kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the switch kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the branches kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the table kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the fsqrt and fdiv kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the bytes kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the crc32 kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the aes kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the sha256 kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the exclusive kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the core kernel leaves the answers worked out apart	none		pass
+judge	reference	pace-code: the vector of singles kernel leaves the answers worked out apart	none		pass
+judge	reference	libc: the tied sort hands over ids 0 to 15, four to a key, marks from 0xa0	none		pass
+judge	reference	libc: the tied sort judge takes the ties in any order and refuses a torn, lost or unsorted record	none		pass
+judge	reference	clocks: a rate is written whole, or to four places, or as no reference	none		pass
+judge	reference	clocks: a counter narrower than 64 bits moves forward across its wrap, and a count that comes back lower is a step back	none		pass
+judge	reference	clocks: the step judge takes a counter's step from fast and slow reads, and refuses a coarse, still or backward one	none		pass
+judge	reference	clocks: a blank's length is fitted over every edge, so a late last edge moves it less than end to end	none		pass
+judge	reference	clocks: the rate judge holds sources and blanks to 500 parts in a million, and a rate no document gives is unreferenced	none		pass
+judge	reference	clocks: sources agree over a stretch, one on another clock or speed does not; a reported rate is the documented one	none		pass
+judge	reference	clocks: a clock in coarse steps is held to 500 parts in a million and a step's share of its count	none		pass
+judge	reference	clocks: the sleep judge refuses a try that ends early and a middle try 2 ms late, and takes one late try	none		pass
+judge	reference	clocks: the date judge takes a second at a time with the first source, and refuses another speed, a jump or a step back	none		pass
+judge	reference	gbavideo: the line and flag judges pass the GBA's frames and refuse five wrong ones, each with its sentence	none		pass
+judge	reference	gbavideo: the frame judge takes 280896 cycles within 128 and refuses lines of 1228 cycles	none		pass
+judge	reference	gbavideo: the interrupt judges take one a line and one a frame on its line, and refuse one late, one more and one lost	none		pass
+judge	reference	gbavideo: the memory judges take the GBA's byte rule and mirrors, and refuse a lone byte, OAM taking one and a lost store	none		pass
+judge	reference	autotests: a float's decimal after its 8 hex digits is left out, any other kept	none		pass
+judge	reference	autotests: lines alike but for CRLF and floats' decimals are the same; other decimals count	none		pass
+judge	reference	autotests: a different bit, an early end and a longer output are named at their line	none		pass
+judge	reference	spu: every instruction's rows and every branch's conditions give what tools/spu-expect.py works out apart	none		pass
+judge	reference	spu: the reference gives each instruction's answer worked out by hand from its page	none		pass
+judge	reference	spu: the rows judge takes the instruction set's answers and refuses five wrong rules, each at its first row	none		pass
+judge	reference	spu: the branches judge takes the SPU's landings, links and conditions and refuses six wrong ones	none		pass
+judge	reference	spu: the halts judge takes an SPU that went past every halt and names the one a stopped SPU was at	none		pass
+cpu	cpu	clz counts each of sixteen 8-bit lanes	exact		pass
+cpu	cpu	clz counts each of eight 16-bit lanes	exact		pass
+cpu	cpu	clz counts each of four 32-bit lanes	exact		pass
+cpu	cpu	sdiv and udiv by zero give zero, 32 and 64 bits	exact		pass
+cpu	cpu	frintx rounds to nearest even and raises inexact	exact		pass
+cpu	cpu	frinta rounds halfway cases away from zero	exact		pass
+cpu	cpu	sqshlu saturates 8, 16 and 64-bit lanes and sets QC	exact		pass
+cpu	cpu	fcvtzs and fcvtzu with 64 fraction bits scale by 2^64	exact		pass
+cpu	cpu	sm4ekey and sm4e give the SM4 standard's worked example	none	banned	skip
+cpu	cpu	48 new straight-line blocks with 33 live registers leave the state worked out apart	exact		pass
+cpu	cpu	sqrshl and uqrshl round, shift and saturate lanes of every width	exact		pass
+cpu	cpu	sqdmlal, sqdmlsl and sqdmull double, accumulate and saturate	exact		pass
+cpu	cpu	sqrshrn, uqrshrn and sqrshrun round and narrow scalars	exact		pass
+cpu	cpu	frecpe gives the Arm ARM's reciprocal estimate of singles of every class, flags too	exact		pass
+cpu	cpu	frsqrte gives the reciprocal square root estimate of singles of every class, flags too	exact		pass
+cpu	cpu	urecpe and ursqrte give the unsigned estimates, and all ones below their range	exact		pass
+cpu	cpu	frecpx gives the reciprocal exponent, the largest for noughts and denormals	exact		pass
+cpu	cpu	fcvtn and fcvtl with AHP take exponent 31 as a number and saturate past 131008	exact		pass
+cpu	cpu	fcvtn keeps a NaN's payload's top bits, and gives the default NaN with DN set	exact		pass
+cpu	cpu	fmax, fmin, fmaxnm and fminnm order NaNs, noughts and denormals as the Arm ARM does	exact		pass
+cpu	cpu	sshl and ushl shift lanes of every width by a signed byte	exact		pass
+cpu	cpu	srshl and urshl round lanes of every width shifted right	exact		pass
+cpu	cpu	sqshl and uqshl by a register saturate every width and set QC	exact		pass
+cpu	cpu	crc32b, h, w and x update four accumulators bit for bit	exact		pass
+cpu	cpu	crc32cb, h, w and x update four accumulators with the Castagnoli polynomial	exact		pass
+cpu	cpu	frintn, frintp, frintm, frintz and frinta round sixteen singles each their own way	exact		pass
+cpu	cpu	frinti rounds by each of FPCR's four modes and raises nothing	exact		pass
+cpu	cpu	frintx rounds by each of FPCR's four modes and raises inexact where it rounds	exact		pass
+cpu	cpu	fmadd and fmsub round once, keep exact results exact and do not overflow midway	exact		pass
+cpu	cpu	fmadd gives the default NaN for nought times infinity plus a quiet NaN	exact		pass
+cpu	cpu	fcmeq, fcmge and fcmgt mask NaN lanes false and raise invalid as each compare must	exact		pass
+cpu	cpu	fadd, fsub, fmul and fdiv keep NaN payloads and nought's sign lane by lane and raise their flags	exact		pass
+cpu	cpu	a NaN stored from a b, h, s, d or q register keeps its bits and touches no other byte	exact		pass
+cpu	cpu	ldxp and stxp swap a 128-bit pair	exact		pass
+cpu	cpu	stxp after clrex fails and leaves the pair	exact		pass
+cpu	cpu	cntfrq_el0 says 19.2 MHz and 100 ms asleep counts at that rate	position		pass
+cpu	cpu	mrs cntvct_el0 reads a virtual count that moves with the physical one	exact		pass
+cpu	cpu	mrs daif reads nothing outside the four interrupt mask bits	none	banned	skip
+maxwell	nvn	a scene of five draws through deko3d holds what the processor works out	exact		pass
+maxwell	nvn	the same scene through the layer's own NVN functions holds what the processor works out	exact		pass
+maxwell	nvn	a texture drawn past its edges through deko3d repeats, mirrors, holds its edge and shows its border	exact		pass
+maxwell	nvn	the same texture past its edges through the layer's own NVN functions does the same	exact		pass
+maxwell	nvn	four quads drawn through deko3d by indices of one, two and four bytes and a base vertex are each in its quarter	exact		pass
+maxwell	nvn	the same four indexed quads through the layer's own NVN functions are each in its quarter	exact		pass
+maxwell	nvn	the scene of five draws bound through the layer's own calls that take several holds what the processor works out	exact		pass
+maxwell	nvn	the scene of five draws bound through the layer's own deferred calls holds what the processor works out	exact		pass
+maxwell	nvn	four quads drawn through deko3d from one uniform buffer updated before each are each its own colour	exact		pass
+maxwell	nvn	the same four quads of an updated uniform buffer through the layer's own NVN functions are each its own colour	exact		pass
+maxwell	nvn	eight instances of a quad drawn through deko3d, by instanced draws and by draws that read their numbers, are each in its cell	exact		pass
+maxwell	nvn	the same eight instances through the layer's own NVN functions are each in its cell	exact		pass
+maxwell	nvn	draws that read their numbers through deko3d, in the forms a runtime has to convert, each leave their cell green	exact		pass
+maxwell	nvn	the same draws that read their numbers through the layer's own NVN functions each leave their cell green	exact		pass
+maxwell	nvn	a texture drawn with no program through deko3d fills its quarter, four pixels a texel	exact		pass
+maxwell	nvn	the same texture drawn with no program through the layer's own NVN functions fills its quarter	exact		pass
+maxwell	nvn	what a capture took of two draws through deko3d, drawn again as twelve vertices, is the two a row down	exact		pass
+maxwell	nvn	the same capture of two draws through the layer's own NVN functions, drawn again as twelve vertices, is the two a row down	exact		pass
+maxwell	nvn	what a capture took of two draws, paused for a third between them, is drawn again a row down through deko3d	exact		fail
+maxwell	nvn	the same paused capture is drawn again a row down through the layer's own NVN functions	exact		fail
+maxwell	nvn	the same paused capture into a buffer bound by the layer's call that takes several is drawn again a row down	exact		fail
+maxwell	nvn	the samples counter reports a quad's 256 pixels and none after a reset, through the layer's own NVN functions	exact		pass
+maxwell	nvn	two values a list reports are in memory once it has run, through the layer's own NVN functions	exact		pass
+maxwell	nvn	two timestamp reports hold no count and times between the device's clock before and after, through the layer's own NVN functio	exact		pass
+maxwell	nvn	a timestamp report's word is the graphics unit's ticks, 384 every 625 nanoseconds, through the layer's own NVN functions	exact		pass
+maxwell	nvn	the render enable draws under on and under a condition that holds and skips the rest, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a command buffer's memory used and free come to what it was given, and draws take some, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a list out of command memory asks the program's callback and draws on, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a list called from another and a list copied into it draw their cells, through the layer's own NVN functions	exact		pass
+maxwell	nvn	clears of an unsigned and a signed integer target hold the integers given, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a clear of a texture that is no target reaches its region and its mask's channels, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a range of a buffer cleared to a word holds it, and nothing beside the range, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a command buffer gives back the copy strides it was set, through the layer's own NVN functions	exact		pass
+maxwell	nvn	targets discarded, then cleared and drawn, hold the clear and the draw, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a scissor and a viewport set by number bound and place a quad, through the layer's own NVN functions	exact		pass
+maxwell	nvn	depth ranges move a quad across the depth test and depth bounds test the target's depth, through the layer's own NVN functions	exact		fail
+maxwell	nvn	the rasterizer discards, clamps depth and takes a flat colour from the provoking vertex, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a point of sixteen pixels fills its cell, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a strip with a restart index is two quads, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a viewport swizzle of x and y turns a quad about the diagonal, through the layer's own NVN functions	exact		pass
+maxwell	nvn	draws around the tiled cache's actions are as without them, through the layer's own NVN functions	exact		pass
+maxwell	nvn	the alpha test's reference and the blend colour a list sets decide two draws each, through the layer's own NVN functions	exact		pass
+maxwell	nvn	the stencil's reference, compare mask and write mask a list sets decide what is drawn, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a sample mask without the first sample draws nothing, and a clamp holds a polygon offset, through the layer's own NVN function	exact		pass
+maxwell	nvn	draws under five hints to the graphics unit are as without them, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a program whose sample shading is its code's draws and asks for no subtile, through the layer's own NVN functions	exact		pass
+maxwell	nvn	draws after subroutines chosen for a program with no linkage map are as without them, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a cleared target of four samples resolves into its colour by each of the four downsamples, through the layer's own NVN functio	exact		pass
+maxwell	nvn	depth tested draws around a depth target's resolve and its culling data's save and restore are as without them, through the la	exact		pass
+maxwell	nvn	conservative rasterization draws every pixel a quad touches, through the layer's own NVN functions	exact		fail
+maxwell	nvn	a conservative quad dilated by half a pixel reaches the pixels a third of one away, through the layer's own NVN functions	exact		fail
+maxwell	nvn	a line of width four is four rows of pixels, through the layer's own NVN functions	exact		pass
+maxwell	nvn	patches of the size and the outer levels a list sets fill their cells, through the layer's own NVN functions	exact		pass
+maxwell	nvn	draws between debug markers, groups and checkpoints are as without them, through the layer's own NVN functions	exact		pass
+maxwell	nvn	the device says its modes and its builder its flags, and clear values register, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a program set from the longer shader data draws, through the layer's own NVN functions	exact		pass
+maxwell	nvn	a texture's handle and a sampler's put together sample, and a texel fetch handle fetches, through the layer's own NVN function	exact		pass
+maxwell	nvn	the layer's own: the program's NVN functions resolve	none		pass
+maxwell	nvn	the layer's own: the device initializes	none		pass
+maxwell	nvn	the layer's own: the device answers the layer's API version	exact		pass
+maxwell	nvn	the layer's own: a queue, its pools and a 64x64 target come up	none		pass
+maxwell	nvn	the layer's own: clear to opaque red	exact		pass
+maxwell	nvn	the layer's own: clear to a mid channel value	exact		pass
+maxwell	nvn	the layer's own: clears before and after deferred finalizes, the shader cache switch and a list's handle given up are there	exact		pass
+maxwell	nvn	the layer's own: two copy textures and a staging pool come up	none		pass
+maxwell	nvn	the layer's own: a picture copied into a texture and back keeps every texel	exact		pass
+maxwell	nvn	the layer's own: a texture copied into another keeps every texel	exact		pass
+maxwell	nvn	the layer's own: a buffer copied into another keeps every byte	exact		pass
+maxwell	nvn	the layer's own: a texture copied to a buffer with MIRROR_Y lands upside down	exact		pass
+maxwell	nvn	the layer's own: a texture copied into another with MIRROR_X lands mirrored	exact		pass
+maxwell	nvn	the layer's own: a copy to a buffer with a row stride of 288 keeps the bytes between rows	exact		pass
+maxwell	nvn	the layer's own: a texture builder gives back each number it was set	exact		pass
+maxwell	nvn	the layer's own: a texture view says which of its parts were set, and with what	exact		pass
+maxwell	nvn	the layer's own: a texture of three levels comes up and says what its builder had	exact		pass
+maxwell	nvn	the layer's own: a picture copied into each level of a texture through a view comes back from that level	exact		pass
+maxwell	nvn	the layer's own: a memory pool and its builder give back what they were set, and the pool maps its storage	exact		pass
+maxwell	nvn	the layer's own: a page flushed from a cached pool is what a copy reads, and the copy is there after an invalidate	exact		pass
+maxwell	nvn	the layer's own: a sync fenced on the queue behind a clear signals, and the clear is there with no finish	exact		pass
+maxwell	nvn	the layer's own: a sync fenced inside the list behind a clear signals, and the clear is there with no finish	exact		pass
+maxwell	nvn	the layer's own: a queue and a list told to wait for a sync that signalled run their clear	exact		pass
+maxwell	nvn	the layer's own: a wait on a sync nothing fenced fails, with a timeout or without	exact		pass
+maxwell	nvn	the layer's own: with no OpenGL, a sync from an OpenGL sync and an OpenGL sync from a sync both fail	exact		pass
+maxwell	nvn	the layer's own: a pool builder given a native handle forgets its storage, and takes storage again	exact		pass
+maxwell	nvn	the layer's own: the queue has no error after work that was valid	exact		pass
+maxwell	nvn	the layer's own: a queue builder gives back its flags and says which of its sizes were set	exact		pass
+maxwell	nvn	the layer's own: an event keeps what the processor signals: a write, an add and an add that wraps	exact		pass
+maxwell	nvn	the layer's own: a sampler builder gives back each number it was set	exact		pass
+maxwell	nvn	the layer's own: a sampler says what its builder had, and is the same as another of that state alone	exact		pass
+maxwell	nvn	the layer's own: the texture and sampler pools say where they are, and a builder registers as its sampler	exact		pass
+maxwell	nvn	the layer's own: a buffer is a range of its pool: its address, its mapping, and what it and its builder say	exact		pass
+maxwell	nvn	the layer's own: bytes flushed from one buffer and copied to another are there after an invalidate	exact		pass
+maxwell	nvn	the layer's own: a blend state gives back its target, functions, equations and advanced mode	exact		pass
+maxwell	nvn	the layer's own: a channel mask and a colour state give back channels, blending, the logic operation and the alpha test	exact		pass
+maxwell	nvn	the layer's own: a depth and stencil state gives back its depth test and each face's stencil	exact		pass
+maxwell	nvn	the layer's own: a multisample state gives back its samples, its switches and its sample locations' grid	exact		pass
+maxwell	nvn	the layer's own: a polygon state, a vertex attribute and a vertex stream give back what they were set	exact		pass
+maxwell	nvn	the layer's own: a texture builder and a view give back their swizzle, depth and stencil mode and the rest	exact		pass
+maxwell	nvn	the layer's own: a texture says its swizzle, storage and address, and is the same as its twin alone	exact		pass
+maxwell	nvn	the layer's own: texels the processor writes into a texture are what it and the graphics unit read back	exact		pass
+maxwell	nvn	the layer's own: a part of a texture written and read with row strides keeps the bytes between rows	exact		pass
+maxwell	nvn	the layer's own: a 1D texture, each layer of an array and each slice of a 3D texture keep a picture of their own	exact		pass
+maxwell	nvn	the layer's own: a queue builder gives back its memory and priority, and a queue's memory counts are nought once reset	exact		pass
+maxwell	nvn	the layer's own: a list writes an event's value over the one the processor signalled	exact		pass
+maxwell	nvn	the layer's own: a list adds to an event's value	none	unavailable	skip
+maxwell	nvn	the layer's own: a list that waits for an event's value runs when the processor signals it, and not before	none	unavailable	skip
+maxwell	nvn	the layer's own: a virtual pool's page is the physical pool's page mapped into it	none	unavailable	skip
+maxwell	nvn	the layer's own: the debug layer's calls are answered as a release driver answers them, and a label changes no object	exact		pass
+maxwell	nvn	the layer's own: a program with no subroutine takes no linkage map, one offered or none	exact		pass
+maxwell	nvn	the layer's own: a window builder gives back what it was set	exact		pass
+maxwell	nvn	the layer's own: a window acquires and presents both its textures	none	unavailable	skip
+maxwell	nvn	the layer's own: a window says what it is of, and keeps the active textures, the interval and the crop it is set	none	unavailable	skip
+maxwell	nvn	the layer's own: a texture the window hands with a sync is free once the sync signals, and presents	none	unavailable	skip
+nvn	nvn	the program's NVN functions resolve	none		pass
+nvn	nvn	the device initializes	none		pass
+nvn	nvn	the device answers the layer's API version	exact		pass
+nvn	nvn	a queue, its pools and a 64x64 target come up	none		pass
+nvn	nvn	clear to opaque red	exact		pass
+nvn	nvn	clear to a mid channel value	exact		pass
+nvn	nvn	clears before and after deferred finalizes, the shader cache switch and a list's handle given up are there	exact		pass
+nvn	nvn	two copy textures and a staging pool come up	none		pass
+nvn	nvn	a picture copied into a texture and back keeps every texel	exact		pass
+nvn	nvn	a texture copied into another keeps every texel	exact		pass
+nvn	nvn	a buffer copied into another keeps every byte	exact		pass
+nvn	nvn	a texture copied to a buffer with MIRROR_Y lands upside down	exact		pass
+nvn	nvn	a texture copied into another with MIRROR_X lands mirrored	exact		pass
+nvn	nvn	a copy to a buffer with a row stride of 288 keeps the bytes between rows	exact		pass
+nvn	nvn	a texture builder gives back each number it was set	exact		pass
+nvn	nvn	a texture view says which of its parts were set, and with what	exact		pass
+nvn	nvn	a texture of three levels comes up and says what its builder had	exact		pass
+nvn	nvn	a picture copied into each level of a texture through a view comes back from that level	exact		pass
+nvn	nvn	a memory pool and its builder give back what they were set, and the pool maps its storage	exact		pass
+nvn	nvn	a page flushed from a cached pool is what a copy reads, and the copy is there after an invalidate	exact		pass
+nvn	nvn	a sync fenced on the queue behind a clear signals, and the clear is there with no finish	exact		pass
+nvn	nvn	a sync fenced inside the list behind a clear signals, and the clear is there with no finish	exact		pass
+nvn	nvn	a queue and a list told to wait for a sync that signalled run their clear	exact		pass
+nvn	nvn	a wait on a sync nothing fenced fails, with a timeout or without	exact		pass
+nvn	nvn	with no OpenGL, a sync from an OpenGL sync and an OpenGL sync from a sync both fail	exact		fail
+nvn	nvn	a pool builder given a native handle forgets its storage, and takes storage again	exact		pass
+nvn	nvn	the queue has no error after work that was valid	exact		pass
+nvn	nvn	a queue builder gives back its flags and says which of its sizes were set	exact		pass
+nvn	nvn	an event keeps what the processor signals: a write, an add and an add that wraps	exact		pass
+nvn	nvn	a sampler builder gives back each number it was set	exact		pass
+nvn	nvn	a sampler says what its builder had, and is the same as another of that state alone	exact		pass
+nvn	nvn	the texture and sampler pools say where they are, and a builder registers as its sampler	exact		pass
+nvn	nvn	a buffer is a range of its pool: its address, its mapping, and what it and its builder say	exact		pass
+nvn	nvn	bytes flushed from one buffer and copied to another are there after an invalidate	exact		pass
+nvn	nvn	a blend state gives back its target, functions, equations and advanced mode	exact		pass
+nvn	nvn	a channel mask and a colour state give back channels, blending, the logic operation and the alpha test	exact		pass
+nvn	nvn	a depth and stencil state gives back its depth test and each face's stencil	exact		pass
+nvn	nvn	a multisample state gives back its samples, its switches and its sample locations' grid	exact		pass
+nvn	nvn	a polygon state, a vertex attribute and a vertex stream give back what they were set	exact		pass
+nvn	nvn	a texture builder and a view give back their swizzle, depth and stencil mode and the rest	exact		pass
+nvn	nvn	a texture says its swizzle, storage and address, and is the same as its twin alone	exact		pass
+nvn	nvn	texels the processor writes into a texture are what it and the graphics unit read back	exact		pass
+nvn	nvn	a part of a texture written and read with row strides keeps the bytes between rows	exact		pass
+nvn	nvn	a 1D texture, each layer of an array and each slice of a 3D texture keep a picture of their own	exact		pass
+nvn	nvn	a queue builder gives back its memory and priority, and a queue's memory counts are nought once reset	exact		pass
+nvn	nvn	a list writes an event's value over the one the processor signalled	exact		pass
+nvn	nvn	a list adds to an event's value	exact		pass
+nvn	nvn	a list that waits for an event's value runs when the processor signals it, and not before	exact		pass
+nvn	nvn	a virtual pool's page is the physical pool's page mapped into it	exact		pass
+nvn	nvn	the debug layer's calls are answered as a release driver answers them, and a label changes no object	exact		pass
+nvn	nvn	a program with no subroutine takes no linkage map, one offered or none	exact		pass
+nvn	nvn	a window builder gives back what it was set	exact		pass
+nvn	nvn	a window acquires and presents both its textures	none		pass
+nvn	nvn	a window says what it is of, and keeps the active textures, the interval and the crop it is set	exact		pass
+nvn	nvn	a texture the window hands with a sync is free once the sync signals, and presents	exact		pass
+nvn	nvn	the same scene through the NVN the program looks up holds what the processor works out	exact		pass
+nvn	nvn	the same texture past its edges through the NVN the program looks up does the same	exact		pass
+nvn	nvn	the same four indexed quads through the NVN the program looks up are each in its quarter	exact		pass
+nvn	nvn	the scene of five draws bound through the looked up calls that take several holds what the processor works out	exact		pass
+nvn	nvn	the scene of five draws bound through the looked up deferred calls holds what the processor works out	exact		pass
+nvn	nvn	the same four quads of an updated uniform buffer through the NVN the program looks up are each its own colour	exact		pass
+nvn	nvn	the same eight instances through the NVN the program looks up are each in its cell	exact		pass
+nvn	nvn	draws that read their numbers through the NVN the program looks up, counted ones too, each leave their cell green	exact		pass
+nvn	nvn	a texture drawn with no program and as many draws as a word says, through the NVN the program looks up, are each in its place	exact		pass
+nvn	nvn	what a capture took of two draws, paused for a third between them, is drawn again a row down through the NVN the program looks	exact		pass
+nvn	nvn	the same capture into a buffer bound by the call that takes several is drawn again a row down	exact		pass
+nvn	nvn	the samples counter reports a quad's 256 pixels and none after a reset, through the NVN the program looks up	exact		pass
+nvn	nvn	two values a list reports are in memory once it has run, through the NVN the program looks up	exact		pass
+nvn	nvn	two timestamp reports hold no count and times between the device's clock before and after, through the NVN the program looks u	exact		pass
+nvn	nvn	a timestamp report's word is the graphics unit's ticks, 384 every 625 nanoseconds, through the NVN the program looks up	exact		pass
+nvn	nvn	the render enable draws under on and under a condition that holds and skips the rest, through the NVN the program looks up	exact		pass
+nvn	nvn	a command buffer's memory used and free come to what it was given, and draws take some, through the NVN the program looks up	exact		pass
+nvn	nvn	a list out of command memory asks the program's callback and draws on, through the NVN the program looks up	exact		pass
+nvn	nvn	a list called from another and a list copied into it draw their cells, through the NVN the program looks up	exact		pass
+nvn	nvn	clears of an unsigned and a signed integer target hold the integers given, through the NVN the program looks up	exact		pass
+nvn	nvn	a clear of a texture that is no target reaches its region and its mask's channels, through the NVN the program looks up	exact		pass
+nvn	nvn	a range of a buffer cleared to a word holds it, and nothing beside the range, through the NVN the program looks up	exact		pass
+nvn	nvn	a command buffer gives back the copy strides it was set, through the NVN the program looks up	exact		pass
+nvn	nvn	targets discarded, then cleared and drawn, hold the clear and the draw, through the NVN the program looks up	exact		pass
+nvn	nvn	a scissor and a viewport set by number bound and place a quad, through the NVN the program looks up	exact		pass
+nvn	nvn	depth ranges move a quad across the depth test and depth bounds test the target's depth, through the NVN the program looks up	exact		fail
+nvn	nvn	the rasterizer discards, clamps depth and takes a flat colour from the provoking vertex, through the NVN the program looks up	exact		pass
+nvn	nvn	a point of sixteen pixels fills its cell, through the NVN the program looks up	exact		pass
+nvn	nvn	a strip with a restart index is two quads, through the NVN the program looks up	exact		pass
+nvn	nvn	a viewport swizzle of x and y turns a quad about the diagonal, through the NVN the program looks up	exact		pass
+nvn	nvn	draws around the tiled cache's actions are as without them, through the NVN the program looks up	exact		pass
+nvn	nvn	the alpha test's reference and the blend colour a list sets decide two draws each, through the NVN the program looks up	exact		pass
+nvn	nvn	the stencil's reference, compare mask and write mask a list sets decide what is drawn, through the NVN the program looks up	exact		pass
+nvn	nvn	a sample mask without the first sample draws nothing, and a clamp holds a polygon offset, through the NVN the program looks up	exact		pass
+nvn	nvn	draws under five hints to the graphics unit are as without them, through the NVN the program looks up	exact		pass
+nvn	nvn	a program whose sample shading is its code's draws and asks for no subtile, through the NVN the program looks up	exact		pass
+nvn	nvn	draws after subroutines chosen for a program with no linkage map are as without them, through the NVN the program looks up	exact		pass
+nvn	nvn	a cleared target of four samples resolves into its colour by each of the four downsamples, through the NVN the program looks u	exact		pass
+nvn	nvn	depth tested draws around a depth target's resolve and its culling data's save and restore are as without them, through the NV	exact		pass
+nvn	nvn	conservative rasterization draws every pixel a quad touches, through the NVN the program looks up	exact		fail
+nvn	nvn	a conservative quad dilated by half a pixel reaches the pixels a third of one away, through the NVN the program looks up	exact		fail
+nvn	nvn	a line of width four is four rows of pixels, through the NVN the program looks up	exact		pass
+nvn	nvn	patches of the size and the outer levels a list sets fill their cells, through the NVN the program looks up	exact		pass
+nvn	nvn	draws between debug markers, groups and checkpoints are as without them, through the NVN the program looks up	exact		pass
+nvn	nvn	the device says its modes and its builder its flags, and clear values register, through the NVN the program looks up	exact		pass
+nvn	nvn	a program set from the longer shader data draws, through the NVN the program looks up	exact		pass
+nvn	nvn	a texture's handle and a sampler's put together sample, and a texel fetch handle fetches, through the NVN the program looks up	exact		pass
+fs	fs	the memory card opens as a file system	none		pass
+fs	fs	the card holds a 64 MiB file and 256 small ones to read	none		pass
+fs	fs	sequential reads of 512 bytes cover 4 MiB	exact		pass
+fs	fs	sequential reads of 4 KiB cover 16 MiB	exact		pass
+fs	fs	sequential reads of 64 KiB cover 64 MiB	exact		pass
+fs	fs	sequential reads of 1 MiB cover 64 MiB	exact		pass
+fs	fs	sequential reads of 16 MiB cover 64 MiB	exact		pass
+fs	fs	4096 random 4 KiB reads at aligned offsets	exact		pass
+fs	fs	4096 random 4 KiB reads at odd offsets	exact		pass
+fs	fs	64 KiB reads walk the file backwards	exact		pass
+fs	fs	4096 reads of the same 4 KiB	exact		pass
+fs	fs	256 small files are opened, read and closed	exact		pass
+fs	fs	a read that runs past the end returns only the bytes that are there	exact		pass
+fs	fs	a read that starts at the end returns no bytes	exact		pass
+fs	fs	a read of no bytes returns no bytes	exact		pass
+kernel	sched	threads start on the core and at the priority asked	none		pass
+kernel	sched	the owner of a mutex runs at the priority of the thread waiting for it	position		pass
+kernel	sched	the inherited priority passes down a chain of owners	position		pass
+kernel	sched	a thread that becomes ready at a better priority takes the core from one spinning	position		pass
+kernel	sched	the owner goes back to its own priority when it hands the mutex over	position		pass
+kernel	sched	a thread behind a spinning one moves to an idle core of its mask	position		pass
+kernel	sched	svcSleepThread(0) leaves the thread on its core	position		pass
+kernel	sched	a thread started at a better priority on the caller's core runs before svcStartThread returns	position		pass
+kernel	svc	two events open and a handle is closed	none		pass
+kernel	svc	svcWaitSynchronization with no handles sleeps out its timeout and answers TimedOut	exact		pass
+kernel	svc	svcWaitSynchronization with no handles and a timeout of 0 answers TimedOut	exact		pass
+kernel	svc	svcWaitSynchronization of 65 handles answers OutOfRange	exact		pass
+kernel	svc	a closed handle among two fails svcWaitSynchronization with InvalidHandle	exact		pass
+kernel	svc	the writable end of an event is no handle to wait on: InvalidHandle	exact		pass
+kernel	svc	the current thread's pseudo-handle is no handle to wait on: InvalidHandle	exact		pass
+kernel	svc	of two signaled events, svcWaitSynchronization names the first	exact		pass
+kernel	svc	with only the second of two events signaled, svcWaitSynchronization names it	exact		pass
+kernel	svc	a pending cancel meets a timeout of 0 with TimedOut and stays pending	exact		pass
+kernel	svc	the pending cancel ends the next wait at once with Cancelled and is used up	exact		pass
+kernel	svc	svcResetSignal clears a signaled event and is InvalidState on a clear one	exact		pass
+kernel	svc	svcClearEvent of the writable end clears the event	exact		pass
+kernel	svc	svcSignalEvent of the readable end answers InvalidHandle	exact		pass
+kernel	svc	a handle closed once answers InvalidHandle when closed again	exact		pass
+kernel	svc	the process's pseudo-handle cannot be closed: InvalidHandle	exact		pass
+kernel	svc	svcQueryMemory says the heap is heap memory to read and write	exact		pass
+kernel	svc	svcQueryMemory says the program's code is to read and execute	exact		pass
+kernel	svc	svcQueryMemory says the program's read-only data is to read only	exact		pass
+kernel	svc	svcSetHeapSize of a size off the 2 MiB step answers InvalidSize	exact		pass
+kernel	svc	svcMapMemory locks its source with no permission and maps a stack view to read and write	exact		pass
+kernel	svc	what is written through svcMapMemory's view is in its source once unmapped	exact		pass
+service	hwopus	hwopus opens a decoder for 48 kHz stereo	none		pass
+service	hwopus	a packet of 20 ms of silence decodes to 960 samples of nought	exact		pass
+service	hwopus	hwopus keeps 24 decoders and refuses the 25th as out of decoders	exact		pass
+service	hwopus	a decoder closed makes room for the next one	exact		pass
+service	am	an application's functions open, with a user to ask about	none		pass
+service	am	GetSaveDataSize reads back the size ExtendSaveData gave the save	exact		pass
+service	fsp	the temporary storage opens	none		pass
+service	fsp	the temporary storage starts each launch empty	none	depends	skip
+service	account	acc:u0 opens and counts its users	none		pass
+service	account	TrySelectUserWithoutInteraction answers as its deprecated twin	exact		pass
+service	ldn	ldn:u opens	none		pass
+service	ldn	CreateClientProcessMonitor hands out a monitor this process joins	exact		pass
+service	ldn	ldn:u's state follows each step from Initialize to Finalize	exact		pass
+service	ldn	the state change event is signaled when a network comes and goes	exact		pass
+service	ldn	a command out of its state is refused as BadState	exact		pass
+service	ldn	the network created is the one asked, with this console as node 0	exact		pass
+service	ldn	node 0's connection is read once, into one to eight entries	exact		pass
+service	ldn	the network's address, security parameter and config read back	exact		pass
+service	ldn	advertise data up to 384 bytes is carried, and past it refused	exact		pass
+service	ldn	a station finds no network near and joins none with no node	exact		pass
+service	set	set opens and lists its language codes	none		pass
+service	set	GetLanguageCode is one of the codes set lists	exact		pass
+service	set	MakeLanguageCode makes each index into the code listed there	exact		pass
+service	set	GetAvailableLanguageCodeCount2 leaves room for every code listed	exact		pass
+service	csrng	csrng opens	none		pass
+service	csrng	GenerateRandomBytes fills the buffer, and differently each time	exact		pass
+service	apm	apm opens, with a session	none		pass
+service	apm	a configuration set is read back for its mode alone	exact		pass
+service	apm	SetCpuBoostMode gives boost mode the configuration of its clocks	exact		pass
+service	nfp	nfp opens and initialises for a user	none		pass
+service	nfp	StartDetectionWithFilter answers what StartDetection answers	exact		pass
+service	aoc	aoc:u opens and counts this program's add-on content	none		pass
+service	aoc	ListAddOnContent lists nothing at the end and refuses one past it	exact		pass
+service	aoc	aoc:u counts no add-on content and lists none from 0	exact		pass
+service	aoc	a list for one into room for one, or for none, lists none	exact		pass
+service	aoc	the add-on content base id is the program's base and 0x1000	exact		pass
+service	aoc	PrepareAddOnContent of an index not installed succeeds	exact		pass
+service	time	time:u hands out the user clock, the steady clock and the time zones	none		pass
+service	time	the user clock's time is its context's offset past the steady clock	exact		pass
+service	time	the steady clock counts seconds on one source	exact		pass
+service	time	ToCalendarTime under UTC dates the epoch and a known time	exact		pass
+service	time	ToPosixTime under UTC turns the known date back into its time	exact		pass
+service	time	the device's location loads as the rule the service dates with	exact		pass
+service	pl	pl:u opens and maps its shared fonts	none		pass
+service	pl	the six shared fonts are loaded, each inside behind its header	exact		pass
+service	pl	the fonts in order of priority are the six, as told one by one	exact		pass
+service	profile	acc:u0 hands out the profile of a user	none		pass
+service	profile	Get and GetBase tell the same user, by a name	exact		pass
+service	profile	the user's picture is a 256x256 JPEG of the size GetImageSize tells	exact		pass
+service	profile	GetUserExistence finds the user and not one made up	exact		pass
+service	am-state	the operation mode and the default resolution agree	exact		pass
+service	am-state	a running application is in focus	exact		pass
+service	am-state	EnableStartupLogoDisappearedMessage brings message 95	exact		pass
+service	am-state	BeginVrMode3d turns 3D VR mode on and EndVrMode3d off	exact		pass
+service	am-state	the settings platform region is Global	exact		pass
+service	am-self	the idle time detection extension set is the one read back	exact		pass
+service	am-self	auto sleep disabled is read back as set	exact		pass
+service	am-functions	GetDesiredLanguage is one of the codes set lists	exact		pass
+service	am-functions	the events an application asks for at start are handed out	exact		pass
+service	am-functions	nothing waits in the friend invitation channel or the user channel	exact		pass
+service	auddev	audren:u hands out the audio device service	none		pass
+service	auddev	the active output is one of the devices listed	exact		pass
+service	auddev	a volume set on the active device reads back	exact		pass
+service	fsdir	a directory renamed takes what it holds	exact		pass
+service	fsdir	the renamed directory lists its one file, once	exact		pass
+service	fsdir	DeleteDirectoryRecursively takes a directory and what it holds	exact		pass
+service	am-audio	the expected master volumes set are the ones read back	exact		pass
+service	am-audio	a main applet volume changed is read back	exact		pass
+service	am-channel	a storage unpopped to the user channel pops back with its bytes	exact		pass
+service	am-channel	the last storage unpopped pops first and a clear empties the channel	exact		pass
+service	am-channel	the previous program index is -1 for the first program	exact		pass
+service	am-storage	a storage has the size asked and gives back what is written	exact		pass
+service	am-storage	a write past a storage's end is refused	exact		pass
+service	am-storage	a read past a storage's end is refused	exact		pass
+service	mii	the default source counts six Miis	exact		pass
+service	mii	the default source gives the six Miis BuildDefault builds	exact		pass
+service	mii	the database is neither updated nor full	exact		pass
+service	mii	a default Mii past the sixth is refused	exact		pass
+service	am-mode	VR mode turned on reads on, and off once turned off	exact		pass
+service	am-mode	the boot is normal and no controller firmware update is running	exact		pass
+service	bsd-local	a raw socket on bsd:u is refused with EINVAL	exact		pass
+service	bsd-local	a socket timeout out of range is EDOM	exact		pass
+service	bsd-local	a socket timeout shorter than a timeval is EINVAL	exact		pass
+service	bsd-local	getsockname into 8 bytes writes 8 and says 8	exact		pass
+service	ipc	a session of set has a pointer buffer	exact		pass
+service	ipc	a clone of a session answers as the session does	exact		pass
+service	ipc	a Close is answered SessionClosed, and so is the next request	exact		pass
+service	ipc	sm refuses an empty service name as InvalidServiceName	exact		pass
+service	ipc	sm refuses a name with a byte past its first NUL as InvalidServiceName	exact		pass
+service	hid	each npad entry numbers twice its state, the states one apart	exact		pass
+service	time-snap	a clock snapshot holds the user clock, its time and the location	exact		pass
+service	time-snap	the span between two snapshots is their steady clocks' difference	exact		pass
+service	vi	ListDisplays lists the default display alone	exact		pass
+service	vi	each scaling mode converts to the window's, and one past it is refused	exact		pass
+service	vi	an indirect layer's image needs its bytes rounded to 0x20000	exact		pass
+service	renderer	a renderer gives the rate, frame and mix buffers it opened with	exact		pass
+service	renderer	the rendering time limit set is read back	exact		pass
+service	renderer	the voice drop parameter set is read back	exact		pass
+service	renderer	a renderer is stopped until started, and stopped again	exact		pass
+service	ngc	ngc:u has a version and finds no word in a clean name	exact		pass
+service	ngc	a clean name masked comes back as it was sent	exact		pass
+service	ngc	ngct:u matches nothing in a clean name and filters it back as sent	none	unavailable	skip
+service	am-lock	a free lock is taken as libnx takes it, and held until unlocked	exact		pass
+service	am-lock	a lock's event is signaled while free and when unlocked	exact		pass
+service	set-sys	the color set and the keyboard layout set are the ones read back	exact		pass
+service	set-sys	the vibration master volume set is the one read back	exact		pass
+service	set-sys	four flags turned over are read back, and put back	exact		pass
+service	time-zone	as many location names are listed as counted, the device's among them	exact		pass
+service	time-zone	the device's location comes with when it was set	exact		pass
+service	time-zone	a local date turned back gives the time it came from	exact		pass
+service	time-perm	time:u may not set a clock	exact		pass
+service	time-perm	time:u may not set automatic correction, the steady clock's offset or the device's location	none	unavailable	skip
+service	audout	one output, opened at 48 kHz stereo, stopped, its volume kept	exact		pass
+service	audout	buffers appended to a stopped out wait, held and not flushed	exact		pass
+service	audout	an out starts once, and its Stop gives every buffer back	exact		pass
+service	audin	the microphones listed are each named	exact		pass
+service	pctl	with no parental controls set nothing is restricted and a player may talk to others	exact		pass
+service	fs-file	a file grown reads nought past what it held, and shrunk ends there	exact		pass
+service	fs-file	a file renamed is found by its new name alone, not onto another	exact		pass
+service	fs-file	a directory with a file is not deleted, and cleaned is left empty	exact		pass
+service	fs-file	a file just written is dated by the clock	exact		pass
+service	fs-file	the memory card's free space is within its total	exact		pass
+service	acc-app	the qualified users are the users there are	exact		pass
+service	acc-app	a save thumbnail is taken at its size for a user, and only so	exact		pass
+service	sdk	a tail call to an SDK function reaches what a call reaches	exact		pass
