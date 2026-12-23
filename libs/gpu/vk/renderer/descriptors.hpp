@@ -30,6 +30,8 @@ public:
     void Create(Pipeline pipeline);
     void Bind(Buffers& buffers, VkCommandBuffer commands, std::span<const Binding> bindings,
               Target& null_sample);
+    void FinishSpans(VkCommandBuffer commands);
+    void CheckSpans();
     bool Matches(Pipeline pipeline, const DescriptorPlan& plan) const {
         return layout_ == pipeline.layout && &plan_ == &plan;
     }
@@ -54,6 +56,9 @@ private:
     VkDescriptorPool pool_{};
     std::vector<VkDescriptorSet> sets_;
     HostBuffer uniforms_{device_};
+    HostBuffer status_{device_};
+    std::optional<u64> sample_gate_;
+    bool pending_spans_{};
     std::vector<Sample> samples_;
 };
 

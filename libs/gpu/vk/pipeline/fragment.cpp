@@ -2,6 +2,8 @@
 // Copyright 2026 the ScarletNX contributors
 #include "gpu/vk/pipeline/state.hpp"
 
+#include <spirv/unified1/spirv.hpp11>
+
 #include <algorithm>
 #include <bitset>
 #include <set>
@@ -10,31 +12,12 @@
 namespace lichii::gpu::vk::pipeline {
 
 void CheckAlphaTest(std::span<const u32> words, u32 push_bytes) {
-    enum : u32 {
-        TypeInt = 21,
-        TypeFloat = 22,
-        TypeVector = 23,
-        TypeStruct = 30,
-        TypePointer = 32,
-        Constant = 43,
-        SpecConstant = 50,
-        Variable = 59,
-        Load = 61,
-        AccessChain = 65,
-        Decorate = 71,
-        MemberDecorate = 72,
-        IEqual = 170,
-        FOrdEqual = 180,
-        FOrdNotEqual = 182,
-        FOrdLessThan = 184,
-        FOrdGreaterThan = 186,
-        FOrdLessThanEqual = 188,
-        FOrdGreaterThanEqual = 190,
-        Kill = 252
-    };
-    constexpr u32 kSpecId = 1, kOffset = 35, kPushConstant = 9;
-    constexpr std::array kComparisons{FOrdLessThan,    FOrdEqual,    FOrdLessThanEqual,
-                                      FOrdGreaterThan, FOrdNotEqual, FOrdGreaterThanEqual};
+    using enum spv::Op;
+    constexpr auto kSpecId = std::to_underlying(spv::Decoration::SpecId);
+    constexpr auto kOffset = std::to_underlying(spv::Decoration::Offset);
+    constexpr auto kPushConstant = std::to_underlying(spv::StorageClass::PushConstant);
+    constexpr std::array kComparisons{OpFOrdLessThan,    OpFOrdEqual,    OpFOrdLessThanEqual,
+                                      OpFOrdGreaterThan, OpFOrdNotEqual, OpFOrdGreaterThanEqual};
     std::set<u32> blocks;
     u32 spec{}, uint_type{}, float_type{}, vec4{}, block{}, pointer{}, push{}, zero{}, two{};
     u32 address{}, reference{};
@@ -43,51 +26,51 @@ void CheckAlphaTest(std::span<const u32> words, u32 push_bytes) {
     words = words.subspan(5);
     while (!words.empty()) {
         const auto count = words[0] >> 16;
-        const auto op = words[0] & 0xffff;
+        const auto op = static_cast<spv::Op>(words[0] & 0xffff);
         if (!count || count > words.size()) {
             throw Error{"fragment shader instruction", VK_ERROR_INITIALIZATION_FAILED};
         }
-        if (op == Decorate && count == 4 && words[2] == kSpecId && words[3] == kAlphaSpecId) {
+        if (op == OpDecorate && count == 4 && words[2] == kSpecId && words[3] == kAlphaSpecId) {
             if (spec) {
                 throw Error{"ambiguous alpha specialization", VK_ERROR_FEATURE_NOT_PRESENT};
             }
             spec = words[1];
-        } else if (op == MemberDecorate && count == 5 && words[2] == 0 && words[3] == kOffset &&
+        } else if (op == OpMemberDecorate && count == 5 && words[2] == 0 && words[3] == kOffset &&
                    words[4] == kAlphaReferenceOffset - 2 * sizeof(f32)) {
             blocks.insert(words[1]);
-        } else if (op == TypeInt && count == 4 && words[2] == 32 && !words[3]) {
+        } else if (op == OpTypeInt && count == 4 && words[2] == 32 && !words[3]) {
             uint_type = words[1];
-        } else if (op == TypeFloat && count == 3 && words[2] == 32) {
+        } else if (op == OpTypeFloat && count == 3 && words[2] == 32) {
             float_type = words[1];
-        } else if (op == TypeVector && count == 4 && words[2] == float_type && words[3] == 4) {
+        } else if (op == OpTypeVector && count == 4 && words[2] == float_type && words[3] == 4) {
             vec4 = words[1];
-        } else if (op == TypeStruct && count >= 3 && blocks.contains(words[1]) && words[2] == vec4) {
+        } else if (op == OpTypeStruct && count >= 3 && blocks.contains(words[1]) && words[2] == vec4) {
             block = words[1];
-        } else if (op == TypePointer && count == 4 && words[2] == kPushConstant && words[3] == block) {
+        } else if (op == OpTypePointer && count == 4 && words[2] == kPushConstant && words[3] == block) {
             pointer = words[1];
-        } else if (op == Variable && count == 4 && words[1] == pointer && words[3] == kPushConstant) {
+        } else if (op == OpVariable && count == 4 && words[1] == pointer && words[3] == kPushConstant) {
             push = words[2];
-        } else if (op == SpecConstant && count == 4 && words[1] == uint_type && words[2] == spec) {
+        } else if (op == OpSpecConstant && count == 4 && words[1] == uint_type && words[2] == spec) {
             function = words[3] == std::to_underlying(Compare::Always);
-        } else if (op == Constant && count == 4 && words[1] == uint_type) {
+        } else if (op == OpConstant && count == 4 && words[1] == uint_type) {
             if (words[3] == 0) {
                 zero = words[2];
             } else if (words[3] == 2) {
                 two = words[2];
             }
-        } else if (op == AccessChain && count == 6 && words[3] == push && words[4] == zero &&
+        } else if (op == OpAccessChain && count == 6 && words[3] == push && words[4] == zero &&
                    words[5] == two) {
             address = words[2];
-        } else if (op == Load && count == 4 && words[1] == float_type && words[3] == address) {
+        } else if (op == OpLoad && count == 4 && words[1] == float_type && words[3] == address) {
             reference = words[2];
-        } else if (op == IEqual && count == 5 && words[3] == spec) {
+        } else if (op == OpIEqual && count == 5 && words[3] == spec) {
             selected = true;
         } else if (reference && count == 5 && words[4] == reference) {
             const auto comparison = std::ranges::find(kComparisons, op);
             if (comparison != kComparisons.end()) {
                 comparisons.set(static_cast<std::size_t>(comparison - kComparisons.begin()));
             }
-        } else if (op == Kill) {
+        } else if (op == OpKill) {
             discard = true;
         }
         words = words.subspan(count);

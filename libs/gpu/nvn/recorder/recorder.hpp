@@ -11,6 +11,7 @@
 #include "gpu/draw_state/draw_state.hpp"
 #include "gpu/nvn/api/abi.hpp"
 #include "gpu/nvn/objects/objects.hpp"
+#include "gpu/shader/translator.hpp"
 
 namespace lichii::gpu::nvn {
 
@@ -64,6 +65,12 @@ struct CopyImages {
 struct DrawTexture {
     u64 handle;
     std::array<f32, 4> destination, source;
+};
+struct SetPointSize {
+    f32 size;
+};
+struct SetLineWidth {
+    f32 width;
 };
 struct DrawArrays {
     i32 primitive, first, count;
@@ -155,6 +162,9 @@ struct ClearDepthStencil {
     bool depth_mask;
     i32 stencil, stencil_mask;
 };
+struct SetViewportSwizzle {
+    shader::ViewportSwizzle axes;
+};
 using GraphicsStages = std::array<std::optional<ShaderHash>, 2>;
 struct BindProgram {
     u32 mask;
@@ -215,6 +225,17 @@ struct BindChannelMask {
 };
 struct BindMultisample {
     bool alpha_to_coverage;
+    bool enabled;
+    u32 samples;
+};
+struct SetRasterizerDiscard {
+    bool enabled;
+};
+struct SetDepthClamp {
+    bool enabled;
+};
+struct SetProvokingVertex {
+    ProvokingVertex mode;
 };
 struct BindPolygon {
     PolygonMode polygon;
@@ -276,7 +297,8 @@ using Command =
                  SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
                  DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl,
                  DrawFeedback, SetRenderEnable, SetRenderCondition, ClearTexture, ClearBuffer,
-                 SetViewportDepthRange, SetDepthBounds, SetAlphaRef, SetBlendColor>;
+                 SetViewportDepthRange, SetDepthBounds, SetPointSize, SetLineWidth, SetRasterizerDiscard,
+                 SetDepthClamp, SetProvokingVertex, SetViewportSwizzle, SetAlphaRef, SetBlendColor>;
 
 enum class Error {
     UnknownFunction,
@@ -294,6 +316,7 @@ using SyncResolver = std::function<Sync*(u64 address)>;
 using EventResolver = std::function<const PoolEvent*(u64 address)>;
 using DescriptorResolver = std::function<std::optional<DescriptorRange>(DescriptorKind, u64 address)>;
 using ProgramResolver = std::function<std::expected<BindProgram, Error>(u64 address, i32 stages)>;
+using SubroutineCheck = std::function<std::expected<void, Error>(u64 program, u32 stage)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;
@@ -324,10 +347,10 @@ class Recorder {
 public:
     explicit Recorder(Memory memory, RefillHandler refill = {}, ImageResolver image = {},
                       SyncResolver sync = {}, EventResolver event = {}, DescriptorResolver descriptors = {},
-                      ProgramResolver program = {})
+                      ProgramResolver program = {}, SubroutineCheck subroutines = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
           sync_{std::move(sync)}, event_{std::move(event)}, descriptors_{std::move(descriptors)},
-          program_{std::move(program)} {}
+          program_{std::move(program)}, subroutines_{std::move(subroutines)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -425,6 +448,7 @@ private:
     EventResolver event_;
     DescriptorResolver descriptors_;
     ProgramResolver program_;
+    SubroutineCheck subroutines_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;

@@ -1,6 +1,8 @@
 #include "gpu/vk/pipeline/pipeline.hpp"
 
 #include "gpu/vk/device/check.hpp"
+#include "gpu/vk/pipeline/patch.hpp"
+#include "gpu/vk/pipeline/spans.hpp"
 #include "gpu/vk/pipeline/state.hpp"
 
 #include <algorithm>
@@ -20,6 +22,8 @@ std::optional<VkShaderStageFlagBits> StageFlag(shader::Stage stage) {
     switch (stage) {
     case shader::Stage::Vertex:
         return VK_SHADER_STAGE_VERTEX_BIT;
+    case shader::Stage::TessEvaluation:
+        return VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
     case shader::Stage::Fragment:
         return VK_SHADER_STAGE_FRAGMENT_BIT;
     case shader::Stage::Compute:
@@ -33,9 +37,10 @@ bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const VkPh
     if (words.size() < 5 || words.front() != 0x07230203) {
         return false;
     }
-    const u32 model = stage == VK_SHADER_STAGE_VERTEX_BIT     ? 0u
-                      : stage == VK_SHADER_STAGE_FRAGMENT_BIT ? 4u
-                                                              : 5u;
+    const u32 model = stage == VK_SHADER_STAGE_VERTEX_BIT                    ? 0u
+                      : stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ? 2u
+                      : stage == VK_SHADER_STAGE_FRAGMENT_BIT                ? 4u
+                                                                             : 5u;
     u32 entry{};
     words = words.subspan(5);
     while (!words.empty()) {
@@ -192,12 +197,13 @@ struct Key {
     const PipelineShader* fragment;
     u32 push_bytes;
     pipeline::State state;
+    const PipelineShader* evaluation{};
     auto operator<=>(const Key&) const = default;
 };
 
 struct Product {
     explicit Product(const Device& owner) : device(owner) {}
-    Pipeline View() const { return {pipeline, layout, sets}; }
+    Pipeline View() const { return {pipeline, layout, sets, stages, spans ? &*spans : nullptr}; }
     ~Product() {
         const auto& api = device.Api();
         api.vkDestroyPipeline(device.Handle(), pipeline, nullptr);
@@ -207,11 +213,10 @@ struct Product {
         }
     }
 
-    void MakeLayout(const Key& key) {
+    void MakeLayout(const Key& key, const PipelineShader* control) {
         const auto& limits = device.Caps().properties.limits;
         std::map<std::pair<u32, u32>, VkDescriptorSetLayoutBinding> slots;
-        VkShaderStageFlags stages{};
-        for (const auto* shader : {key.first, key.fragment}) {
+        for (const auto* shader : {key.first, control, key.evaluation, key.fragment}) {
             if (!shader) {
                 continue;
             }
@@ -228,6 +233,14 @@ struct Product {
                 counts.Add(binding);
             }
             counts.CheckStage(limits);
+        }
+        if (key.state.spans) {
+            if (!slots.empty() && slots.rbegin()->first.first >= pipeline::SpanPlan::kStatusSet) {
+                throw Error{"reserved span status set", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            spans = pipeline::InspectSpans(key.first->words, key.fragment->words);
+            slots[{pipeline::SpanPlan::kStatusSet, 0}] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
+                                                          VK_SHADER_STAGE_GEOMETRY_BIT, nullptr};
         }
         std::vector<std::vector<VkDescriptorSetLayoutBinding>> groups;
         Counts total;
@@ -268,6 +281,8 @@ struct Product {
     std::vector<VkDescriptorSetLayout> sets;
     VkPipelineLayout layout{};
     VkPipeline pipeline{};
+    VkShaderStageFlags stages{};
+    std::optional<pipeline::SpanPlan> spans;
 };
 
 VkPipelineShaderStageCreateInfo StageInfo(const PipelineShader& shader) {
@@ -299,6 +314,23 @@ struct Pipelines::Cache {
     std::map<Key, std::shared_future<std::unique_ptr<Product>>> entries;
     PipelineStats stats;
 
+    const PipelineShader* Intern(const Pipelines* owner, Source source) {
+        const std::lock_guard lock{mutex};
+        auto [it, inserted] = shaders.try_emplace(std::move(source));
+        auto& shader = it->second;
+        if (!shader.module) {
+            VkShaderModuleCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+            info.codeSize = it->first.words.size() * sizeof(u32);
+            info.pCode = it->first.words.data();
+            const auto module = CreateHandle<VkShaderModule>(
+                "shader module", device.Api().vkCreateShaderModule, device.Handle(), &info, nullptr);
+            shader = {owner, module, it->first.stage, it->first.slots, it->first.words};
+            ++stats.shader_modules;
+        }
+        return &shader;
+    }
+
     std::unique_ptr<Product> Build(const Key& key) {
         auto result = std::make_unique<Product>(device);
         if (key.fragment) {
@@ -308,7 +340,21 @@ struct Pipelines::Cache {
             }
         }
         pipeline::CheckFormats(device, key.state);
-        result->MakeLayout(key);
+        const PipelineShader* control{};
+        if (key.evaluation) {
+            const auto points = key.state.patch_control_points;
+            const auto locations =
+                pipeline::PatchLocations(device.Caps().properties.limits, points, key.first->words,
+                                         key.evaluation->words, key.fragment->words);
+            control = Intern(
+                key.first->owner,
+                {VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, pipeline::ControlShader(points, locations), {}});
+        }
+        result->MakeLayout(key, control);
+        const auto* geometry =
+            key.state.spans
+                ? Intern(key.first->owner, {VK_SHADER_STAGE_GEOMETRY_BIT, pipeline::SpanShader(device), {}})
+                : nullptr;
         VkPipelineCreationFeedback feedback{};
         VkPipelineCreationFeedbackCreateInfo report{};
         report.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO;
@@ -323,16 +369,31 @@ struct Pipelines::Cache {
             const std::lock_guard lock{mutex};
             ++stats.pipeline_calls;
         }
-        if (key.fragment) {
-            std::array stages{StageInfo(*key.first), StageInfo(*key.fragment)};
-            const u32 comparison = std::to_underlying(key.state.alpha_test);
-            constexpr VkSpecializationMapEntry entry{pipeline::kAlphaSpecId, 0, sizeof(comparison)};
-            const VkSpecializationInfo alpha{1, &entry, sizeof(comparison), &comparison};
-            if (key.state.alpha_test != Compare::Always) {
-                stages[1].pSpecializationInfo = &alpha;
+        const u32 comparison = std::to_underlying(key.state.alpha_test);
+        constexpr VkSpecializationMapEntry entry{pipeline::kAlphaSpecId, 0, sizeof(comparison)};
+        const VkSpecializationInfo alpha{1, &entry, sizeof(comparison), &comparison};
+        const auto stage = [&](const PipelineShader& shader) {
+            auto info = StageInfo(shader);
+            if (shader.stage == VK_SHADER_STAGE_FRAGMENT_BIT && key.state.alpha_test != Compare::Always) {
+                info.pSpecializationInfo = &alpha;
             }
+            return info;
+        };
+        if (geometry) {
             result->pipeline =
-                pipeline::CreateGraphics(device, driver, result->layout, key.state, stages, report);
+                pipeline::CreateSpans(device, driver, result->layout, key.state, StageInfo(*key.first),
+                                      StageInfo(*geometry), stage(*key.fragment), report);
+        } else if (key.fragment) {
+            std::array<VkPipelineShaderStageCreateInfo, 4> stages;
+            std::size_t count{};
+            const auto* fragment = key.state.discard ? nullptr : key.fragment;
+            for (const auto* shader : {key.first, control, key.evaluation, fragment}) {
+                if (shader) {
+                    stages[count++] = stage(*shader);
+                }
+            }
+            result->pipeline = pipeline::CreateGraphics(device, driver, result->layout, key.state,
+                                                        {stages.data(), count}, report);
         } else {
             VkComputePipelineCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -408,7 +469,9 @@ std::expected<std::unique_ptr<Pipelines>, Error> Pipelines::Open(const Device& d
 
 std::optional<shader::HostCaps> Pipelines::ShaderCaps(shader::Stage stage) const {
     const auto flag = StageFlag(stage);
-    if (!flag) {
+    if (!flag ||
+        (stage == shader::Stage::TessEvaluation && (!cache->device.Caps().features.tessellationShader ||
+                                                    cache->device.Policy().Applies("tessellationShader")))) {
         return std::nullopt;
     }
     return cache->device.Caps().ShaderCaps(*flag);
@@ -419,10 +482,11 @@ std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stag
                                                               const shader::Translated& translated) try {
     const auto& device = cache->device;
     const auto flag = StageFlag(stage);
-    if (!flag) {
+    const auto available = ShaderCaps(stage);
+    if (!flag || !available) {
         throw Error{"unsupported pipeline stage", VK_ERROR_FEATURE_NOT_PRESENT};
     }
-    if (caps != device.Caps().ShaderCaps(*flag)) {
+    if (caps != *available) {
         throw Error{"shader capabilities mismatch", VK_ERROR_FEATURE_NOT_PRESENT};
     }
     if (!HasMain(translated.spirv, *flag, device.Caps().properties.limits)) {
@@ -433,34 +497,25 @@ std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stag
         source.slots.push_back(Describe(device, resource));
     }
     std::ranges::sort(source.slots);
-    const std::lock_guard lock{cache->mutex};
-    auto [it, inserted] = cache->shaders.try_emplace(std::move(source));
-    auto& shader = it->second;
-    if (!shader.module) {
-        VkShaderModuleCreateInfo info{};
-        info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        info.codeSize = it->first.words.size() * sizeof(u32);
-        info.pCode = it->first.words.data();
-        const auto module = CreateHandle<VkShaderModule>("shader module", device.Api().vkCreateShaderModule,
-                                                         device.Handle(), &info, nullptr);
-        shader = {this, module, *flag, it->first.slots};
-        ++cache->stats.shader_modules;
-        shader.words = it->first.words;
-    }
-    return &shader;
+    return cache->Intern(this, std::move(source));
 } catch (Error error) {
     return std::unexpected(error);
 }
 
 std::expected<Pipeline, Error> Pipelines::Graphics(const PipelineShader& vertex,
                                                    const PipelineShader& fragment, const DrawState& state,
-                                                   Topology topology) try {
+                                                   Topology topology, const PipelineShader* evaluation) try {
     if (vertex.owner != this || fragment.owner != this || vertex.stage != VK_SHADER_STAGE_VERTEX_BIT ||
-        fragment.stage != VK_SHADER_STAGE_FRAGMENT_BIT) {
+        fragment.stage != VK_SHADER_STAGE_FRAGMENT_BIT ||
+        (topology == Topology::Patches) != bool(evaluation) ||
+        (evaluation &&
+         (evaluation->owner != this || evaluation->stage != VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ||
+          state.bindings.push_constants.size() < 80))) {
         throw Error{"graphics stages", VK_ERROR_FEATURE_NOT_PRESENT};
     }
-    return cache->Get({&vertex, &fragment, 0, pipeline::Describe(cache->device.Caps(), state, topology)},
-                      state.bindings);
+    return cache->Get(
+        {&vertex, &fragment, 0, pipeline::Describe(cache->device.Caps(), state, topology), evaluation},
+        state.bindings);
 } catch (Error error) {
     return std::unexpected(error);
 }

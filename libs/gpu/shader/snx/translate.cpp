@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
 #include "gpu/shader/translator.hpp"
 
 #include <algorithm>
@@ -71,8 +73,14 @@ constexpr std::array kStages{ST_VS, ST_TCS, ST_TES, ST_GS, ST_FS, ST_CS, ST_TS, 
 constexpr u32 kMaxwellHeader = 80;
 
 std::optional<Refusal> Validate(const TranslateRequest& request) {
-    if (request.facts.viewport_swizzle != kIdentitySwizzle) {
-        return Refusal{"viewport swizzle", 0, "position swizzling unavailable"};
+    if (const auto& axes = request.facts.viewport_swizzle; axes != kIdentitySwizzle) {
+        if (request.stage != Stage::Vertex || request.isa != GuestIsa::Maxwell) {
+            return Refusal{"viewport swizzle", 0, "requires a Maxwell vertex shader"};
+        }
+        if (request.facts.clip_mask > 0xff ||
+            std::ranges::any_of(axes, [](ViewportAxis axis) { return axis > ViewportAxis::NegativeW; })) {
+            return Refusal{"viewport swizzle", 0, "invalid clip distances or position selector"};
+        }
     }
     if (const auto& layout = request.facts.feedback) {
         if (request.stage != Stage::Vertex || request.isa != GuestIsa::Maxwell ||
@@ -91,6 +99,9 @@ std::optional<Refusal> Validate(const TranslateRequest& request) {
                 return Refusal{"transform feedback", 0, "unsupported or repeated output word"};
             }
         }
+    }
+    if (request.facts.tessellation || !request.facts.last_pre_raster) {
+        return Refusal{"tessellation", 0, "patch shader variants unavailable"};
     }
     const bool ampere = request.isa == GuestIsa::Ampere;
     const auto bytes = request.code.size();
@@ -187,6 +198,13 @@ Module Emit(const TranslateRequest& request, ShaderInfo& info, std::size_t& size
     info.tex_int_mask = facts.integer_textures;
     info.tex_sint_mask = facts.signed_textures;
     info.clip_enable = facts.clip_mask;
+    if (facts.viewport_swizzle != kIdentitySwizzle) {
+        info.clip_enable |= SNX_SH_SWIZZLE;
+        for (u32 i = 0; i < facts.viewport_swizzle.size(); ++i) {
+            const u32 code = std::to_underlying(facts.viewport_swizzle[i]);
+            info.clip_enable |= code << (SNX_SH_SWIZZLE_SHIFT + 4 * i);
+        }
+    }
     if (const auto& layout = facts.feedback) {
         info.xfb.stride[0] = static_cast<u16>(layout->stride);
         info.xfb.count[0] = static_cast<u8>(layout->slots.size());

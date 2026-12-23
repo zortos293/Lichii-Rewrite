@@ -55,3 +55,5 @@ with tempfile.TemporaryDirectory() as work:
 
     run(root, 4, "[.feedback]")
     run(root, 0, "[.feedback]")
+    run(root, 6, "[.swizzle]")
+    run(root, 0, "[.swizzle]")

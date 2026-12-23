@@ -124,6 +124,14 @@ Each direct RGBA8 draw keeps its own ordered hashes and registration key. No
 registration occurs for a bind alone. The owner registers a new pair through
 `Inputs.register_graphics` before the queue publishes the submission.
 
+`SetViewportSwizzles` copies four signed selectors for viewport zero during
+recording. Other slots and counts are unsupported. Replay keeps the selectors
+on the queue even when the program changes. `Inputs.specialize_vertex`
+resolves nonidentity mappings before descriptor lookup. An external graphics
+pipeline with no guest vertex source cannot apply them. [DrawTexture](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17206-L17218)
+uses its own pixel rectangle and identity mapping, so this setting does not
+affect blit eligibility.
+
 Transform feedback uses one output range, bound singly or as a one-element list.
 Begin writes the vertex stride to the [control block](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/xfb.c#L29-L63)
 and resets four private byte counters. With a control address, pause and end
@@ -161,9 +169,11 @@ instance on hosts without shader draw parameters. Otherwise it stays zero and
 the [vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sail/sm53_io_spirv.h#L87-L98)
 subtracts Vulkan's `BaseInstance` from `InstanceIndex`. Byte 4 selects conversion from near = −w
 (1.0) or near = 0 (0.0). Byte 44 holds target height as an integer. Byte 48
-holds point size, bytes 56–79 the default tessellation levels and bytes 80–95
+holds the point-list size (1 for other topologies), bytes 56–79 the default tessellation levels and bytes 80–95
 the signed viewport. Upper-left origin changes `(y, h)` to `(y + h, −h)` on the
 draw copy only. It leaves scissor coordinates and the next draw's input intact.
+Point size and line width start at 1 on each queue. Each setter changes only
+its own value. Neither affects a filled `DrawTexture` blit.
 The [device modes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L739-L758)
 are sampled at submission, not when the guest records the command buffer.
 
@@ -176,6 +186,11 @@ nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `A
 
 The [guest adapter](../guest/README.md) owns the queue and sync ABI.
 Each draw takes the [bound state](../recorder/README.md#draw-state) at that point on its queue.
+The queue starts with rasterizer discard and depth clamp off and
+[prefers the last vertex](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L231)
+for flat shading. `SetProvokingVertexMode` requires first (0) or last (1). These
+[three setters](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1761-L1777)
+survive polygon binds. Rasterizer discard keeps vertex work and queries active.
 Blend equations, enable and write mask update independently of the target image. Clear masks
 are separate. The queue retains the [alpha comparison, reference and blend constant](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L671-L690)
 across target changes. Rebinding color state does not reset either dynamic value.
@@ -226,6 +241,8 @@ using or replacing the guest program. Replay can lower a nearest, clamp-to-edge
 sample to a blit between disjoint single-level RGBA8 UNORM surfaces. This requires
 upper-left coordinates, whole in-bounds corners, a nonempty source, a scissor
 covering the destination and no fragment operations that would change the copy.
+Rasterizer discard rules out the blit. The rectangle has no flat vertex attributes
+and does not cross a clip plane, so provoking vertex and depth clamp do not.
 Source axes can run backwards. A nonpositive destination size draws nothing.
 Unsupported cases fail submission instead of dropping masks, clipping or filtering.
 The [reference raster path](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17167-L17181)

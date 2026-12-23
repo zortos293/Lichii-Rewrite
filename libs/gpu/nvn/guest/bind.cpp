@@ -93,6 +93,27 @@ std::optional<Descriptor> LowerBinding(shader::Resource& resource, i32 stage) {
     return descriptor;
 }
 
+std::optional<GraphicsModule> Compile(const ProgramStage& stage, shader::HostCaps caps,
+                                      shader::PipelineFacts facts) {
+    const auto request = stage.Request(caps, facts);
+    if (!request) {
+        return {};
+    }
+    auto translated = shader::Translate(*request);
+    if (!translated) {
+        return {};
+    }
+    GraphicsModule module{std::move(*translated), {}};
+    for (auto& resource : module.translated.resources) {
+        const auto descriptor = LowerBinding(resource, stage.stage == shader::Stage::Vertex ? 0 : 1);
+        if (!descriptor) {
+            return {};
+        }
+        module.layout.push_back(*descriptor);
+    }
+    return module;
+}
+
 ShaderHash Intern(std::unordered_map<ShaderHash, GraphicsModule>& modules, GraphicsModule module) {
     u64 hash = 14695981039346656037ull;
     for (auto word : module.translated.spirv) {
@@ -100,8 +121,11 @@ ShaderHash Intern(std::unordered_map<ShaderHash, GraphicsModule>& modules, Graph
     }
     for (;; ++hash) {
         const auto [it, added] = modules.try_emplace(ShaderHash{hash}, std::move(module));
-        if (added ||
-            (it->second.translated.spirv == module.translated.spirv && it->second.layout == module.layout)) {
+        const auto& saved = it->second;
+        if (added || (saved.translated.spirv == module.translated.spirv && saved.layout == module.layout &&
+                      bool(saved.vertex) == bool(module.vertex) &&
+                      (!saved.vertex || (saved.vertex->caps == module.vertex->caps &&
+                                         saved.vertex->source == module.vertex->source)))) {
             return it->first;
         }
     }
@@ -134,23 +158,14 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
             if (!caps || stage.early_tests) {
                 return std::unexpected(Error::Unsupported);
             }
-            const auto request = stage.Request(*caps, {});
-            if (!request) {
+            auto module = Compile(stage, *caps, {});
+            if (!module) {
                 return std::unexpected(Error::Unsupported);
             }
-            auto translated = shader::Translate(*request);
-            if (!translated) {
-                return std::unexpected(Error::Unsupported);
+            if (stage.stage == shader::Stage::Vertex) {
+                module->vertex = std::make_unique<VertexVariants>(stage, *caps);
             }
-            GraphicsModule module{std::move(*translated), {}};
-            for (auto& resource : module.translated.resources) {
-                const auto descriptor = LowerBinding(resource, static_cast<i32>(i));
-                if (!descriptor) {
-                    return std::unexpected(Error::Unsupported);
-                }
-                module.layout.push_back(*descriptor);
-            }
-            stage.translated = Intern(modules_, std::move(module));
+            stage.translated = Intern(modules_, std::move(*module));
         }
         bind.stages[i] = stage.translated;
         if (stage.feedback) {
@@ -158,6 +173,20 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
         }
     }
     return bind;
+}
+
+std::optional<ShaderHash> Guest::SpecializeVertex(ShaderHash base, shader::ViewportSwizzle axes) {
+    auto& vertex = *modules_.at(base).vertex;
+    if (const auto it = vertex.variants.find(axes); it != vertex.variants.end()) {
+        return it->second;
+    }
+    auto module = Compile(vertex.source, vertex.caps, {.viewport_swizzle = axes});
+    if (!module) {
+        return {};
+    }
+    const auto hash = Intern(modules_, std::move(*module));
+    vertex.variants.emplace(axes, hash);
+    return hash;
 }
 
 std::optional<ProgramKey> Guest::RegisterGraphics(GraphicsPair pair) {

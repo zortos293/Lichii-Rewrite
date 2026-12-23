@@ -67,6 +67,17 @@ using ViewportSwizzle = std::array<ViewportAxis, 4>;
 inline constexpr ViewportSwizzle kIdentitySwizzle{ViewportAxis::PositiveX, ViewportAxis::PositiveY,
                                                   ViewportAxis::PositiveZ, ViewportAxis::PositiveW};
 
+enum class TessDomain : u8 { Isolines, Triangles, Quads };
+enum class TessSpacing : u8 { Equal, FractionalOdd, FractionalEven };
+enum class TessOutput : u8 { Points, Lines, Clockwise, CounterClockwise };
+
+struct Tessellation {
+    TessDomain domain;
+    TessSpacing spacing;
+    TessOutput output;
+    bool operator==(const Tessellation&) const = default;
+};
+
 struct PipelineFacts {
     std::array<u32, 3> local_size{1, 1, 1};
     u32 shared_bytes{};
@@ -78,6 +89,8 @@ struct PipelineFacts {
     std::array<StorageFormat, 8> storage_formats{};
     std::optional<FeedbackLayout> feedback{};
     ViewportSwizzle viewport_swizzle = kIdentitySwizzle;
+    std::optional<Tessellation> tessellation{};
+    bool last_pre_raster{true};
     bool operator==(const PipelineFacts&) const = default;
 };
 

@@ -93,6 +93,26 @@ constexpr std::array<u64, 11> kVertex{kSchedule,
                                       kStoreVector | (0x90ull << 20),
                                       kMaxwellExit};
 
+TEST_CASE("A warm vertex shader cannot satisfy an unsupported patch variant") {
+    ShaderCache cache;
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(kVertex)), kVertexHeader);
+    const PipelineFacts plain;
+    CHECK(plain.last_pre_raster);
+    CHECK_FALSE(plain.tessellation);
+    const auto* original = Checked(cache.Specialize(key, plain, {}));
+    auto intermediate = plain;
+    intermediate.last_pre_raster = false;
+    auto evaluation = plain;
+    evaluation.tessellation = Tessellation{TessDomain::Quads, TessSpacing::Equal, TessOutput::Clockwise};
+    for (const auto& facts : {intermediate, evaluation}) {
+        const auto result = cache.Specialize(key, facts, {});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().instruction == "tessellation");
+    }
+    CHECK(Checked(cache.Specialize(key, plain, {})) == original);
+}
+
 TEST_CASE("A warm shader cannot satisfy an unsupported viewport swizzle") {
     ShaderCache cache;
     constexpr std::array program{kExit, kDone};
@@ -109,6 +129,36 @@ TEST_CASE("A warm shader cannot satisfy an unsupported viewport swizzle") {
     REQUIRE_FALSE(result);
     CHECK(result.error().instruction == "viewport swizzle");
     CHECK(Checked(cache.Specialize(key, facts, {})) == plain);
+}
+
+TEST_CASE("Vertex swizzles survive restart alongside clip distances and feedback", "[.swizzle]") {
+    ShaderCache cache("cache", "state");
+    auto code = kVertex;
+    code[9] = kStoreVector | (0x2c0ull << 20);
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(code)), kVertexHeader);
+    const HostCaps caps{.max_feedback_stride = 512};
+    const auto* plain = Checked(cache.Specialize(key, {}, caps));
+    PipelineFacts facts;
+    std::swap(facts.viewport_swizzle[0], facts.viewport_swizzle[1]);
+    const auto* swapped = Checked(cache.Specialize(key, facts, caps));
+    CHECK(swapped->Module().spirv != plain->Module().spirv);
+    const auto swap = facts;
+    facts.viewport_swizzle[0] = ViewportAxis::NegativeY;
+    const auto* negative = Checked(cache.Specialize(key, facts, caps));
+    CHECK(negative->Module().spirv != swapped->Module().spirv);
+    facts.clip_mask = 1;
+    const auto* clipped = Checked(cache.Specialize(key, facts, caps));
+    CHECK(clipped->Module().spirv != negative->Module().spirv);
+    facts.feedback = FeedbackLayout{12, {28, 29, 30}};
+    const auto* captured = Checked(cache.Specialize(key, facts, caps));
+    CHECK(captured->Module().spirv != clipped->Module().spirv);
+    facts.viewport_swizzle = kIdentitySwizzle;
+    const auto* unswizzled = Checked(cache.Specialize(key, facts, caps));
+    CHECK(unswizzled->Module().spirv != captured->Module().spirv);
+    CHECK(Checked(cache.Specialize(key, {}, caps)) == plain);
+    CHECK(Checked(cache.Specialize(key, swap, caps)) == swapped);
+    std::cout << "guest translations: " << cache.Translations() << '\n';
 }
 
 TEST_CASE("Vertex feedback variants retain their stride and component order on restart", "[.feedback]") {
