@@ -197,6 +197,8 @@ struct CopyCall {
     Submission submission;
     std::variant<BufferRange, ImageRegion> source, destination;
     bool linear_filter{};
+    u64 buffer_row_stride{};
+    bool mirror_x{}, mirror_y{};
 };
 
 enum class ColorSpace : u8 { Srgb, Linear, Hdr10, ScRgb };
