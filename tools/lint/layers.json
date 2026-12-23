@@ -57,11 +57,19 @@
     },
     "PicoSHA2": {
       "headers": "^picosha2\\.h$",
-      "allowed": ["os/fs/container", "mods"]
+      "allowed": ["os/fs/container", "mods", "cpu/aot", "os/loader"]
+    },
+    "LZ4": {
+      "headers": "^lz4\\.h$",
+      "allowed": ["os/loader"]
     },
     "Zstandard": {
       "headers": "^zstd\\.h$",
-      "allowed": ["os/fs/container"]
+      "allowed": ["os/fs/container", "cpu/aot"]
+    },
+    "ScarletNX CPU cache key": {
+      "headers": "^common/cpu/(aarch64/a64_decoder|recompiler/jit/jit_cache)\\.h$",
+      "allowed": ["cpu/snx"]
     },
     "ScarletNX": {
       "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",

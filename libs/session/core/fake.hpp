@@ -3,12 +3,13 @@
 #include <chrono>
 #include <optional>
 
-#include "session/message.hpp"
+#include "session/core/headless.hpp"
 
 namespace lichii::session {
 
 class Fake {
 public:
+    static constexpr auto kIdentity = headless::kFake;
     std::optional<Fatal> Load(const Boot& boot);
     bool Set(const SetSetting& setting);
     FrameStats Frame() const;

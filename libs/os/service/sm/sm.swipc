@@ -6,7 +6,7 @@
 type nn::sm::ServiceName = bytes<8>;
 
 interface nn::sm::detail::IUserInterface is sm: {
-    @stub [0] RegisterClient(pid);
+    [0] RegisterClient(pid);
     [1] GetServiceHandle(nn::sm::ServiceName name) -> handle<move, session> session;
     @cmif [2] RegisterService(nn::sm::ServiceName name, b8 is_light, i32 max_sessions) -> handle<move, port> port;
     # TIPC keeps the declared order. Switch 2 programs may put a service space first
@@ -16,5 +16,5 @@ interface nn::sm::detail::IUserInterface is sm: {
         -> handle<move, port> port;
     [3] UnregisterService(nn::sm::ServiceName name);
     @tipc @unsorted [3] UnregisterServiceInSpace(u32 space, nn::sm::ServiceName name);
-    @stub [4] DetachClient(pid);
+    [4] DetachClient(pid);
 }
