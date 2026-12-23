@@ -108,21 +108,8 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
         target_->Upload(*buffers_, commands_);
-        target_->Transition(commands_, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-        VkRenderingAttachmentInfo color{};
-        color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        color.imageView = target_->View();
-        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        VkRenderingInfo rendering{};
-        rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
-        rendering.renderArea.extent = {width, height};
-        rendering.layerCount = 1;
-        rendering.colorAttachmentCount = 1;
-        rendering.pColorAttachments = &color;
+        target_->BeginColor(commands_, {{0, 0}, {width, height}});
         const auto& api = device_->Api();
-        api.vkCmdBeginRendering(commands_, &rendering);
         Bind(*pipeline, state.bindings, VK_PIPELINE_BIND_POINT_GRAPHICS);
         const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
         api.vkCmdSetViewport(commands_, 0, 1, &viewport);

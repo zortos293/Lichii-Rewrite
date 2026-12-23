@@ -38,6 +38,10 @@ snapshot cache hit. These are host work limits, not NVN memory charges.
   the mapping, allocation and any sampler alive. Reuse of a guest address needs a new identity.
 - `Inputs` supplies the resolved programs, descriptor layouts, optional pinned depth view,
   optional pinned color target at slot zero and optional viewport for this submission.
+  These are initial values. Target, viewport and scissor commands override them in
+  list order. Each draw and clear snapshots its own state. Recorded bindings carry
+  over on the same queue, not to other queues. Rebinding or closing releases the
+  queue's lease, but a recording or in-flight submission can still own the image.
   Set `Pipeline::push_bytes` to the size of the registered layout's push range, in whole
   words up to 128 bytes. Submission checks `push_constants` against this range and copies
   the values. A descriptor maps one NVN kind, stage and slot to a renderer set, binding and array
@@ -56,8 +60,9 @@ clear, barriers, combined textures, uniform and storage buffers, inline uniform 
 nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `All`.
 
 No guest queue, sync, event or window API is wired here. There is no guest CPU wait, event
-polling, present, texture copy, program switch, vertex layout, color target or general graphics
-state recording. Submission inputs are not state-setting commands. The
+polling, present, program switch, vertex layout or general graphics state recording.
+Texture copies support one RGBA8 image region to a packed buffer. Both ranges
+refresh by pool identity immediately before the copy. The
 [Vulkan integration test](../../vk/renderer/README.md) exercises a subset of replay.
 Task and mesh stages are unsupported. The CPU/OS bridge must still build checked
 frames, route guest calls, supply mappings and return ABI results. See the

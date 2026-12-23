@@ -3,6 +3,8 @@
 #include "gpu/vk/device/check.hpp"
 #include "gpu/vk/image/format.hpp"
 
+#include <algorithm>
+
 namespace lichii::gpu::vk {
 namespace {
 
@@ -137,6 +139,33 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands) {
     device_.Api().vkCmdCopyBufferToImage(commands, staging_, image_, layout_, 1, &copy_);
 }
 
+void Target::BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear) {
+    Transition(commands, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    VkRenderingAttachmentInfo color{};
+    color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+    color.imageView = view_;
+    color.imageLayout = layout_;
+    color.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if (clear) {
+        std::ranges::copy(*clear, color.clearValue.color.float32);
+    }
+    VkRenderingInfo rendering{};
+    rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+    rendering.renderArea = area;
+    rendering.layerCount = 1;
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachments = &color;
+    device_.Api().vkCmdBeginRendering(commands, &rendering);
+}
+
+void Target::Readback(VkCommandBuffer commands, Rect region, BufferRange destination) {
+    copy_.imageOffset = {region.x, region.y, 0};
+    copy_.imageExtent = {region.width, region.height, 1};
+    destination_ = destination;
+    Readback(commands);
+}
+
 void Target::Readback(VkCommandBuffer commands) {
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_, 1, &copy_);
@@ -159,6 +188,12 @@ void Target::Commit(Buffers& buffers) {
         return;
     }
     Check(device_.Api().vkInvalidateMappedMemoryRanges(device_.Handle(), 1, &mapped_), "read target");
+    if (destination_) {
+        if (!buffers.Write(*destination_, bytes_.first(destination_->size))) {
+            throw Error{"land texture copy", VK_ERROR_UNKNOWN};
+        }
+        return;
+    }
     const auto original = buffers.View(storage_);
     std::vector<std::byte> output(original.begin(), original.end());
     if (!transfer_->Download(bytes_, output) || !buffers.Write(storage_, output)) {

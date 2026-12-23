@@ -15,11 +15,12 @@ public:
     void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage);
     void Upload(Buffers& buffers, VkCommandBuffer commands);
     void Transition(VkCommandBuffer commands, VkImageLayout layout);
+    void BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear = nullptr);
     void Readback(VkCommandBuffer commands);
+    void Readback(VkCommandBuffer commands, Rect region, BufferRange destination);
     void Commit(Buffers& buffers);
 
     VkImage Image() const { return image_; }
-    VkImageView View() const { return view_; }
     VkImageSubresourceRange Range() const { return {copy_.imageSubresource.aspectMask, 0, 1, 0, 1}; }
 
 private:
@@ -34,6 +35,7 @@ private:
     VkBuffer staging_{};
     VkMappedMemoryRange mapped_{};
     std::span<std::byte> bytes_;
+    std::optional<BufferRange> destination_;
     bool write_{};
 };
 

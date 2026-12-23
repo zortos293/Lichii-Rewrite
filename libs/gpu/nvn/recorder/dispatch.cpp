@@ -19,6 +19,21 @@ struct BufferObject {
 static_assert(offsetof(BufferObject, guest_flag) == 0x10);
 static_assert(sizeof(BufferObject) <= 0x90);
 
+struct CopyRegion {
+    i32 x, y, z, width, height, depth;
+};
+static_assert(sizeof(CopyRegion) == 24);
+
+bool SingleColor(const ImageView& view) {
+    return view.format == Format::Rgba8Unorm && view.samples == 1 && view.extent.depth == 1 &&
+           view.layers == 1 && view.levels == 1 && !view.base_layer && !view.base_mip;
+}
+
+Result Unsupported(Function fn) {
+    Unimplemented(kNames[static_cast<u16>(fn)]);
+    return std::unexpected(Error::Unsupported);
+}
+
 } // namespace
 
 template <class Binding>
@@ -142,6 +157,62 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, DispatchCompute{args.x, args.y, args.z});
         } else if constexpr (fn == CommandBufferBarrier) {
             return Append(buffer, Barrier{args.bits});
+        } else if constexpr (fn == CommandBufferSetRenderTargets) {
+            if (!image_ || args.n != 1 || args.views.address || args.depth.address ||
+                args.depth_view.address) {
+                return Unsupported(fn);
+            }
+            const auto address = memory_.Read<decltype(args.colors.address)>(args.colors.address);
+            if (!address) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            auto color = image_(*address);
+            if (!color || !color->owner) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            if (!SingleColor(color->value)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetRenderTargets{std::move(*color)});
+        } else if constexpr (fn == CommandBufferSetViewport || fn == CommandBufferSetScissor) {
+            if (args.w < 0 || args.h < 0) {
+                return Unsupported(fn);
+            }
+            const Rect rect{args.x, args.y, static_cast<u32>(args.w), static_cast<u32>(args.h)};
+            if constexpr (fn == CommandBufferSetViewport) {
+                return Append(buffer, SetViewport{rect});
+            } else {
+                return Append(buffer, SetScissor{rect});
+            }
+        } else if constexpr (fn == CommandBufferClearColor) {
+            if (args.index != 0 || args.mask != 0xf) {
+                return Unsupported(fn);
+            }
+            const auto rgba = memory_.Read<std::array<f32, 4>>(args.rgba.address);
+            if (!rgba) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, ClearColorF{*rgba});
+        } else if constexpr (fn == CommandBufferCopyTextureToBuffer) {
+            if (!image_ || args.v.address || args.flags) {
+                return Unsupported(fn);
+            }
+            auto source = image_(args.t.address);
+            if (!source || !source->owner) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            const auto region = memory_.Read<CopyRegion>(args.region.address);
+            if (!region) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            const auto [x, y, z, width, height, depth] = *region;
+            const auto extent = source->value.extent;
+            if (!SingleColor(source->value) || z || depth != 1 || x < 0 || y < 0 || width <= 0 ||
+                height <= 0 || i64{x} + width > extent.width || i64{y} + height > extent.height) {
+                return Unsupported(fn);
+            }
+            const Rect rect{x, y, static_cast<u32>(width), static_cast<u32>(height)};
+            return Append(buffer, CopyTextureToBuffer{std::move(*source), rect, args.dst});
         } else if constexpr (fn == CommandBufferClearDepthStencil) {
             return Append(buffer,
                           ClearDepthStencil{args.depth, args.depth_mask, args.stencil, args.stencil_mask});
@@ -241,6 +312,11 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
+    route(a32::CommandBufferSetRenderTargets{}, a64::CommandBufferSetRenderTargets{});
+    route(a32::CommandBufferSetViewport{}, a64::CommandBufferSetViewport{});
+    route(a32::CommandBufferSetScissor{}, a64::CommandBufferSetScissor{});
+    route(a32::CommandBufferClearColor{}, a64::CommandBufferClearColor{});
+    route(a32::CommandBufferCopyTextureToBuffer{}, a64::CommandBufferCopyTextureToBuffer{});
     route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
     route(a32::CommandBufferBindUniformBuffer{}, a64::CommandBufferBindUniformBuffer{});
