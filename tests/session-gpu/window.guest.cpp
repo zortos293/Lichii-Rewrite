@@ -142,9 +142,17 @@ extern "C" void Boot() {
     Call("nvnWindowFinalize", &window);
     Check(Call("nvnWindowInitialize", &window, &builder));
     Check(!Call("nvnQueueAcquireTexture", &queue, &window, &index) && index == 0);
-    for (unsigned i = 0; i < 8192; ++i) {
-        pixels[i] = 0xff0000ff;
-    }
+    Object command;
+    Check(Call("nvnCommandBufferInitialize", &command, &device));
+    Call("nvnCommandBufferAddCommandMemory", &command, &pool, 0xc000, 4096);
+    Call("nvnCommandBufferBeginRecording", &command);
+    Call("nvnCommandBufferSetRenderTargets", &command, 1, list, 0, 0, 0);
+    Call("nvnCommandBufferSetViewport", &command, 0, 0, 32, 16);
+    Call("nvnCommandBufferSetScissor", &command, 0, 0, 32, 16);
+    const float color[]{1, 0, 0, 1};
+    Call("nvnCommandBufferClearColor", &command, 0, color, 15);
+    const auto handle = Call("nvnCommandBufferEndRecording", &command);
+    Call("nvnQueueSubmitCommands", &queue, 1, &handle);
     Call("nvnQueuePresentTexture", &queue, &window, index);
     Svc<0x17>(reopened);
     Call("nvnWindowFinalize", &window);
