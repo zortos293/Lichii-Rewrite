@@ -57,7 +57,7 @@ struct PoolBuilder {
     u64 device;
     GuestRange storage;
     i32 flags;
-    u32 reserved;
+    u32 native_handle;
 };
 
 struct Pool {

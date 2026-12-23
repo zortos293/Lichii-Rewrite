@@ -433,6 +433,169 @@ TEST_CASE("Guest permissions are checked across calls, including command payload
     }
 }
 
+TEST_CASE("A64 pool builders switch storage sources and keep live pool queries independent") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x24});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x100002000});
+    CHECK(m.Call("nvnMemoryPoolBuilderGetSize", {kBuilder}) == 0x100002000);
+    m.Call("nvnMemoryPoolBuilderSetNativeHandleNVX", {kBuilder, 7});
+    CHECK(m.Call("nvnMemoryPoolBuilderGetMemory", {kBuilder}) == 0);
+    CHECK(m.Call("nvnMemoryPoolBuilderGetSize", {kBuilder}) == 0);
+    CHECK(m.Call("nvnMemoryPoolBuilderGetDevice", {kBuilder}) == kDevice);
+    CHECK(m.Call("nvnMemoryPoolBuilderGetFlags", {kBuilder}) == 0x24);
+    m.Run(m.Lookup("nvnMemoryPoolInitialize"), {kPool, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x2000});
+    CHECK(m.Call("nvnMemoryPoolBuilderGetMemory", {kBuilder}) == kStorage);
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Call("nvnMemoryPoolBuilderSetNativeHandleNVX", {kBuilder, 8});
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    CHECK(m.Call("nvnMemoryPoolBuilderGetDevice", {kBuilder}) == 0);
+    CHECK(m.Call("nvnMemoryPoolBuilderGetFlags", {kBuilder}) == 0);
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    CHECK(m.Call("nvnMemoryPoolInitialize", {kSecond, kBuilder}) == 0);
+    CHECK(m.Call("nvnMemoryPoolGetSize", {kPool}) == 0x2000);
+    CHECK(m.Call("nvnMemoryPoolGetFlags", {kPool}) == 0x24);
+    CHECK(m.Call("nvnMemoryPoolMap", {kPool}) == kStorage);
+    CHECK(m.Call("nvnMemoryPoolGetBufferAddress", {kPool}) == kGpu);
+    m.Run(m.Lookup("nvnMemoryPoolBuilderGetFlags"), {kStack - 8});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(m.Lookup("nvnMemoryPoolGetSize"), {kPool});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE("A64 buffer slices check device, serial, pool identity and mapping bounds") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 builder = kBuilder + 0x100;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x24});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Run(m.Lookup("nvnBufferBuilderSetDevice"), {builder, kDevice + 8});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnBufferBuilderSetDevice", {builder, kDevice});
+    m.Call("nvnBufferBuilderSetDefaults", {builder});
+    CHECK(m.Call("nvnBufferBuilderGetDevice", {builder}) == kDevice);
+    const auto initialize = m.Lookup("nvnBufferInitialize");
+    m.Call("nvnBufferBuilderSetStorage", {builder, kPool, 0xf800, 0x800});
+
+    SECTION("Invalid and unresolved slices cannot publish a buffer") {
+        m.Run(initialize, {kStack - 4, builder});
+        CHECK(m.error == Error::InvalidMemory);
+        m.Run(initialize, {kFirst, kStack - 8});
+        CHECK(m.error == Error::InvalidMemory);
+        m.trace.unavailable = true;
+        m.Run(initialize, {kFirst, builder});
+        CHECK(m.error == Error::InvalidMemory);
+        m.trace.unavailable = false;
+        for (const auto& [offset, size] :
+             std::array<std::pair<u64, u64>, 4>{{{~u64{}, 1}, {1, ~u64{}}, {0x10000, 1}, {0, 0}}}) {
+            m.Call("nvnBufferBuilderSetStorage", {builder, kPool, offset, size});
+            m.Run(initialize, {kFirst, builder});
+            CHECK(m.error == Error::InvalidMemory);
+            CHECK(m.arena->Read<u64>(kFirst) == 0);
+        }
+        m.Call("nvnBufferBuilderSetStorage", {builder, kPool, 0, 1});
+        std::memset(m.arena->Base() + builder, 0, sizeof(u64));
+        m.Run(initialize, {kFirst, builder});
+        CHECK(m.error == Error::InvalidObject);
+        return;
+    }
+
+    REQUIRE(m.Call("nvnBufferInitialize", {kFirst, builder}) == 1);
+    m.Run(initialize, {kFirst, builder});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Call("nvnBufferBuilderGetMemoryPool", {builder}) == kPool);
+    CHECK(m.Call("nvnBufferBuilderGetMemoryOffset", {builder}) == 0xf800);
+    CHECK(m.Call("nvnBufferBuilderGetSize", {builder}) == 0x800);
+    CHECK(m.Call("nvnBufferGetMemoryPool", {kFirst}) == kPool);
+    CHECK(m.Call("nvnBufferGetMemoryOffset", {kFirst}) == 0xf800);
+    CHECK(m.Call("nvnBufferGetSize", {kFirst}) == 0x800);
+    CHECK(m.Call("nvnBufferGetAddress", {kFirst}) == kGpu + 0xf800);
+    CHECK(m.Call("nvnBufferMap", {kFirst}) == kStorage + 0xf800);
+
+    SECTION("Flush and invalidate use buffer-relative offsets") {
+        m.Call("nvnBufferBuilderSetStorage", {builder, kPool, 0x400, 0x800});
+        REQUIRE(m.Call("nvnBufferInitialize", {kSecond, builder}) == 1);
+        m.Call("nvnBufferBuilderSetDefaults", {builder});
+        CHECK(m.Call("nvnBufferBuilderGetMemoryPool", {builder}) == 0);
+        CHECK(m.Call("nvnBufferBuilderGetMemoryOffset", {builder}) == 0);
+        CHECK(m.Call("nvnBufferBuilderGetSize", {builder}) == 0);
+        CHECK(m.Call("nvnBufferMap", {kSecond}) == kStorage + 0x400);
+        for (const auto name : {"nvnBufferFlushMappedRange", "nvnBufferInvalidateMappedRange",
+                                "nvnMemoryPoolFlushMappedRange", "nvnMemoryPoolInvalidateMappedRange"}) {
+            const bool buffer = std::string_view{name}.starts_with("nvnBuffer");
+            const auto object = buffer ? kSecond : kPool;
+            const u64 size = buffer ? 0x800 : 0x10000;
+            CHECK(m.Call(name, {object, size - 1, 1}) == object);
+            const auto call = m.Lookup(name);
+            for (const auto offset : {size, ~u64{}}) {
+                CHECK(m.Run(call, {object, offset, 1}) == object);
+                CHECK(m.error == Error::InvalidMemory);
+            }
+            m.Run(call, {object, 1, ~u64{}});
+            CHECK(m.error == Error::InvalidMemory);
+        }
+    }
+
+    SECTION("Reusing a guest address does not revive its previous serial") {
+        const auto old = m.arena->Read<u64>(kFirst);
+        REQUIRE(old);
+        m.Call("nvnBufferFinalize", {kFirst});
+        REQUIRE(m.Call("nvnBufferInitialize", {kFirst, builder}) == 1);
+        std::memcpy(m.arena->Base() + kFirst, &*old, sizeof(u64));
+        m.Run(m.Lookup("nvnBufferMap"), {kFirst});
+        CHECK(m.error == Error::InvalidObject);
+        m.Run(m.Lookup("nvnBufferFinalize"), {kFirst});
+        CHECK(m.error == Error::InvalidObject);
+    }
+
+    SECTION("A retired pool stays pinned but cannot be replaced under a buffer") {
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+        CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+        m.Run(m.Lookup("nvnBufferGetAddress"), {kFirst});
+        CHECK(m.error == Error::InvalidObject);
+        m.Run(m.Lookup("nvnBufferMap"), {kFirst});
+        CHECK(m.error == Error::InvalidObject);
+        m.Run(initialize, {kSecond, builder});
+        CHECK(m.error == Error::InvalidObject);
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+        m.Call("nvnCommandBufferFinalize", {kCommand});
+        m.Call("nvnQueueFinalize", {kQueue});
+        m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+        CHECK(m.error == Error::InvalidState);
+        m.Call("nvnBufferFinalize", {kFirst});
+        CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Run(m.Lookup("nvnBufferFinalize"), {kFirst});
+        CHECK(m.error == Error::InvalidObject);
+        m.Call("nvnDeviceFinalize", {kDevice});
+    }
+
+    SECTION("CPU-inaccessible pools give no mapping") {
+        m.Call("nvnBufferFinalize", {kFirst});
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x21});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+        m.Call("nvnBufferBuilderSetStorage", {builder, kPool, 1, 32});
+        REQUIRE(m.Call("nvnBufferInitialize", {kFirst, builder}) == 1);
+        CHECK(m.Call("nvnMemoryPoolMap", {kPool}) == 0);
+        CHECK(m.Call("nvnBufferMap", {kFirst}) == 0);
+        CHECK(m.Call("nvnBufferGetAddress", {kFirst}) == kGpu + 1);
+        m.Run(m.Lookup("nvnBufferFlushMappedRange"), {kFirst, 0, 32});
+        CHECK(m.error == Error::InvalidMemory);
+    }
+}
+
 TEST_CASE("GPU addresses and immutable uploads stay pinned until the submission retires") {
     Machine m;
     m.Start();

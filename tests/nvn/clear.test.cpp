@@ -117,6 +117,86 @@ TEST_CASE("Amberlith CopyCase judges all six readback pools including padding", 
     REQUIRE(m.trace.completions == 7);
 }
 
+TEST_CASE("Amberlith judges a cached pool and copies between two buffer slices", "[.amberlith]") {
+    GuestMachine<Vulkan> m;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    const auto judge = [&](u64 start, u64 report, std::size_t count) {
+        CAPTURE(start);
+        cpu::Registers regs{};
+        regs.pc = image + start;
+        regs.sp = kStack - 0x1000;
+        regs.x[19] = regs.x[23] = regs.x[24] = image + 0x20b000;
+        regs.x[26] = 0x11a000;
+        m.calls.clear();
+        m.RunRegisters(regs);
+        REQUIRE_FALSE(m.calls.empty());
+        CAPTURE(regs.x[30], m.calls.size(), m.calls.back());
+        REQUIRE_FALSE(m.error);
+        REQUIRE(regs.x[30] == image + report + 4);
+        REQUIRE(regs.x[2] == 1);
+        REQUIRE(regs.x[3] == 1);
+        REQUIRE(regs.x[4] == 0);
+        REQUIRE(m.calls.size() == count);
+    };
+    judge(0xe94a8, 0xe9694, 12);
+    CHECK(m.calls.back() == Function::MemoryPoolMap);
+    judge(0xea228, 0xea434, 9);
+    CHECK(m.calls.back() == Function::MemoryPoolInvalidateMappedRange);
+    CHECK(m.trace.completions == 1);
+    judge(0xe2788, 0xe28f0, 10);
+    CHECK(std::ranges::count(m.calls, Function::MemoryPoolBuilderSetNativeHandleNVX) == 1);
+    judge(0xe98a8, 0xe9ab8, 16);
+    CHECK(m.calls.back() == Function::BufferFinalize);
+    judge(0xeb9b8, 0xebd78, 23);
+    CHECK(std::ranges::count(m.calls, Function::BufferFlushMappedRange) == 1);
+    CHECK(std::ranges::count(m.calls, Function::BufferInvalidateMappedRange) == 1);
+    CHECK(std::ranges::count(m.calls, Function::BufferFinalize) == 2);
+    CHECK(m.trace.completions == 2);
+}
+
+TEST_CASE("Submitted A64 buffer slices keep pool storage until Vulkan writeback") {
+    GuestMachine<Vulkan> m;
+    m.Start();
+    m.Initialize();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x24});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, kPool, 0xc000, 4096});
+    m.Call("nvnBufferBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnBufferBuilderSetDefaults", {kBuilder});
+    m.Call("nvnBufferBuilderSetStorage", {kBuilder, kPool, 0x400, 0x800});
+    REQUIRE(m.Call("nvnBufferInitialize", {kFirst, kBuilder}) == 1);
+    m.Call("nvnBufferBuilderSetStorage", {kBuilder, kPool, 0x1400, 0x800});
+    REQUIRE(m.Call("nvnBufferInitialize", {kSecond, kBuilder}) == 1);
+    const auto source = m.Call("nvnBufferGetAddress", {kFirst});
+    const auto destination = m.Call("nvnBufferGetAddress", {kSecond});
+    const auto mapped = m.Call("nvnBufferMap", {kFirst});
+    REQUIRE(mapped == kStorage + 0x400);
+    std::memset(m.arena->Base() + kStorage, 0xa5, 0x2000);
+    std::memset(m.arena->Base() + mapped, 0x5c, 0x800);
+    m.Call("nvnBufferFlushMappedRange", {kFirst, 0, 0x800});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, source, destination, 0x800});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &handle, sizeof(handle));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, handle});
+    m.Call("nvnBufferFinalize", {kFirst});
+    m.Call("nvnBufferFinalize", {kSecond});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    for (u64 i = 0; i < 0x2000; ++i) {
+        const auto offset = i % 0x1000;
+        REQUIRE(m.arena->Base()[kStorage + i] == (offset >= 0x400 && offset < 0xc00 ? 0x5c : 0xa5));
+    }
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
 TEST_CASE("A64 subregion copies preserve surrounding texels, pitched rows and guards") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);
