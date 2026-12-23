@@ -270,6 +270,18 @@ std::optional<Pinned<BufferRange>> MappedResources::Resident(u64 address, std::o
     return Pin(pools_.at(*physical), source, size.value_or(end - offset));
 }
 
+std::optional<ReportTarget> MappedResources::ReportAddress(BufferRange range) const {
+    const auto base = Address(range.pool);
+    if (!base) {
+        return {};
+    }
+    const auto slice = pools_.at(*base).pool.Slice(static_cast<i64>(range.offset), range.size);
+    if (!slice) {
+        return {};
+    }
+    return ReportTarget{memory_, slice->address};
+}
+
 std::optional<Pinned<BufferRange>> MappedResources::Upload(std::span<const std::byte> bytes) {
     auto space = mappings_.ReserveUpload(bytes.size());
     if (!space || !space->owner || space->value.bytes.size() != bytes.size()) {

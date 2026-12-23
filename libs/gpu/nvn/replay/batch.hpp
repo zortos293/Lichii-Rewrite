@@ -84,11 +84,18 @@ struct EventSignal {
     bool add;
 };
 
+struct WriteReport {
+    BufferRange range;
+    ReportTarget target;
+    std::variant<Counter, u32> source;
+};
+
 struct Batch {
     Submission submission;
     std::vector<Submission> waits;
     std::shared_ptr<Programs> programs;
-    std::vector<std::variant<Draw, Dispatch, Clear, CopyCall, BarrierKind>> commands;
+    std::vector<std::variant<Draw, Dispatch, Clear, CopyCall, BarrierKind, ResetSamples, WriteReport>>
+        commands;
     std::vector<Lease> leases;
     std::optional<EventWait> event_wait;
     std::optional<EventSignal> event_signal;

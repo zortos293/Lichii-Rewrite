@@ -46,6 +46,25 @@ and each update before copying its bytes. Repeated calls charge the same costs e
 snapshot cache hit. Vertex array storage uses the same byte budget, and each draw charges
 its active attributes against the work limit. These are host limits, not NVN memory charges.
 
+## Counter reports
+
+`ResetCounter(SAMPLES_PASSED)` saves the renderer's cumulative sample count at execution.
+Each queue starts with a zero baseline. Reports subtract the last reset on that queue;
+reading does not reset the counter. `ReportCounter` writes a 64-bit count followed by a
+64-bit GPU timestamp. A timestamp-only report has a zero count. `ReportValue` writes just
+the supplied 32-bit word. The command charges are
+[8 bytes for reset and 24 for either report](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1300-L1314).
+
+`Submit` pins each complete destination and translates it to its physical guest address.
+Replay refreshes the range before writing, so earlier copies land first. The session's
+checked writable mapping invalidates prior uploads before the write. A later copy can
+read the report in the same list. Missing measurements stop replay before it signals.
+
+The device getter and reports use the same ordered GPU clock. Both truncate to
+[384 ticks per 625 nanoseconds](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L399-L440).
+The conversion getter reads the timestamp half of the supplied report, not the current
+clock. Other counter types and conditional rendering remain unsupported.
+
 ## Supply resources
 
 - `Resources::Buffer` and `Texture` resolve live GPU addresses and texture handles at submission.

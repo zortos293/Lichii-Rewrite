@@ -106,6 +106,12 @@ struct DispatchCompute {
 struct Barrier {
     i32 bits;
 };
+struct ResetSamples {};
+enum class Counter : u32 { Timestamp, SamplesPassed };
+struct Report {
+    u64 address;
+    std::variant<Counter, u32> source;
+};
 struct Sync {
     struct Available {};
     u64 id;
@@ -229,11 +235,11 @@ using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
                  BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
                  UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, gpu::ClearColor,
-                 ClearTexture, ClearBuffer, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages,
-                 DrawTexture, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
-                 BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams,
-                 BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced,
-                 DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart>;
+                 SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
+                 EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
+                 BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
+                 BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
+                 SetPrimitiveRestart, ResetSamples, Report, ClearTexture, ClearBuffer>;
 
 enum class Error {
     UnknownFunction,
