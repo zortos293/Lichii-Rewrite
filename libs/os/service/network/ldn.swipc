@@ -1,19 +1,71 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright 2026 the ScarletNX contributors
 # From ScarletNX src/nx/hle/services/network/ldn.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
-# ldn:u, local wireless: the networks a game creates, finds and joins, over the LAN (common/network/net_ldn). Names, numbers and types from Switchbrew, libnx and Eden's ldn_types.h
+# ldn:u, local wireless. Names, numbers and types from Switchbrew, libnx and Eden's ldn_types.h
 
 type nn::ldn::State = u32;
 type nn::ldn::DisconnectReason = i16;
 type nn::ldn::WifiChannel = i16;
 type nn::ldn::Ipv4Address = u32;
 type nn::ldn::MacAddress = bytes<6>;
-type nn::ldn::NetworkInfo = bytes<0x480, 8>;
+# libnx v4.12.0, nx/include/switch/services/ldn.h, Copyright 2017-2018 libnx Authors (see README.md)
+type nn::ldn::IntentId = bytes<0x10, 8>;
+type nn::ldn::SessionId = u8[16];
+type nn::ldn::Node = struct {
+    u32 address;
+    nn::ldn::MacAddress mac;
+    u8 id;
+    u8 connected;
+    u8[33] name;
+    u8 platform;
+    i16 version;
+    u8[16] reserved;
+};
+type nn::ldn::NetworkInfo = struct {
+    nn::ldn::IntentId intent;
+    nn::ldn::SessionId session;
+    nn::ldn::MacAddress bssid;
+    u8 ssid_length;
+    u8[33] ssid;
+    i16 channel;
+    u8 link_level;
+    u8 network_type;
+    u32 reserved;
+    u8[16] server_random;
+    u16 security_mode;
+    u8 policy;
+    u8 version;
+    u16 padding;
+    u8 capacity;
+    u8 count;
+    nn::ldn::Node[8] nodes;
+    u16 reserved2;
+    u16 advertise_size;
+    u8[384] advertise;
+    u8[0x94] tail;
+};
 type nn::ldn::NodeLatestUpdate = bytes<8>;
 type nn::ldn::ScanFilter = bytes<0x60, 8>;
-type nn::ldn::SecurityParameter = bytes<0x20, 8>;
-type nn::ldn::NetworkConfig = bytes<0x20, 8>;
-type nn::ldn::CreateNetworkConfig = bytes<0x98, 8>;
+type nn::ldn::SecurityParameter = struct {
+    bytes<16, 8> server_random;
+    nn::ldn::SessionId session;
+};
+type nn::ldn::NetworkConfig = struct {
+    nn::ldn::IntentId intent;
+    i16 channel;
+    u8 capacity;
+    u8 padding;
+    i16 version;
+    u8[10] reserved;
+};
+type nn::ldn::CreateNetworkConfig = struct {
+    u16 security_mode;
+    u16 passphrase_size;
+    u8[64] passphrase;
+    u8[33] name;
+    u8[19] reserved;
+    nn::ldn::NetworkConfig network;
+};
 type nn::ldn::CreateNetworkConfigPrivate = bytes<0xb8, 8>;
 type nn::ldn::ConnectNetworkData = bytes<0x7c, 4>;
 type nn::ldn::AddressEntry = bytes<0xc, 4>;
@@ -24,7 +76,7 @@ interface nn::ldn::detail::IUserServiceCreator is ldn:u {
     [1] CreateClientProcessMonitor() -> object<nn::ldn::detail::IClientProcessMonitor> monitor;
 }
 interface nn::ldn::detail::IClientProcessMonitor {
-    @stub [0] RegisterClient(pid);
+    [0] RegisterClient(pid);
 }
 interface nn::ldn::detail::IUserLocalCommunicationService {
     [0] GetState() -> nn::ldn::State state;
@@ -40,16 +92,16 @@ interface nn::ldn::detail::IUserLocalCommunicationService {
                array<nn::ldn::NetworkInfo, 0x22> networks) -> i16 count;
     [103] ScanPrivate(nn::ldn::WifiChannel channel, nn::ldn::ScanFilter filter,
                       array<nn::ldn::NetworkInfo, 0x22> networks) -> i16 count;
-    @stub [104] SetWirelessControllerRestriction(u32 restriction);
-    @stub [106] SetProtocol(u32 protocol);
+    @todo [104] SetWirelessControllerRestriction(u32 restriction);
+    @todo [106] SetProtocol(u32 protocol);
     [200] OpenAccessPoint();
     [201] CloseAccessPoint();
     [202] CreateNetwork(nn::ldn::CreateNetworkConfig config);
-    [203] CreateNetworkPrivate(nn::ldn::CreateNetworkConfigPrivate config, array<nn::ldn::AddressEntry, 9> addresses);
+    @todo [203] CreateNetworkPrivate(nn::ldn::CreateNetworkConfigPrivate config, array<nn::ldn::AddressEntry, 9> addresses);
     [204] DestroyNetwork();
     [206] SetAdvertiseData(buffer<u8, 0x21> data);
-    @stub [207] SetStationAcceptPolicy(u8 policy);
-    @stub [208] AddAcceptFilterEntry(nn::ldn::MacAddress mac);
+    @todo [207] SetStationAcceptPolicy(u8 policy);
+    @todo [208] AddAcceptFilterEntry(nn::ldn::MacAddress mac);
     [300] OpenStation();
     [301] CloseStation();
     [302] Connect(nn::ldn::ConnectNetworkData data, buffer<nn::ldn::NetworkInfo, 0x19> info);
