@@ -7,11 +7,12 @@ namespace {
 using namespace lichii::test::a64;
 
 TEST_CASE("A64 lends heap pages to nvdrv until the copied transfer reference closes") {
+    constexpr u32 kWorkSize = 0x4000;
     constexpr std::array code{AddImmediate(1, 23, 0),
                               Svc(1),
                               Store(0, 20),
                               AddImmediate(19, 1, 0),
-                              Movz(2, 0x1000),
+                              Movz(2, kWorkSize),
                               Movz(3, 0),
                               Svc(0x15),
                               Store(0, 20, 8),
@@ -40,7 +41,7 @@ TEST_CASE("A64 lends heap pages to nvdrv until the copied transfer reference clo
     const auto driver = process.Handles().Add(std::move(session)).value();
     constexpr u64 kMessage = kData + 0x1000;
     constexpr std::array<u32, 13> request{
-        4, 0x80000009, 4, kCurrentProcess.value, 0, 0, 0, 0, 0x49434653, 0, 3, 0, 0x1000};
+        4, 0x80000009, 4, kCurrentProcess.value, 0, 0, 0, 0, 0x49434653, 0, 3, 0, kWorkSize};
     REQUIRE(process.Memory().Write(kMessage, request));
     program.initial.x[21] = kMessage;
     program.initial.x[22] = driver.value;
@@ -55,7 +56,7 @@ TEST_CASE("A64 lends heap pages to nvdrv until the copied transfer reference clo
     CHECK(program.Read(0x1020) == 0);
     CHECK(program.Read(24) == 0);
     REQUIRE(program.Read(32) == 0);
-    CHECK(program.Read(0x108) == 0x1000);
+    CHECK(program.Read(0x108) == kWorkSize);
     CHECK(program.Read(0x110) == (u64{memory::kLocked} << 32 | std::to_underlying(MemoryType::Normal)));
     CHECK(program.Read(0x118) == 0);
     CHECK(program.Read(40) == 0);
