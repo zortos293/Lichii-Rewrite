@@ -136,6 +136,16 @@ to their width (one, two or four bytes). A zero count fetches nothing. The submi
 range starts at the first index, so `Direct::first` is zero. The renderer adds the
 signed base to each fetched index and checks the resulting [vertex range](../../vk/renderer/README.md#vertex-streams-and-viewport).
 
+`DrawTexture` reads its combined handle from the current descriptor pools without
+using or replacing the guest program. Replay can lower a nearest, clamp-to-edge
+sample to a blit between disjoint single-level RGBA8 UNORM surfaces. This requires
+upper-left coordinates, whole in-bounds corners, a nonempty source, a scissor
+covering the destination and no fragment operations that would change the copy.
+Source axes can run backwards. A nonpositive destination size draws nothing.
+Unsupported cases fail submission instead of dropping masks, clipping or filtering.
+The [reference raster path](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17167-L17181)
+also handles fragment operations outside this subset.
+
 Replay applies recorded row strides in queue order, including nested lists.
 Each copy keeps the pitch active at that point. A rejected submission leaves the
 previous queue state intact. RGBA8 buffer ranges end at the last copied texel,

@@ -64,6 +64,9 @@ Cost Count(const CopyBufferImage&) {
 Cost Count(const CopyImages&) {
     return {200};
 }
+Cost Count(const DrawTexture&) {
+    return {48};
+}
 Cost Count(const ClearDepthStencil&) {
     return {0};
 }
@@ -336,6 +339,9 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
         if (auto* draw = std::get_if<DrawElementsBaseVertex>(&command)) {
             return store(Function::CommandBufferDrawElementsBaseVertex, *draw);
         }
+        if (auto* draw = std::get_if<DrawTexture>(&command)) {
+            return store(Function::CommandBufferDrawTexture, *draw);
+        }
         if (auto* dispatch = std::get_if<DispatchCompute>(&command)) {
             return store(Function::CommandBufferDispatchCompute, *dispatch);
         }
@@ -440,6 +446,9 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
             break;
         case Function::CommandBufferDrawElementsBaseVertex:
             commands.emplace_back(payload(DrawElementsBaseVertex{}));
+            break;
+        case Function::CommandBufferDrawTexture:
+            commands.emplace_back(payload(DrawTexture{}));
             break;
         case Function::CommandBufferDispatchCompute:
             commands.emplace_back(payload(DispatchCompute{}));
