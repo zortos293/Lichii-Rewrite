@@ -1,0 +1,7 @@
+{
+  "catch2": {
+    "repo": "catchorg/Catch2",
+    "version": "v3.13.0",
+    "hash": "7eea385d79d88a5690cde131fe7ccda97d5c54ea09d6f515000d7bf07c828809d61c1ac99912c1ee507cf933f61c1c47ecdcc45df7850ffa82714034b0fccf35"
+  }
+}

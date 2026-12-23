@@ -1,0 +1,33 @@
+# These platforms report. A failure here does not block a merge.
+name: Report
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: report-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux arm64, runner: ubuntu-24.04-arm, component: linux, preset: linux }
+          - { name: Android arm64, runner: ubuntu-24.04, component: android, preset: android }
+          - { name: macOS arm64, runner: macos-26, component: macos, preset: macos }
+          - { name: Windows native, runner: windows-2025, component: windows, preset: windows }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/build
+        with:
+          component: ${{ matrix.component }}
+          presets: ${{ matrix.preset }}

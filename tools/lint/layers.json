@@ -1,0 +1,73 @@
+{
+  "_": [
+    "Which folder below libs/ or apps/ may include which. The longest matching key decides.",
+    "'gpu' means only the files directly in libs/gpu; 'gpu/*' means the folder and all below it.",
+    "A folder may always include itself. Everything may include base."
+  ],
+  "layers": {
+    "base": [],
+    "settings": [],
+    "session": [],
+    "session/transport": ["session"],
+    "session/core": ["session", "settings", "cpu", "gpu", "host/*", "os/*", "debug", "mods"],
+    "cpu": ["cpu"],
+    "cpu/core": ["cpu", "cpu/snx"],
+    "cpu/snx": ["cpu"],
+    "cpu/fault": ["cpu"],
+    "cpu/aot": ["cpu", "cpu/core", "cpu/snx"],
+    "cpu/images": ["cpu", "cpu/aot", "cpu/core"],
+    "cpu/a32": ["cpu", "cpu/core", "cpu/snx"],
+    "cpu/debug": ["cpu", "cpu/core"],
+    "os": ["os/*", "cpu", "cpu/fault", "gpu", "host", "settings"],
+    "gpu": ["gpu/draw_state"],
+    "gpu/draw_state": [],
+    "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
+    "gpu/shader": ["gpu/shader"],
+    "gpu/memory": ["cpu/fault"],
+    "gpu/media": ["gpu", "gpu/memory"],
+    "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host"],
+    "host": ["host/*"],
+    "debug": ["session", "settings"],
+    "mods": ["settings"],
+    "online": ["session", "settings"],
+    "apps/run": ["session", "session/core", "session/transport", "settings", "gpu/shader/snx", "gpu/vk"],
+    "apps/desktop": ["apps/desktop/*", "session", "session/transport", "settings", "online"]
+  },
+  "externals": {
+    "ScarletNX": {
+      "headers": "^(scarletnx|recompiler)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
+      "allowed": ["cpu/snx", "gpu/shader/snx"]
+    },
+    "Vulkan": {
+      "headers": "^(vulkan|vk_video|vma)/|^(vk_mem_alloc|volk)\\.h",
+      "allowed": ["gpu/vk/*"]
+    },
+    "Qt": {
+      "headers": "^Q[A-Z]\\w*$|^Qt\\w*/|^q[a-z0-9]+\\.h$",
+      "allowed": ["apps/desktop/*"]
+    },
+    "SDL": {
+      "headers": "^SDL",
+      "allowed": ["host/*"]
+    },
+    "Catch2": {
+      "headers": "^catch2/",
+      "allowed": ["tests"]
+    },
+    "operating system": {
+      "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
+      "allowed": ["base", "cpu/*", "host/*", "os/kernel/memory", "session/*", "tests"]
+    }
+  },
+  "contracts": [
+    "libs/session/lichii.h",
+    "libs/session/message.hpp",
+    "libs/settings/setting.hpp",
+    "libs/cpu/cpu.hpp",
+    "libs/os/ipc/wire.hpp",
+    "libs/os/kernel/types.hpp",
+    "libs/gpu/renderer.hpp",
+    "libs/gpu/draw_state/*.hpp",
+    "libs/gpu/shader/translator.hpp"
+  ]
+}

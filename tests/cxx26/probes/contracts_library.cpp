@@ -1,0 +1,2 @@
+#include <contracts>
+int main() {}

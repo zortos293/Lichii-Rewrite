@@ -1,0 +1,319 @@
+{
+  "packages": {
+    "llvm": {
+      "version": "23.1.8",
+      "strip": 1,
+      "keep": [
+        "bin/clang",
+        "bin/clang++",
+        "bin/clang-23",
+        "bin/clang-cpp",
+        "bin/lld",
+        "bin/ld.lld",
+        "bin/llvm-ar",
+        "bin/llvm-ranlib",
+        "bin/llvm-nm",
+        "bin/llvm-objcopy",
+        "bin/llvm-strip",
+        "bin/llvm-objdump",
+        "bin/llvm-readobj",
+        "bin/llvm-readelf",
+        "bin/llvm-symbolizer",
+        "bin/llvm-addr2line",
+        "bin/llvm-profdata",
+        "bin/llvm-cov",
+        "bin/clang-format",
+        "lib/clang",
+        "include/c++",
+        "lib/*-unknown-linux-gnu",
+        "include/*-unknown-linux-gnu"
+      ],
+      "archives": {
+        "linux-x86_64": [
+          {
+            "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-X64.tar.zst",
+            "sha256": "d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b"
+          }
+        ],
+        "linux-aarch64": [
+          {
+            "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.8/LLVM-23.1.8-Linux-ARM64.tar.zst",
+            "sha256": "788ba56506544d98bb5a29e59ac1c80055d879faeb5b1c6c74c199a39ad68f38"
+          }
+        ]
+      }
+    },
+    "llvm-macos": {
+      "version": "23.1.5",
+      "strip": 1,
+      "keep": [
+        "bin/clang",
+        "bin/clang++",
+        "bin/clang-23",
+        "bin/clang-cpp",
+        "bin/lld",
+        "bin/ld.lld",
+        "bin/llvm-ar",
+        "bin/llvm-ranlib",
+        "bin/llvm-nm",
+        "bin/llvm-objcopy",
+        "bin/llvm-strip",
+        "bin/llvm-objdump",
+        "bin/llvm-readobj",
+        "bin/llvm-readelf",
+        "bin/llvm-symbolizer",
+        "bin/llvm-addr2line",
+        "bin/llvm-profdata",
+        "bin/llvm-cov",
+        "bin/clang-format",
+        "lib/clang",
+        "include/c++",
+        "bin/ld64.lld",
+        "bin/llvm-install-name-tool",
+        "bin/llvm-libtool-darwin",
+        "bin/llvm-lipo",
+        "lib/libc++.a",
+        "lib/libc++abi.a",
+        "lib/libunwind.a"
+      ],
+      "archives": {
+        "macos-aarch64": [
+          {
+            "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-macOS-ARM64.tar.xz",
+            "sha256": "aba592b4a15e8f90c634c5367b51ec8418b8bcd2829865db331a17dc9418dcff"
+          }
+        ]
+      }
+    },
+    "llvm-mingw": {
+      "version": "20261215",
+      "strip": 1,
+      "drop": [
+        "*/i686-w64-mingw32/*",
+        "*/armv7-w64-mingw32/*",
+        "*/aarch64-w64-mingw32/*"
+      ],
+      "archives": {
+        "linux-x86_64": [
+          {
+            "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz",
+            "sha256": "7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be"
+          }
+        ],
+        "windows-x86_64": [
+          {
+            "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-x86_64.zip",
+            "sha256": "3a8a99a53ba23f48e8f9c41214e3170a97aeb1b0b7d9dd2eb4e2c514669a2797"
+          }
+        ]
+      }
+    },
+    "android-ndk": {
+      "version": "r30",
+      "strip": 1,
+      "keep": [
+        "NOTICE",
+        "source.properties",
+        "toolchains/llvm/prebuilt/linux-x86_64/sysroot",
+        "toolchains/llvm/prebuilt/linux-x86_64/lib/clang/21/lib/linux/aarch64",
+        "toolchains/llvm/prebuilt/linux-x86_64/lib/clang/21/lib/linux/libclang_rt.builtins-aarch64-android.a"
+      ],
+      "archives": {
+        "linux-x86_64": [
+          {
+            "url": "https://dl.google.com/android/repository/android-ndk-r30-linux.zip",
+            "sha256": "753611f410d002cfcd3f3dc2ef49aad532089d3180b436c060a90bf0fcb64df2"
+          }
+        ]
+      }
+    },
+    "qt-host": {
+      "version": "6.12.1",
+      "drop": [
+        "*.debug",
+        "doc/*",
+        "sbom/*",
+        "*/libQt6QmlLS.*",
+        "*/libQt6QmlDom.*",
+        "*/Qt6QmlLSPrivate/*",
+        "*/Qt6QmlDomPrivate/*",
+        "*/qdoc*"
+      ],
+      "archives": {
+        "linux-x86_64": [
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_64/6.12.1-0-202611180427qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
+            "sha256": "4d788ab11c38af56f0d6fead23cf6e133e5fb9c8c31ffe41bfc1df2a21c1dc39"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_64/6.12.1-0-202611180427qtdeclarative-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
+            "sha256": "f1099a9debf5c610ea4d59504dda85b62536febc62e68f47e47cb65c870f08d5"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_64/6.12.1-0-202611180427qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
+            "sha256": "7f1be015cf4adb403e671410931605da3ec4d446cd18407fdac16199dab2e75e"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_64/6.12.1-0-202611180427qttools-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z",
+            "sha256": "a1933d2e769cb6492fb175f12bbf4541b7adcd205366108e1d1c37614c58bd98"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_64/6.12.1-0-202611180427icu-linux-Rhel8.6-x86_64.7z",
+            "sha256": "5e2f2e0016e4c3264a2eb38073e65f4a39b7aea8d48424e205551b3ac44c5937",
+            "into": "lib"
+          }
+        ],
+        "linux-aarch64": [
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_arm64/6.12.1-0-202611180427qtbase-Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64.7z",
+            "sha256": "3d8b0545a35d1fc7f247efabbdc596163b8b78c2414a618eba00e3d92d49434b"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_arm64/6.12.1-0-202611180427qtdeclarative-Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64.7z",
+            "sha256": "fd9f4351c6d8968ec1d9e6a9502f3b381f4f59170c8875660a22456f1bb0326d"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_arm64/6.12.1-0-202611180427qtsvg-Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64.7z",
+            "sha256": "1f833f8f27dcea5257fb172839c78890bdb34c84d1a002bb26c738bddab27a39"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_arm64/6.12.1-0-202611180427qttools-Linux-Ubuntu_24_04-GCC-Linux-Ubuntu_24_04-AARCH64.7z",
+            "sha256": "c3edea527de797e29500974338f642b0ab8175932aa6dacc457320cbb8cae5ba"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/linux_arm64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.linux_gcc_arm64/6.12.1-0-202611180427icu-linux-Debian11.6-arm64.7z",
+            "sha256": "8a40af7bcdb6965c1de0a37b3d5ed6dad95760307ace80b192edb996e46d8799",
+            "into": "lib"
+          }
+        ],
+        "macos-aarch64": [
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtbase-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z",
+            "sha256": "e62976c77ce878b1aa04eac204a5e77eafe08cba7aae7fbf545f00b7df12978c"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtdeclarative-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z",
+            "sha256": "08f53c1a370e2f86f9bc5f7c6b4987b385069f1573fc20555208b54040415106"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qtsvg-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z",
+            "sha256": "ea786535052c13deea2a54124572df363a5c29d4de0908995f13ce2130df3860"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/mac_x64/desktop/qt6_6121/qt6_6121/qt.qt6.6121.clang_64/6.12.1-0-202611180803qttools-MacOS-MacOS_26-Clang-MacOS-MacOS_26-X86_64-ARM64.7z",
+            "sha256": "779177796274ab02f296dfed1b79bb1cb78ef6e678ba156c04b6bf48673f4bec"
+          }
+        ]
+      }
+    },
+    "qt-windows": {
+      "version": "6.12.1",
+      "drop": [
+        "*.debug",
+        "doc/*",
+        "sbom/*",
+        "*/libQt6QmlLS.*",
+        "*/libQt6QmlDom.*",
+        "*/Qt6QmlLSPrivate/*",
+        "*/Qt6QmlDomPrivate/*",
+        "*/qdoc*"
+      ],
+      "archives": {
+        "linux-x86_64": [
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qtbase-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "8739227d324c4df3d8c3dcbe9c12fd22123ff16979e0e375050c7c2a4402482a"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qtdeclarative-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "6a735059bf418e9ec155037dae268fbb2d22a8716e2f17f85bdd367730c1f728"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qtsvg-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "9b3981ef38956bdf462e6dd6e351315b9870f993dbb71aafbe97b355fedaf27c"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qttools-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "9243cdebf7834bdac14737e393f8658e0760049ab44d42f7ba06a6438cdc338f"
+          }
+        ],
+        "windows-x86_64": [
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qtbase-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "8739227d324c4df3d8c3dcbe9c12fd22123ff16979e0e375050c7c2a4402482a"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qtdeclarative-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "6a735059bf418e9ec155037dae268fbb2d22a8716e2f17f85bdd367730c1f728"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qtsvg-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "9b3981ef38956bdf462e6dd6e351315b9870f993dbb71aafbe97b355fedaf27c"
+          },
+          {
+            "url": "https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_llvm_mingw/qt.qt6.6121.win64_llvm_mingw/6.12.1-0-202611180427qttools-Windows-Windows_11_24H2-Clang-Windows-Windows_11_24H2-X86_64.7z",
+            "sha256": "9243cdebf7834bdac14737e393f8658e0760049ab44d42f7ba06a6438cdc338f"
+          }
+        ]
+      }
+    },
+    "ccache": {
+      "version": "4.14.4",
+      "strip": 1,
+      "archives": {
+        "linux-x86_64": [
+          {
+            "url": "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-x86_64-musl-static.tar.xz",
+            "sha256": "fd8e69ccb112308b60e4d2af96dab4f862f92118d115a10510bd6bfd8f52285b"
+          }
+        ],
+        "linux-aarch64": [
+          {
+            "url": "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-linux-aarch64-musl-static.tar.xz",
+            "sha256": "d8b20d0a43eba8c22b83c6a22ab5f752493f9daf510fc5c1439231ec622b36fb"
+          }
+        ],
+        "macos-aarch64": [
+          {
+            "url": "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz",
+            "sha256": "de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72"
+          }
+        ],
+        "windows-x86_64": [
+          {
+            "url": "https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip",
+            "sha256": "e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e"
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "linux": [
+      "llvm",
+      "qt-host",
+      "ccache"
+    ],
+    "windows-cross": [
+      "llvm-mingw",
+      "qt-host",
+      "qt-windows",
+      "ccache"
+    ],
+    "windows": [
+      "llvm-mingw",
+      "qt-windows",
+      "ccache"
+    ],
+    "android": [
+      "llvm",
+      "android-ndk",
+      "ccache"
+    ],
+    "macos": [
+      "llvm-macos",
+      "qt-host",
+      "ccache"
+    ]
+  }
+}

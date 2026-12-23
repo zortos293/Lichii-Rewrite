@@ -1,0 +1,38 @@
+if(NOT LICHII_DESKTOP)
+  return()
+endif()
+
+lichii_use_qt()
+find_package(Qt6 6.12 REQUIRED COMPONENTS Quick Test)
+qt_standard_project_setup(REQUIRES 6.12)
+
+# qmllint finds a module by a folder named like it.
+set(QT_QML_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/qml")
+
+qt_add_library(lichii-desktop-ui STATIC)
+qt_add_qml_module(lichii-desktop-ui
+  URI Lichii.Desktop
+  VERSION 1.0
+  QML_FILES Main.qml
+)
+
+qt_add_executable(lichii-desktop WIN32 main.cpp)
+lichii_link(lichii-desktop QT base session session/transport settings)
+target_link_libraries(lichii-desktop PRIVATE Qt6::Quick lichii-desktop-uiplugin)
+
+if(BUILD_TESTING)
+  qt_add_executable(test-apps-desktop-window window.test.cpp)
+  lichii_link(test-apps-desktop-window QT base)
+  target_link_libraries(test-apps-desktop-window PRIVATE Qt6::Quick Qt6::Test lichii-desktop-uiplugin)
+  set_target_properties(test-apps-desktop-window PROPERTIES WIN32_EXECUTABLE OFF)
+  # An argument, because Wine hides every QT_ variable from Windows programs.
+  add_test(NAME apps/desktop/window COMMAND test-apps-desktop-window -platform offscreen)
+  if(WIN32)
+    if(CMAKE_HOST_WIN32)
+      set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT_MODIFICATION
+        "PATH=path_list_prepend:${LICHII_QT_WINDOWS}/bin")
+    else()
+      set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT "WINEPATH=${LICHII_QT_WINDOWS}/bin")
+    endif()
+  endif()
+endif()
