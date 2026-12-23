@@ -715,6 +715,25 @@ struct Builder {
         return {};
     }
 
+    Status Record(ResetSamples reset) {
+        batch.commands.emplace_back(reset);
+        return {};
+    }
+
+    Status Record(const Report& report) {
+        const auto size = std::holds_alternative<Counter>(report.source) ? sizeof(CounterData) : sizeof(u32);
+        const auto buffer = Buffer(report.address, size);
+        if (!buffer) {
+            return std::unexpected(buffer.error());
+        }
+        const auto target = resources.ReportAddress(buffer->value);
+        if (!target) {
+            return std::unexpected(InvalidMemory);
+        }
+        batch.commands.emplace_back(WriteReport{buffer->value, *target, report.source});
+        return {};
+    }
+
     Status Split() {
         const auto id = static_cast<u64>(batch.submission.id);
         if (id == std::numeric_limits<u64>::max()) {

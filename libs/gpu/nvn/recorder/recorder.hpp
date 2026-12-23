@@ -95,6 +95,12 @@ struct DispatchCompute {
 struct Barrier {
     i32 bits;
 };
+struct ResetSamples {};
+enum class Counter : u32 { Timestamp, SamplesPassed };
+struct Report {
+    u64 address;
+    std::variant<Counter, u32> source;
+};
 struct Sync {
     struct Available {};
     u64 id;
@@ -221,7 +227,8 @@ using Command =
                  SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
                  BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
                  BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
-                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart>;
+                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart, ResetSamples,
+                 Report>;
 
 enum class Error {
     UnknownFunction,

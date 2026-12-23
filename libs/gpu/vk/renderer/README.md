@@ -41,6 +41,17 @@ staging, Vulkan readback, fence wait, invalidation, conversion and a generation-
 G6 write. G6 handles buffer copies and their fences. A failed command stops the renderer.
 Do not retire failed work. Drain or stop the device before discarding replay's leases.
 
+On devices with `occlusionQueryPrecise`, each draw runs inside a precise occlusion
+query. `Drain` reads the completed result into the issuing queue's total before the
+next draw reuses the slot. No query spans a render pass boundary. Devices without
+precise queries can draw but cannot supply sample counts.
+
+Clock reads submit a timestamp on the graphics queue after prior work drains. The
+first reading sets the origin. Subsequent readings use differences modulo the queue's
+`timestampValidBits` and `timestampPeriod` in nanoseconds per tick. The renderer
+cannot measure whole wraps between readings on narrow hardware clocks. Zero valid
+bits means no clock. Each read waits for a fence; it is not a free host timer.
+
 Registration accepts whole words from 0 through 128 bytes. It does not reflect SPIR-V.
 Supply the same number of bytes on every draw. The pinned translator's
 [default Maxwell graphics layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/pipeline.c#L691-L697)

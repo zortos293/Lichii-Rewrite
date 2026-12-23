@@ -7,6 +7,8 @@
 #include <deque>
 #include <limits>
 
+#include "base/unimplemented.hpp"
+
 namespace lichii::gpu::nvn {
 namespace {
 
@@ -32,7 +34,29 @@ bool WritesStencil(const StencilFace& face) {
                                face.pass != StencilOp::Keep);
 }
 
-void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
+bool Write(const detail::WriteReport& report, Renderer& renderer, QueueId queue, u64 baseline) {
+    const auto& [memory, address] = report.target;
+    if (const auto* value = std::get_if<u32>(&report.source)) {
+        return memory.Write(address, *value);
+    }
+    u64 count{};
+    if (std::get<Counter>(report.source) == Counter::SamplesPassed) {
+        const auto samples = renderer.SamplesPassed(queue);
+        if (!samples) {
+            Unimplemented("nvnCommandBufferReportCounter");
+            return false;
+        }
+        count = *samples - baseline;
+    }
+    const auto ns = renderer.TimestampNanoseconds();
+    if (!ns) {
+        Unimplemented("nvnCommandBufferReportCounter");
+        return false;
+    }
+    return memory.Write(address, CounterData{count, GraphicsTicks(*ns)});
+}
+
+bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64& baseline) {
     const auto submission = batch.submission;
     const auto& programs = *batch.programs;
     const auto refresh = [&](BufferRange& range) { range.generation = resources.Generation(range); };
@@ -133,10 +157,24 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             refresh(destination);
             renderer.Copy(*copy);
             resources.Written(destination);
+        } else if (std::holds_alternative<ResetSamples>(command)) {
+            const auto samples = renderer.SamplesPassed(submission.queue);
+            if (!samples) {
+                Unimplemented("nvnCommandBufferResetCounter");
+                return false;
+            }
+            baseline = *samples;
+        } else if (auto* report = std::get_if<detail::WriteReport>(&command)) {
+            refresh(report->range);
+            if (!Write(*report, renderer, submission.queue, baseline)) {
+                return false;
+            }
+            resources.Written(report->range);
         } else {
             renderer.Barrier(submission, std::get<BarrierKind>(command));
         }
     }
+    return true;
 }
 
 } // namespace
@@ -144,6 +182,7 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
 struct Replay::Queue {
     SyncpointId point;
     u64 promised{}, finished{};
+    u64 sample_baseline{};
     bool closed{};
     detail::QueueState state;
     std::deque<detail::Batch> pending, issued;
@@ -253,7 +292,10 @@ std::size_t Replay::Pump() {
             for (auto wait : batch.waits) {
                 renderer_.Wait(submission, queues_.at(wait.queue).point, static_cast<u64>(wait.id));
             }
-            Execute(batch, renderer_, resources_);
+            if (!Execute(batch, renderer_, resources_, stream.sample_baseline)) {
+                failed_ = true;
+                return count;
+            }
             renderer_.Signal(submission, stream.point, static_cast<u64>(submission.id));
             renderer_.Submit(submission);
             stream.issued.push_back(std::move(batch));

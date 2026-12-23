@@ -44,6 +44,7 @@ VulkanRenderer::Create(std::unique_ptr<Device> device, std::unique_ptr<memory::T
     VkFenceCreateInfo fence{};
     fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     result->fence_ = CreateHandle<VkFence>("renderer fence", api.vkCreateFence, handle, &fence, nullptr);
+    result->CreateQueries();
     return result;
 } catch (const Error& error) {
     return std::unexpected(error);
@@ -54,6 +55,8 @@ VulkanRenderer::~VulkanRenderer() {
     if (buffers_) {
         LandWrites({});
     }
+    device_->Api().vkDestroyQueryPool(device_->Handle(), timestamps_, nullptr);
+    device_->Api().vkDestroyQueryPool(device_->Handle(), occlusion_, nullptr);
     device_->Api().vkDestroyFence(device_->Handle(), fence_, nullptr);
     device_->Api().vkDestroyCommandPool(device_->Handle(), pool_, nullptr);
 }
@@ -82,6 +85,10 @@ void VulkanRenderer::Drain() {
               "wait for renderer");
         pending_ = false;
         quad_indices_.reset();
+        if (sample_queue_) {
+            samples_[*sample_queue_] += QueryResult(occlusion_);
+            sample_queue_.reset();
+        }
         if (target_) {
             target_->Commit(*buffers_);
             target_.reset();

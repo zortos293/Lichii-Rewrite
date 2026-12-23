@@ -55,6 +55,8 @@ public:
     void Signal(Submission submission, SyncpointId point, u64 value) override;
     void Submit(Submission submission) override;
     void Present(const PresentCall& call) override;
+    [[nodiscard]] std::optional<u64> SamplesPassed(QueueId queue) override;
+    [[nodiscard]] std::optional<u64> TimestampNanoseconds() override;
     std::expected<Capture, std::string> CaptureFrame(CaptureKind kind) override;
     void RejectShader(ShaderHash shader, bool reject) override;
 
@@ -76,6 +78,8 @@ private:
     void Begin();
     void BeginTarget(const ImageView& view, VkImageUsageFlags usage);
     void Send(VkCommandBuffer commands);
+    void CreateQueries();
+    u64 QueryResult(VkQueryPool pool);
     struct Stages {
         const PipelineShader* first;
         const PipelineShader* fragment;
@@ -99,6 +103,11 @@ private:
     VkCommandBuffer commands_{};
     VkFence fence_{};
     bool pending_{};
+    VkQueryPool occlusion_{}, timestamps_{};
+    std::optional<QueueId> sample_queue_;
+    std::map<QueueId, u64> samples_;
+    u64 timestamp_mask_{}, elapsed_ticks_{};
+    std::optional<u64> last_tick_;
     std::unique_ptr<Target> target_, depth_target_, copy_source_;
     std::unique_ptr<HostBuffer> quad_indices_;
     std::map<SyncpointId, u64> signals_;
