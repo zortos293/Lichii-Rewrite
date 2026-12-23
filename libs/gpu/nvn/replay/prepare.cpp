@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "base/unimplemented.hpp"
+#include "gpu/image/layout.hpp"
 
 namespace lichii::gpu::nvn::detail {
 namespace {
@@ -137,7 +138,9 @@ struct Builder {
                 const auto& [vertex, fragment] = *queue.stages;
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
                     state.color->image.format != Format::Rgba8Unorm ||
-                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport) {
+                    (state.depth && state.depth->format != Format::D32Float &&
+                     state.depth->format != Format::D24UnormS8Uint) ||
+                    !state.viewport) {
                     return std::unexpected(MissingResource);
                 }
                 if (inputs.upper_left) {
@@ -510,6 +513,40 @@ struct Builder {
         queue.raster.polygon = bind.polygon;
         queue.raster.cull = bind.cull;
         queue.raster.clockwise = bind.clockwise;
+        queue.offset_enabled = bind.offset;
+        return {};
+    }
+
+    Status Record(const SetPolygonOffsetClamp& set) {
+        queue.offset = set;
+        return {};
+    }
+
+    Status Record(const SetSampleMask& set) {
+        queue.raster.sample_mask = set.mask;
+        return {};
+    }
+
+    Status Record(const SetStencil& set) {
+        const auto update = [&](StencilValues& face) {
+            switch (set.field) {
+            case SetStencil::Field::CompareMask:
+                face.compare_mask = set.value;
+                break;
+            case SetStencil::Field::WriteMask:
+                face.write_mask = set.value;
+                break;
+            case SetStencil::Field::Reference:
+                face.reference = set.value;
+                break;
+            }
+        };
+        if (set.faces & 1) {
+            update(queue.front);
+        }
+        if (set.faces & 2) {
+            update(queue.back);
+        }
         return {};
     }
 
@@ -684,11 +721,22 @@ struct Builder {
             Unimplemented("nvnCommandBufferDraw multisample");
             return std::unexpected(InvalidCommand);
         }
+        if (queue.offset_enabled) {
+            draw.raster.slope_factor = queue.offset.factor;
+            draw.raster.depth_bias = 2 * queue.offset.units;
+            draw.raster.bias_clamp = queue.offset.clamp;
+        }
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
         if (const auto& depth = draw.state.depth) {
+            if (queue.depth_bounds && depth->format == Format::D24UnormS8Uint) {
+                Unimplemented("nvnCommandBufferDraw D24S8 depth bounds");
+                return std::unexpected(InvalidCommand);
+            }
             draw.depth_stencil = queue.depth_stencil;
+            queue.front.Apply(draw.depth_stencil.front);
+            queue.back.Apply(draw.depth_stencil.back);
             draw.depth_stencil.depth_bounds = queue.depth_bounds;
             if (depth->format != Format::D24UnormS8Uint && depth->format != Format::D32FloatS8Uint) {
                 draw.depth_stencil.stencil_test = false;
@@ -968,8 +1016,8 @@ struct Builder {
         if (x0 >= x1 || y0 >= y1) {
             return {};
         }
-        if (!inputs.upper_left || queue.raster.discard || queue.blend.value_or(color.blend) ||
-            queue.fragment.alpha_test != Compare::Always ||
+        if (!inputs.upper_left || queue.raster.discard || !(queue.raster.sample_mask & 1) ||
+            queue.fragment.alpha_test != Compare::Always || queue.blend.value_or(color.blend) ||
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||
@@ -1041,6 +1089,27 @@ struct Builder {
         }
         batch.commands.emplace_back(
             Clear{{command, state.viewport ? state.viewport->scissor : std::nullopt}, state});
+        return {};
+    }
+
+    Status Record(ResolveDepthBuffer) {
+        if (!state.depth || !state.depth_owner) {
+            return std::unexpected(MissingResource);
+        }
+        const auto& depth = *state.depth;
+        if (depth.format != Format::D32Float || depth.samples != 1 || depth.extent.depth != 1 ||
+            depth.layers != 1 || depth.levels != 1 || depth.base_layer || depth.base_mip) {
+            Unimplemented("nvnCommandBufferResolveDepthBuffer");
+            return std::unexpected(InvalidCommand);
+        }
+        const auto layout = image::DescribeMip(depth);
+        const auto& storage = depth.storage;
+        if (!layout || storage.size < layout->guest_bytes ||
+            storage.offset > std::numeric_limits<u64>::max() - storage.size) {
+            return std::unexpected(InvalidMemory);
+        }
+        batch.leases.push_back(state.depth_owner);
+        batch.commands.emplace_back(BarrierKind::Images);
         return {};
     }
 

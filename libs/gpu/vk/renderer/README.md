@@ -89,13 +89,13 @@ Copyright 2026 the ScarletNX contributors.
 
 ## Scope and verification
 
-The supported paths are D32Float full depth clear, RGBA8 color clears and readback,
+The supported paths are full D32Float and D24S8 clears, RGBA8 color clears and readback,
 RGBA8 UNORM uploads and blits, buffer copy, barriers, direct
 descriptor-free compute, and direct or indirect graphics with one RGBA8 UNORM color
-target, an optional equal-sized D32Float attachment, one signed viewport and
+target, an optional equal-sized D32Float or D24S8 attachment, one signed viewport and
 optional vertex streams. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
-swapchain. No general render-state recording, storage descriptors, stencil,
+swapchain. No general render-state recording, storage descriptors,
 frame capture, guest window calls or production resource
 provider. This path stages each operation separately. It is not a performance baseline.
 
@@ -116,10 +116,13 @@ averages each 2×2 group per channel and rounds ties to even. It repacks into
 the previous destination bytes to preserve padding, then writes through the
 memory tracker. This path does not support multisample draws or depth resolves.
 
-Draws load both attachments from disjoint guest ranges. A full depth clear changes
-only D32Float, and a color clear changes only RGBA8. Both images stay alive until
-the draw fence signals. A draw with depth writes disabled can test against the
-uploaded depth without writing it back or advancing its storage generation.
+Draws load both attachments from disjoint guest ranges and keep them alive until
+the draw fence signals. D24S8 uses one view for depth and stencil but two copy
+regions. [ImageTransfer](../image/transfer.cpp) packs stencil in the low byte of
+each guest word. A full-surface clear of one aspect loads the other first.
+Partial stencil clear masks and partial depth/stencil rectangles fail. A draw
+writes the packed target back if it can change depth or stencil. Read-only
+tests leave the attachment generation unchanged.
 
 Devices with `depthBounds` use the native test. Otherwise a single-sample,
 read-only D32Float draw can use a private D32FloatS8Uint attachment. After prior

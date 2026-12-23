@@ -204,16 +204,25 @@ Depth operations require a depth attachment and stencil testing requires its ste
 [Inactive operations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L12742-L12759)
 are omitted only from the prepared draw. The queue retains the full bind.
 
+Stencil reference, compare mask and write mask persist independently for each face.
+Rebinding depth/stencil changes the tests and operations, not those values. A polygon
+bind controls whether the next draw uses the stored slope, units and clamp.
+[NVN units](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L695-L714)
+become twice that value in the raster state. Slope and clamp pass through unchanged.
+
 The depth range changes only the viewport's two depth endpoints. Depth bounds
 persist independently of depth/stencil binds. A color-only draw ignores bounds
 without resetting them. With a depth target and bounds enabled, `DrawTexture`
 cannot use a blit because it would bypass the stored depth test.
+Replay rejects draws combining depth bounds with D24S8 before submission.
+The renderer interface does not advertise native depth bounds, and its D32F
+fallback needs a private stencil plane. A guest stencil plane cannot substitute.
 
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
 Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer
 receives the generation at issue. Direct [Vulkan draws](../../vk/renderer/draw.cpp) can use
-vertex buffers and a D32Float attachment alongside RGBA8.
+vertex buffers and a D32Float or D24S8 attachment alongside RGBA8.
 
 Instanced arrays and elements each issue one draw. Divisor one fetches entries
 `base_instance` through `base_instance + instances - 1`, independent of vertex
@@ -240,7 +249,7 @@ earlier writes. The renderer then selects just the indices each command fetches.
 using or replacing the guest program. Replay can lower a nearest, clamp-to-edge
 sample to a blit between disjoint single-level RGBA8 UNORM surfaces. This requires
 upper-left coordinates, whole in-bounds corners, a nonempty source, a scissor
-covering the destination and no fragment operations that would change the copy.
+covering the destination, sample zero enabled and no fragment operations that would change the copy.
 Rasterizer discard rules out the blit. The rectangle has no flat vertex attributes
 and does not cross a clip plane, so provoking vertex and depth clamp do not.
 Source axes can run backwards. A nonpositive destination size draws nothing.
@@ -254,6 +263,13 @@ issue the same renderer operation with a separate target and rectangle. Neither
 changes the queue's bindings. [Buffer clears](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_copy.c#L827-L846)
 resolve the full range at submission and stage repeated words against the upload
 budget. They issue as ordered buffer copies rather than attachment clears.
+
+`ResolveDepthBuffer` makes earlier depth writes visible. Replay checks the current
+single-sample 2D D32F surface, including its padded storage, and retains its lease
+until completion. An image barrier lands pending writes at that point, even if a
+previous submission bound the target. [Depth decompression](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1871-L1873)
+is unnecessary for these uncompressed surfaces. This is not a multisample resolve.
+`SaveZCullData` and `RestoreZCullData` remain unsupported.
 
 Replay applies recorded row and image strides in queue order, including nested lists.
 Image stride is the spacing between slices. Only single-slice copies are supported.
