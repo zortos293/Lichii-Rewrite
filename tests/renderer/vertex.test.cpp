@@ -200,6 +200,149 @@ TEST_CASE("Indexed subranges draw four distinct quadrants with byte, short and w
     }
 }
 
+TEST_CASE("Counted indirect draws read padded commands in order up to the smaller count") {
+    Scene scene;
+    constexpr u64 records = 512, count = 640;
+    constexpr std::array<u32, 17> commands{0, 1, ~0u, 0, 0, 0, 3, 1, 1, 0, 1, 0, 3, 1, ~0u};
+    REQUIRE(scene.arena->Write(kBase + records, commands));
+    u32 limit = 3, actual = 2;
+    SECTION("count hides a bad trailing fetch") {}
+    SECTION("maximum hides a bad trailing fetch") {
+        limit = 2;
+        actual = ~0u;
+    }
+    SECTION("zero count") {
+        actual = 0;
+    }
+    REQUIRE(scene.arena->Write(kBase + count, actual));
+    scene.Indices(IndexType::U16, std::array<u16, 4>{999, 1, 2, 3});
+    const Indirect args{scene.Resolve(records, 24 * (limit - 1) + 20), limit, 24, scene.Resolve(count, 4)};
+    scene.gpu->Draw(scene.state, {Topology::Triangles, args});
+    scene.gpu->LandWrites({});
+    REQUIRE_FALSE(scene.gpu->Failure());
+    scene.CheckPixels(actual ? 0xff6000ff : 0);
+}
+
+TEST_CASE("Bad indirect ranges and late index overruns never reach Vulkan") {
+    Scene scene;
+    constexpr u64 records = 512, count = 640;
+    REQUIRE(scene.arena->Write(kBase + records, std::array<u32, 5>{3, 1, 1, 0, 0}));
+    REQUIRE(scene.arena->Write(kBase + count, 1u));
+    scene.Indices(IndexType::U16, std::array<u16, 4>{999, 1, 2, 3});
+    Indirect args{scene.Resolve(records, 20), 1, 20, scene.Resolve(count, 4)};
+    SECTION("late first plus count crosses the resident index tail") {
+        scene.state.indices->buffer.size -= 2;
+    }
+    SECTION("record ends outside the pinned bytes") {
+        args.commands.size--;
+    }
+    SECTION("stale arguments") {
+        args.commands.generation++;
+    }
+    SECTION("stale count") {
+        args.count->generation++;
+    }
+    SECTION("stale index tail") {
+        scene.state.indices->buffer.generation++;
+    }
+    SECTION("misaligned count") {
+        args.count->offset++;
+    }
+    SECTION("short stride") {
+        args.stride = 16;
+    }
+    SECTION("unavailable last record") {
+        args.max_count = 2;
+    }
+    scene.gpu->Draw(scene.state, {Topology::Triangles, args});
+    REQUIRE(scene.gpu->Failure());
+    CHECK_FALSE(scene.gpu->NextCompletion());
+}
+
+TEST_CASE("Counted arrays and elements fetch consecutive base instances but not the third record") {
+    Scene scene;
+    constexpr u64 records = 512, count = 640, tints = 1536;
+    constexpr std::array geometry{kVertices[1], kVertices[2], kVertices[3],
+                                  kVertices[1], kVertices[2], kVertices[3]};
+    REQUIRE(scene.arena->Write(kBase + kOffset, geometry));
+    std::array<std::array<f32, 4>, 8> colors{};
+    colors[5] = {1, 0, 0, 1};
+    colors[7] = {0, 0, 1, 1};
+    REQUIRE(scene.arena->Write(kBase + tints, colors));
+    REQUIRE(scene.arena->Write(kBase + count, 2u));
+    u32 stride{}, expected{};
+    SECTION("array") {
+        REQUIRE(scene.arena->Write(kBase + records, std::array<u32, 12>{6, 1, 0, 4, 6, 1, 0, 5, 6, 1, 0, 0}));
+        stride = 16;
+        expected = 0xff0000ff;
+    }
+    SECTION("indexed") {
+        REQUIRE(scene.arena->Write(kBase + records,
+                                   std::array<u32, 15>{6, 1, 0, 0, 6, 6, 1, 0, 0, 7, 6, 1, 0, 0, 0}));
+        scene.Indices(IndexType::U16, std::array<u16, 6>{0, 1, 2, 3, 4, 5});
+        stride = 20;
+        expected = 0xff600000;
+    }
+    scene.streams[0].buffer = scene.Resolve(kOffset, sizeof(geometry));
+    const std::array streams{scene.streams[0], VertexStream{1, scene.Resolve(tints, sizeof(colors)), 16, 1}};
+    scene.state.streams = streams;
+    scene.attributes[2] = Attribute{2, 1, 0, Format::Rgba32Float};
+    const Indirect args{scene.Resolve(records, 3 * stride), 3, stride, scene.Resolve(count, 4)};
+    scene.gpu->Draw(scene.state, {Topology::Triangles, args});
+    scene.gpu->LandWrites({});
+    REQUIRE_FALSE(scene.gpu->Failure());
+    scene.CheckPixels(expected);
+}
+
+TEST_CASE("Indirect quads and restarted strips keep only complete primitives") {
+    Scene scene;
+    constexpr u64 records = 512;
+    constexpr std::array corner{Vertex{0, -1, -1, 1, 1, 1, 1, 1, 1, 1}, Vertex{0, 1, -1, 1, 1, 1, 1, 1, 1, 1},
+                                Vertex{0, 1, 1, 1, 1, 1, 1, 1, 1, 1}, Vertex{0, -1, 1, 1, 1, 1, 1, 1, 1, 1}};
+    REQUIRE(scene.arena->Write(kBase + kOffset, corner));
+    scene.viewport = {0, 0, kWidth, kHeight, 0, 1, {}};
+    auto topology = Topology::Quads;
+    u32 count{};
+    SECTION("leading, adjacent, trailing restart and short fragments") {
+        topology = Topology::TriangleStrip;
+        constexpr std::array<u16, 14> indices{64, 0, 1, 3, 64, 64, 1, 1, 64, 3, 1, 2, 64, 64};
+        scene.Indices(IndexType::U16, indices);
+        scene.state.indices->restart = 64;
+        count = indices.size();
+    }
+    SECTION("partial quad before restart is discarded") {
+        constexpr std::array<u8, 9> indices{0, 1, 64, 0, 1, 2, 3, 64, 0};
+        scene.Indices(IndexType::U8, indices);
+        scene.state.indices->restart = 64;
+        count = indices.size();
+    }
+    SECTION("plain four vertices") {
+        count = 4;
+    }
+    REQUIRE(scene.arena->Write(kBase + records, std::array<u32, 5>{count, 1, 0, 0, 0}));
+    const u32 stride = scene.state.indices ? 20 : 16;
+    scene.gpu->Draw(scene.state, {topology, Indirect{scene.Resolve(records, stride), 1, stride, {}}});
+    scene.gpu->LandWrites({});
+    REQUIRE_FALSE(scene.gpu->Failure());
+    for (u32 i = 0; i < kWidth * kHeight; ++i) {
+        CHECK(scene.arena->Read<u32>(kBase + kTarget + i * 4) == 0xffffffffu);
+    }
+}
+
+TEST_CASE("Indirect quad expansion rejects excessive or wrapping vertex ranges") {
+    Scene scene;
+    constexpr u64 records = 512;
+    SECTION("generated index budget") {
+        REQUIRE(scene.arena->Write(kBase + records, std::array<u32, 4>{1u << 24, 1, 0, 0}));
+    }
+    SECTION("first plus count") {
+        REQUIRE(scene.arena->Write(kBase + records, std::array<u32, 4>{4, 1, ~0u, 0}));
+    }
+    scene.gpu->Draw(scene.state, {Topology::Quads, Indirect{scene.Resolve(records, 16), 1, 16, {}}});
+    REQUIRE(scene.gpu->Failure());
+    CHECK_FALSE(scene.gpu->NextCompletion());
+}
+
 TEST_CASE("Indexed fetch bounds use the selected data and signed base, not the count") {
     Scene scene;
     scene.Indices(IndexType::U32, std::array<u32, 4>{999, 1, 2, 3});

@@ -226,14 +226,22 @@ bool MappedResources::IsVirtual(u64 address, u64 size) const {
 }
 
 std::optional<Pinned<BufferRange>> MappedResources::Buffer(u64 address, u64 size) {
-    const auto it = Find(address, size);
+    return Resident(address, size);
+}
+
+std::optional<Pinned<BufferRange>> MappedResources::IndexRange(u64 address) {
+    return Resident(address, {});
+}
+
+std::optional<Pinned<BufferRange>> MappedResources::Resident(u64 address, std::optional<u64> size) {
+    const auto it = Find(address, size.value_or(1));
     if (it == pools_.end()) {
         return {};
     }
     const auto& [base, mapping] = *it;
     const auto offset = address - base;
     if (!mapping.pool.Virtual()) {
-        return Pin(mapping, offset, size);
+        return Pin(mapping, offset, size.value_or(mapping.pool.description.storage.size - offset));
     }
     const auto& aliases = mapping.aliases;
     auto segment = aliases.upper_bound(offset);
@@ -243,19 +251,23 @@ std::optional<Pinned<BufferRange>> MappedResources::Buffer(u64 address, u64 size
     --segment;
     const auto id = segment->second.physical;
     const auto source = segment->second.source + (offset - segment->first);
-    while (segment->second.end < offset + size) {
-        const auto end = segment->second.end;
+    auto end = segment->second.end;
+    while (!size || end - offset < *size) {
         ++segment;
         if (segment == aliases.end() || segment->first != end || segment->second.physical != id ||
             segment->second.source != source + (end - offset)) {
-            return {};
+            if (size) {
+                return {};
+            }
+            break;
         }
+        end = segment->second.end;
     }
     const auto physical = Address(id);
     if (!physical) {
         return {};
     }
-    return Pin(pools_.at(*physical), source, size);
+    return Pin(pools_.at(*physical), source, size.value_or(end - offset));
 }
 
 std::optional<Pinned<BufferRange>> MappedResources::Upload(std::span<const std::byte> bytes) {

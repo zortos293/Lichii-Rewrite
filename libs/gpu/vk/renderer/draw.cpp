@@ -107,9 +107,11 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
         const auto* args = std::get_if<Direct>(&call.arguments);
-        if (!args || (!state.indices && args->base_vertex) || state.colors.size() != 1 || !state.colors[0] ||
-            state.viewports.size() != 1 || state.colors[0]->image.format != Format::Rgba8Unorm) {
-            throw Error{"direct single-color draw", VK_ERROR_FEATURE_NOT_PRESENT};
+        const auto* indirect = std::get_if<Indirect>(&call.arguments);
+        if ((!args && !indirect) || (args && !state.indices && args->base_vertex) ||
+            state.colors.size() != 1 || !state.colors[0] || state.viewports.size() != 1 ||
+            state.colors[0]->image.format != Format::Rgba8Unorm) {
+            throw Error{"single-color draw", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& image = state.colors[0]->image;
         if (state.depth) {
@@ -129,12 +131,24 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             throw Error{"render area or scissor", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& stages = Lookup(state.bindings, true);
-        const auto pipeline = pipelines_->Graphics(*stages.first, *stages.fragment, state, call.topology);
+        auto topology = call.topology;
+        auto pipeline_state = state;
+        if (indirect && (topology == Topology::Quads || topology == Topology::TriangleStrip)) {
+            if (pipeline_state.indices) {
+                pipeline_state.indices->restart.reset();
+            }
+            if (topology == Topology::Quads) {
+                topology = Topology::Triangles;
+            }
+        }
+        const auto pipeline = pipelines_->Graphics(*stages.first, *stages.fragment, pipeline_state, topology);
         if (!pipeline) {
             throw pipeline.error();
         }
         BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        BindVertexStreams(*device_, *buffers_, commands_, state, *args);
+        if (args) {
+            BindVertexStreams(*device_, *buffers_, commands_, state, *args);
+        }
         if (!stages.descriptors.slots.empty()) {
             if (!descriptors_ || !descriptors_->Matches(*pipeline, stages.descriptors)) {
                 descriptors_ = std::make_unique<Descriptors>(*device_, stages.descriptors);
@@ -155,7 +169,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         api.vkCmdSetViewport(commands_, 0, 1, &viewport);
         api.vkCmdSetScissor(commands_, 0, 1, &scissor);
         api.vkCmdSetBlendConstants(commands_, state.blend_constant.data());
-        if (state.indices) {
+        if (indirect) {
+            DrawIndirect(state, call.topology, *indirect);
+        } else if (state.indices) {
             api.vkCmdDrawIndexed(commands_, args->count, args->instances, args->first, args->base_vertex,
                                  args->first_instance);
         } else {
