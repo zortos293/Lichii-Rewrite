@@ -29,9 +29,9 @@
     {
       "name": "linux-asan",
       "inherits": "linux",
-      "displayName": "linux with ASan and UBSan",
+      "displayName": "linux with ASan, UBSan and fuzzers",
       "cacheVariables": {
-        "LICHII_SANITIZE": "address,undefined"
+        "LICHII_SANITIZE": "address,undefined,fuzzer-no-link"
       }
     },
     {
