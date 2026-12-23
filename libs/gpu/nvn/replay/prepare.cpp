@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright 2026 the ScarletNX contributors
+// NVN enum values: Copyright (c) 2020 h1k421 (MIT)
+#include "gpu/nvn/replay/batch.hpp"
+
+#include <limits>
+
+namespace lichii::gpu::nvn::detail {
+namespace {
+
+using enum ReplayError;
+using Status = std::expected<void, ReplayError>;
+constexpr std::array kTopologies{Topology::Points,
+                                 Topology::Lines,
+                                 Topology::LineLoop,
+                                 Topology::LineStrip,
+                                 Topology::Triangles,
+                                 Topology::TriangleStrip,
+                                 Topology::TriangleFan,
+                                 Topology::Quads,
+                                 Topology::QuadStrip,
+                                 Topology::Polygon,
+                                 Topology::LinesAdjacency,
+                                 Topology::LineStripAdjacency,
+                                 Topology::TrianglesAdjacency,
+                                 Topology::TriangleStripAdjacency,
+                                 Topology::Patches};
+constexpr std::array kIndices{IndexType::U8, IndexType::U16, IndexType::U32};
+constexpr i32 kCompute = 5;
+
+bool Valid(const Pinned<BufferRange>& buffer, u64 size) {
+    return buffer.owner && buffer.value.size == size &&
+           buffer.value.offset <= std::numeric_limits<u64>::max() - size;
+}
+
+struct Builder {
+    const Inputs& inputs;
+    Resources& resources;
+    Slots& slots;
+    Batch batch{};
+    SnapshotBudget budget{1 << 18, 64 << 20};
+
+    std::expected<Pinned<BufferRange>, ReplayError> Buffer(u64 address, u64 size) {
+        if (!size || address > std::numeric_limits<u64>::max() - size) {
+            return std::unexpected(InvalidMemory);
+        }
+        auto buffer = resources.Buffer(address, size);
+        if (!buffer || !Valid(*buffer, size)) {
+            return std::unexpected(MissingResource);
+        }
+        batch.leases.push_back(buffer->owner);
+        return *buffer;
+    }
+
+    template <class T>
+    Status Emit(T command) {
+        constexpr bool compute = std::is_same_v<T, Dispatch>;
+        auto& bindings = command.bindings;
+        const auto& pipeline = compute ? inputs.compute : inputs.graphics;
+        if (!pipeline) {
+            return std::unexpected(MissingResource);
+        }
+        if (!budget.Charge(pipeline->descriptors.size(), 0)) {
+            return std::unexpected(LimitExceeded);
+        }
+        bindings.reserve(pipeline->descriptors.size());
+        for (const auto& descriptor : pipeline->descriptors) {
+            const auto it = slots.find(descriptor.slot);
+            if (it == slots.end() || (descriptor.slot.stage == kCompute) != compute ||
+                (descriptor.written && descriptor.slot.kind != ResourceKind::Storage)) {
+                return std::unexpected(MissingResource);
+            }
+            const auto& pin = it->second;
+            batch.leases.push_back(pin.owner);
+            std::visit(
+                [&](const auto& value) {
+                    bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, value});
+                },
+                pin.value);
+        }
+        batch.commands.emplace_back(std::move(command));
+        return {};
+    }
+
+    Status Record(const BindBuffer& bind) {
+        if (bind.stage < 0 || bind.stage > kCompute || bind.index < 0 || bind.index >= 16) {
+            return std::unexpected(InvalidCommand);
+        }
+        const Slot slot{bind.storage ? ResourceKind::Storage : ResourceKind::Uniform, bind.stage, bind.index};
+        if (!bind.size) {
+            slots.erase(slot);
+            return {};
+        }
+        auto range = Buffer(bind.address, bind.size);
+        if (!range) {
+            return std::unexpected(range.error());
+        }
+        slots[slot] = {range->value, std::move(range->owner)};
+        return {};
+    }
+
+    Status Record(const BindTexture& bind) {
+        if (bind.stage < 0 || bind.stage > kCompute || bind.slot < 0 || bind.slot >= 32) {
+            return std::unexpected(InvalidCommand);
+        }
+        auto texture = resources.Texture(bind.handle);
+        if (!texture || !texture->owner) {
+            return std::unexpected(MissingResource);
+        }
+        slots[{ResourceKind::Texture, bind.stage, bind.slot}] = {texture->value, texture->owner};
+        batch.leases.push_back(std::move(texture->owner));
+        return {};
+    }
+
+    Status Record(const UpdateUniform& update) {
+        if (update.data.empty()) {
+            return {};
+        }
+        auto destination = Buffer(update.destination, update.data.size());
+        if (!destination) {
+            return std::unexpected(destination.error());
+        }
+        auto source = resources.Upload(update.data);
+        if (!source || !Valid(*source, update.data.size())) {
+            return std::unexpected(MissingResource);
+        }
+        batch.leases.push_back(std::move(source->owner));
+        batch.commands.emplace_back(Upload{source->value, destination->value});
+        return {};
+    }
+
+    Status Record(const DrawArrays& draw) {
+        const auto primitive = static_cast<u32>(draw.primitive);
+        if (primitive >= kTopologies.size() || draw.first < 0 || draw.count < 0) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (draw.count == 0) {
+            return {};
+        }
+        const Direct direct{static_cast<u32>(draw.count), static_cast<u32>(draw.first)};
+        return Emit(Draw{{kTopologies[primitive], direct}, {}, {}});
+    }
+
+    Status Record(const DrawElementsBaseVertex& draw) {
+        const auto primitive = static_cast<u32>(draw.primitive);
+        const auto type = static_cast<u32>(draw.index_type);
+        if (primitive >= kTopologies.size() || type >= kIndices.size() || draw.count < 0) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (draw.count == 0) {
+            return {};
+        }
+        auto range = Buffer(draw.index_buffer, static_cast<u64>(draw.count) << type);
+        if (!range) {
+            return std::unexpected(range.error());
+        }
+        const Direct direct{.count = static_cast<u32>(draw.count), .base_vertex = draw.base_vertex};
+        return Emit(
+            Draw{{kTopologies[primitive], direct}, IndexBuffer{range->value, kIndices[type], {}}, {}});
+    }
+
+    Status Record(const DispatchCompute& groups) {
+        if (groups.x < 0 || groups.y < 0 || groups.z < 0) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (!groups.x || !groups.y || !groups.z) {
+            return {};
+        }
+        return Emit(Dispatch{
+            {static_cast<u32>(groups.x), static_cast<u32>(groups.y), static_cast<u32>(groups.z)}, {}});
+    }
+
+    Status Record(const ClearDepthStencil& clear) {
+        const u32 mask = static_cast<u32>(clear.stencil_mask) & 0xff;
+        if (!clear.depth_mask && !mask) {
+            return {};
+        }
+        if (!batch.depth) {
+            return std::unexpected(MissingResource);
+        }
+        gpu::ClearDepthStencil command{{}, {}, mask};
+        if (clear.depth_mask) {
+            command.depth = clear.depth;
+        }
+        if (mask) {
+            command.stencil = static_cast<u32>(clear.stencil) & 0xff;
+        }
+        batch.commands.emplace_back(command);
+        return {};
+    }
+
+    Status Record(const Barrier& barrier) {
+        if ((barrier.bits & ~0xff) != 0) {
+            return std::unexpected(InvalidCommand);
+        }
+        batch.commands.emplace_back((barrier.bits & 0xf0) ? BarrierKind::All : BarrierKind::Order);
+        return {};
+    }
+
+    Status Expand(const Recorder& recorder, std::span<const Handle> handles) {
+        if (!budget.Charge(handles.size(), 0)) {
+            return std::unexpected(LimitExceeded);
+        }
+        struct List {
+            std::vector<Command> commands;
+            std::size_t upload_bytes{};
+        };
+        std::unordered_map<Handle, List> snapshots;
+        std::vector<std::span<const Command>> stack;
+        const auto enter = [&](Handle handle) -> Status {
+            auto [it, inserted] = snapshots.try_emplace(handle);
+            auto& list = it->second;
+            if (inserted) {
+                const auto bytes = budget.upload_bytes;
+                auto snapshot = recorder.Snapshot(handle, budget);
+                if (!snapshot) {
+                    if (snapshot.error() == Error::LimitExceeded) {
+                        return std::unexpected(LimitExceeded);
+                    }
+                    return std::unexpected(snapshot.error() == Error::InvalidHandle ? InvalidHandle
+                                                                                    : InvalidMemory);
+                }
+                list.commands = std::move(*snapshot);
+                list.upload_bytes = bytes - budget.upload_bytes;
+            } else if (!budget.Charge(list.commands.size(), list.upload_bytes)) {
+                return std::unexpected(LimitExceeded);
+            }
+            stack.emplace_back(list.commands);
+            return {};
+        };
+        while (!handles.empty() || !stack.empty()) {
+            if (!stack.empty() && stack.back().empty()) {
+                stack.pop_back();
+                continue;
+            }
+            if (stack.empty()) {
+                auto result = enter(handles.front());
+                if (!result) {
+                    return result;
+                }
+                handles = handles.subspan(1);
+                continue;
+            }
+            const auto& command = stack.back().front();
+            stack.back() = stack.back().subspan(1);
+            auto result = std::visit(
+                [&]<class T>(const T& item) {
+                    if constexpr (std::is_same_v<T, Call>) {
+                        return enter(item.target);
+                    } else {
+                        return Record(item);
+                    }
+                },
+                command);
+            if (!result) {
+                return result;
+            }
+        }
+        return {};
+    }
+};
+
+} // namespace
+
+std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder& recorder,
+                                          std::span<const Handle> handles, const Inputs& inputs,
+                                          Resources& resources, Slots& slots) {
+    Builder builder{inputs, resources, slots};
+    auto& batch = builder.batch;
+    batch.submission = submission;
+    batch.waits.assign(inputs.waits.begin(), inputs.waits.end());
+    const auto save = [](Shaders& output, const std::optional<Pipeline>& pipeline) {
+        if (pipeline) {
+            output.key = pipeline->program.key;
+            const auto shaders = pipeline->program.shaders;
+            output.hashes.assign(shaders.begin(), shaders.end());
+            for (std::size_t i = 0; i < pipeline->descriptors.size(); ++i) {
+                if (pipeline->descriptors[i].written) {
+                    output.writes.push_back(i);
+                }
+            }
+        }
+    };
+    save(batch.graphics, inputs.graphics);
+    save(batch.compute, inputs.compute);
+    if (inputs.depth) {
+        if (!inputs.depth->owner) {
+            return std::unexpected(MissingResource);
+        }
+        batch.depth = inputs.depth->value;
+        batch.leases.push_back(inputs.depth->owner);
+    }
+    auto result = builder.Expand(recorder, handles);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    return std::move(batch);
+}
+
+} // namespace lichii::gpu::nvn::detail
