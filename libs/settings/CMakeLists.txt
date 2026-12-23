@@ -1,4 +1,10 @@
-lichii_library(FRONTEND DEPS base)
+lichii_dependency(tomlplusplus)
+lichii_library(FRONTEND SOURCES store.cpp DEPS base LINK tomlplusplus::tomlplusplus)
+foreach(target lichii-settings lichii-settings-qt)
+  if(TARGET ${target})
+    target_compile_options(${target} PUBLIC -fconstexpr-steps=4000000)
+  endif()
+endforeach()
 
 lichii_test(setting SOURCES setting.test.cpp DEPS settings)
 

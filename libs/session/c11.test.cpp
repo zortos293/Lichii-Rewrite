@@ -13,8 +13,8 @@ using namespace lichii::session;
 TEST_CASE("a message written in C decodes in C++") {
     std::array<u8, 32> buffer{};
     const size_t size = WriteKeyInputInC(buffer.data(), buffer.size(), 0x28, 1);
-    CHECK(DecodeToEmulator(std::span{buffer}.first(size)) ==
-          ToEmulator{KeyInput{.usage = 0x28, .down = true}});
+    CHECK((DecodeToEmulator(std::span{buffer}.first(size)) ==
+           ToEmulator{KeyInput{.usage = 0x28, .down = true}}));
 }
 
 TEST_CASE("a message encoded in C++ can be read in C") {

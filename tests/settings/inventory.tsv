@@ -1,0 +1,293 @@
+2	feature	Game list: grid, tree and carousel views, folders, favourites, icon and cover sizes	omit:product feature
+3	feature	Spotlight home surface with banners and console badges	omit:product feature
+4	feature	Big Picture mode with boot animation and controller navigation	omit:product feature
+5	feature	SteamGridDB artwork	omit:product feature
+6	feature	iiDB artwork	omit:product feature
+7	feature	Play time, per-game properties, desktop shortcuts	omit:product feature
+8	feature	Discord presence	omit:product feature
+9	feature	Import from Ryujinx and older emulator folders	omit:product feature
+10	feature	What's new page	omit:product feature
+13	feature	Install updates and DLC, firmware and keys	omit:product feature
+14	feature	NUP and NX package support, NX conversion and editing	omit:product feature
+15	feature	Dump ExeFS, RomFS and NSO	omit:product feature
+16	feature	Mod folders for ExeFS and RomFS, IPS and pchtxt	omit:product feature
+17	feature	Cheats	omit:product feature
+18	feature	Mod store	omit:product feature
+20	feature	LDN rooms, lobby and dedicated room server	omit:product feature
+21	feature	LAN play	omit:product feature
+22	feature	Nextendo accounts, friends, BCAT and server redirect	omit:product feature
+23	feature	Host redirect for private servers	omit:product feature
+24	feature	Compatibility website report	omit:product feature
+25	feature	Update check, channels, skip and remind	omit:product feature
+26	feature	Controllers through SDL3, per-game profiles, motion, touch, mouse panning, TAS	omit:product feature
+27	feature	Joy-Con 2 and Switch 2 Pro over BLE and the optical mouse	omit:product feature
+28	feature	HD Rumble and DualSense haptics (renhdrum)	omit:product feature
+29	feature	Microphone	omit:product feature
+30	feature	Camera, IR, Ring-Con, amiibo, GameCube adapter	omit:product feature
+31	feature	FSR, FSR 3 and 4, DLSS, DLSS frame generation, LSFG, FlyHigh, optical flow	omit:product feature
+32	feature	HDR output	omit:product feature
+33	feature	ReShade chains and presets	omit:product feature
+35	feature	Performance overlay	omit:product feature
+39	feature	NCE on arm64 hosts	omit:product feature
+41	feature	Firmware applets and the HOME Menu (qlaunch)	omit:product feature
+42	feature	HLE applets: keyboard, controller, error, profile, web, amiibo	omit:product feature
+43	feature	User profiles and save data tools	omit:product feature
+44	feature	Live debug server and debug_mcp.py	omit:product feature
+45	feature	Bug bundles from Help or Ctrl+F12	omit:product feature
+47	feature	Frame dumps, shader reject, image capture	omit:product feature
+48	feature	RenderDoc hotkey, Aftermath, GDB stub, breakpad	omit:product feature
+50	feature	Native Android app: library, per-game settings, driver manager, touch overlay	omit:product feature
+51	feature	Rooms, lobby and chat on Android	omit:product feature
+53	guest behaviour	Switch 2 titles: present says how much of the image was drawn; handheld scans out the top-left 1920x1080	omit:guest behaviour
+54	guest behaviour	Xenoblade Chronicles 2 NS2E: 128 GiB Alias region in a 39-bit space	omit:guest behaviour
+55	guest behaviour	Zelda TotK and BotW, Xenoblade family, Metroid Prime 4, Pokemon Scarlet, MK8 Deluxe, Odyssey (NS2): hinted textures hold Switch 1 texel order	omit:guest behaviour
+56	guest behaviour	Switch Sports Resort: bindless handles hold a header byte offset	omit:guest behaviour
+57	guest behaviour	The Duskbloods: sampler without mip filter still honours explicit LOD	omit:guest behaviour
+58	guest behaviour	Tears of the Kingdom NS2E: paced by buffer release, present returns at once	omit:guest behaviour
+59	retest	The Duskbloods: application pool grown by 1152 MiB plus 512 MiB remote memory	omit:compatibility test
+61	retest	Mario Tennis Fever: startup grace and reply hold	omit:compatibility test
+62	retest	Metroid Prime 4 NS2E: pace AUX buffer returns in the audio renderer	omit:compatibility test
+69	retest	Splatoon Raiders: depth feedback for water draws	omit:compatibility test
+70	retest	Smash Ultimate, Xenoblade 2, FE Engage: need D24 depth	omit:compatibility test
+73	retest	Splatoon 2 and 3: resolution scale locked to 1x	omit:compatibility test
+74	enhancement	Ocarina of Time: resolution, FPS unlock, text speed, texture pool and DLSS scale patches	omit:profile content
+75	enhancement	Tears of the Kingdom NS2E: FPS unlock	omit:profile content
+76	enhancement	Super Mario Bros. Wonder NS2E: 60 FPS patch	omit:profile content
+77	enhancement	Yoshi and the Mysterious Book: full scene resolution with FXAA	omit:profile content
+78	enhancement	Mario Kart World: 30, 60 and dynamic FPS modes	omit:profile content
+79	enhancement	Hyrule Warriors Age of Imprisonment: 30 and dynamic FPS modes	omit:profile content
+82	enhancement	Ocarina of Time: bypass of the sharpening network	omit:profile content
+83	setting	cabinet_applet_mode	applets.cabinet
+84	setting	controller_applet_mode	applets.controller
+85	setting	data_erase_applet_mode	applets.data_erase
+86	setting	error_applet_mode	applets.error
+87	setting	net_connect_applet_mode	applets.net_connect
+88	setting	player_select_applet_mode	applets.player_select
+89	setting	swkbd_applet_mode	applets.swkbd
+90	setting	mii_edit_applet_mode	applets.mii_edit
+91	setting	web_applet_mode	applets.web
+92	setting	shop_applet_mode	applets.shop
+93	setting	photo_viewer_applet_mode	applets.photo_viewer
+94	setting	offline_web_applet_mode	applets.offline_web
+95	setting	login_share_applet_mode	applets.login_share
+96	setting	wifi_web_auth_applet_mode	applets.wifi_web_auth
+97	setting	my_page_applet_mode	applets.my_page
+98	setting	enable_overlay	applets.overlay
+99	setting	output_engine	audio.engine
+100	setting	output_device	audio.output_device
+101	setting	input_device	audio.input_device
+102	setting	sound_index	audio.sound
+103	setting	volume	audio.volume
+104	setting	audio_muted	audio.muted
+105	setting	dump_audio_commands	audio.dump_audio_commands
+106	setting	microphone_volume	audio.microphone_volume
+108	setting	memory_layout_mode	core.memory
+109	setting	use_speed_limit	core.limit_speed
+110	setting	speed_limit	core.speed_limit
+111	setting	slow_speed_limit	core.slow_limit
+112	setting	turbo_speed_limit	core.turbo_limit
+113	setting	current_speed_mode	core.speed
+117	setting	fast_cpu_time	core.cpu_clock
+141	setting	hdr_mode	display.hdr
+142	setting	hdr_swapchain	display.hdr_format
+143	setting	hdr_reference_white	display.white_nits
+144	setting	hdr_peak_luminance	display.peak_nits
+146	setting	vulkan_device	graphics.device
+147	setting	resolution_setup	graphics.scale_percent
+148	setting	use_vsync	display.vsync
+149	setting	fps_limit	display.fps_limit
+150	setting	scaling_filter	post.filter
+151	setting	game_dlss_network	post.game_dlss
+152	setting	fsr_sharpening_slider	post.fsr_sharpening
+153	setting	nx2_frame_rate_limit	display.nx2_refresh_hz
+154	setting	nvidia_dlss	post.dlss
+155	setting	nvidia_dlss_quality	post.dlss_quality
+156	setting	nvidia_dlss_preset	post.dlss_preset
+158	setting	amd_fsr4	post.fsr4
+159	setting	aspect_ratio	display.aspect
+160	setting	anti_aliasing	post.anti_aliasing
+162	setting	post_shader_chain	post.chain
+163	setting	post_shader_preset	post.preset
+164	setting	post_shader_enabled	post.enabled
+165	setting	frame_gen	frame_generation.enabled
+166	setting	frame_gen_type	frame_generation.method
+167	setting	frame_gen_multiplier	frame_generation.multiplier
+168	setting	frame_gen_target_rate	frame_generation.target_fps
+169	setting	frame_gen_flow_scale_auto	frame_generation.auto_flow_scale
+170	setting	frame_gen_flow_scale	frame_generation.flow_scale_percent
+171	setting	frame_gen_queue_target	frame_generation.queue_target
+172	setting	frame_gen_flyhigh_protect_hud	frame_generation.protect_hud
+173	setting	frame_gen_flyhigh_precise_motion	frame_generation.precise_motion
+174	setting	frame_gen_flyhigh_gpu_priority	frame_generation.gpu_priority
+177	setting	fullscreen_mode	display.fullscreen
+178	setting	bg_red	display.background_red
+179	setting	bg_green	display.background_green
+180	setting	bg_blue	display.background_blue
+185	setting	vram_usage_mode	graphics.vram
+186	setting	nvdec_emulation	graphics.video_decoder
+187	setting	max_anisotropy	graphics.anisotropy
+188	setting	accelerate_astc	graphics.astc_decode
+189	setting	frame_pacing_mode	display.pacing
+190	setting	astc_recompression	graphics.astc_storage
+192	setting	force_max_clock	graphics.force_max_clock
+193	setting	use_disk_shader_cache	graphics.disk_shader_cache
+201	setting	use_video_framerate	display.video_rate
+213	setting	fast_gpu_time	core.gpu_clock
+228	setting	debug	debug.vulkan
+231	setting	nsight_aftermath	debug.nsight_aftermath
+233	setting	renderdoc_hotkey	debug.renderdoc_hotkey
+236	setting	language_index	system.language
+237	setting	region_index	system.region
+238	setting	time_zone_index	system.time_zone
+239	setting	serial_battery	debug.serial_battery
+240	setting	serial_unit	debug.serial_unit
+241	setting	custom_rtc_enabled	system.override_clock
+242	setting	custom_rtc	system.epoch_seconds
+243	setting	custom_rtc_offset	system.clock_offset_seconds
+244	setting	rng_seed_enabled	system.override_seed
+245	setting	rng_seed	system.seed
+246	setting	device_name	system.device_name
+247	setting	current_user	system.user
+248	setting	use_docked_mode	system.console
+251	setting	controller_navigation	controllers.navigation
+252	setting	enable_joycon_driver	controllers.joycon
+253	setting	enable_joycon2link_direct	controllers.joycon2_direct
+254	setting	enable_procon_driver	controllers.pro_controller
+255	setting	vibration_enabled	controllers.vibration
+256	setting	enable_accurate_vibrations	controllers.accurate_vibration
+257	setting	enable_renhdrum	controllers.renhdrum
+258	setting	enable_dualsense_haptics	controllers.dualsense_haptics
+259	setting	rumble_frequency_mapping	controllers.rumble_frequency_mapping
+260	setting	trigger_rumble_strength	controllers.trigger_rumble_strength
+261	setting	motion_enabled	controllers.motion
+262	setting	udp_input_servers	controllers.udp_servers
+263	setting	enable_udp_controller	controllers.udp
+264	setting	pause_tas_on_load	tas.pause_on_load
+265	setting	tas_enable	tas.enabled
+266	setting	tas_loop	tas.loop
+267	setting	tas_show_recording_dialog	tas.recording_dialog
+268	setting	mouse_panning	mouse.panning
+269	setting	mouse_panning_sensitivity	mouse.sensitivity
+270	setting	mouse_enabled	mouse.enabled
+271	setting	joycon2_mouse_left	mouse.joycon2_left
+272	setting	joycon2_mouse_both_hands_button	mouse.both_hands_button
+273	setting	mouse_panning_x_sensitivity	mouse.sensitivity_x
+274	setting	mouse_panning_y_sensitivity	mouse.sensitivity_y
+275	setting	mouse_panning_deadzone_counterweight	mouse.deadzone_counterweight
+276	setting	mouse_panning_decay_strength	mouse.decay_strength
+277	setting	mouse_panning_min_decay	mouse.min_decay
+278	setting	emulate_analog_keyboard	input.analog_keyboard
+279	setting	keyboard_enabled	input.keyboard
+280	setting	debug_pad_enabled	controllers.debug_pad
+281	setting	touch_device	input.touch_device
+282	setting	touch_from_button_map	input.touch_map
+283	setting	enable_ring_controller	input.ring
+284	setting	enable_ir_sensor	input.ir
+285	setting	ir_sensor_device	input.ir_device
+286	setting	random_amiibo_id	input.random_amiibo_id
+287	setting	use_virtual_sd	storage.virtual_sd
+288	setting	gamecard_inserted	storage.gamecard_inserted
+289	setting	gamecard_current_game	storage.current_game_as_card
+290	setting	gamecard_path	storage.gamecard_path
+291	setting	ext_content_from_game_dirs	storage.scan_game_folders
+292	setting	use_gdbstub	debug.gdb
+293	setting	gdbstub_port	debug.gdb_port
+294	setting	program_args	debug.arguments
+295	setting	dump_exefs	debug.dump_exefs
+296	setting	dump_nso	debug.dump_nso
+297	setting	dump_guest_shaders	debug.dump_shaders
+299	setting	enable_fs_access_log	logging.file_access
+300	setting	reporting_services	logging.services
+301	setting	quest_flag	debug.quest
+302	setting	use_dev_keys	debug.development_keys
+305	setting	extended_logging	logging.extended
+306	setting	use_debug_asserts	debug.assertions
+308	setting	enable_all_controllers	debug.all_controllers
+318	setting	log_filter	logging.filter
+319	setting	flush_line	logging.flush
+320	setting	censor_username	logging.censor_username
+321	setting	first_launch	history.first_launch
+322	setting	recommended_settings_backup	history.recommendation_backup
+323	setting	network_interface	network.interface_name
+324	setting	airplane_mode	network.airplane_mode
+325	setting	lan_play	network.lan_play
+326	setting	nextendo_enabled	nextendo.enabled
+327	setting	nextendo_sync_profile	nextendo.sync_profile
+328	setting	nextendo_server_ip	nextendo.server_ip
+329	setting	nextendo_nat_ip	nextendo.nat_ip
+330	setting	nextendo_client_id	nextendo.client_id
+331	setting	nextendo_kept_accounts	nextendo.kept_accounts
+332	setting	online_service_redirect	network.redirect
+333	setting	online_redirect_hosts	network.hosts
+334	setting	online_redirect_server	network.server
+335	setting	online_redirect_ca	network.certificate_authority
+336	setting	online_redirect_loopback_only	network.loopback_only
+337	setting	web_api_url	services.api_url
+338	setting	eden_username	services.username
+339	setting	eden_token	omit:credential store
+340	setting	singleWindowMode	window.single
+341	setting	fullscreen	window.fullscreen
+342	setting	preserveWindowSize	window.preserve_window_size
+343	setting	showFilterBar	window.show_filter_bar
+344	setting	showStatusBar	window.show_status_bar
+345	setting	showMenuBar	window.show_menu_bar
+346	setting	system_title_bar	window.system_title_bar
+347	setting	backgroundTone	window.background_tone
+348	setting	bigPictureMode	window.big_picture
+349	setting	bigPictureBootAnimation	window.boot_animation
+350	setting	confirmStop	window.confirm_stop
+351	setting	firstStart	history.first_start
+352	setting	last_seen_release	history.last_seen_release
+353	setting	show_low_ram_warning	desktop.show_low_ram_warning
+354	setting	pauseWhenInBackground	window.pause_in_background
+355	setting	muteWhenInBackground	window.mute_in_background
+356	setting	hideInactiveMouse	window.hide_inactive_mouse
+357	setting	show_shader_toast	desktop.show_shader_toast
+358	setting	select_user_on_boot	desktop.select_user_on_boot
+359	setting	show_fullscreen_hint	desktop.show_fullscreen_hint
+360	setting	check_for_updates	updates.automatic
+361	setting	update_channel	updates.channel
+362	setting	skipped_update_tag	updates.skipped_tag
+363	setting	update_remind_at	updates.remind_at
+364	setting	enable_gamemode	desktop.game_mode
+367	setting	enable_discord_presence	services.discord_presence
+368	setting	mod_store_api_url	services.mod_store_url
+369	setting	showConsole	window.show_console
+370	setting	enable_screenshot_save_as	desktop.screenshot_save_as
+371	setting	screenshot_height	desktop.screenshot_height
+372	setting	language	desktop.language
+373	setting	steamgriddb_api_key	omit:credential store
+374	setting	steamgriddb_auto_art	services.automatic_artwork
+375	setting	calloutFlags	history.callout_flags
+376	setting	nickname	multiplayer.nickname
+377	setting	filter_text	multiplayer.filter
+378	setting	filter_games_owned	multiplayer.owned_only
+379	setting	filter_games_hide_empty	multiplayer.hide_empty
+380	setting	filter_games_hide_full	multiplayer.hide_full
+381	setting	ip	multiplayer.address
+382	setting	port	multiplayer.port
+383	setting	room_nickname	multiplayer.room_nickname
+384	setting	room_name	multiplayer.room_name
+385	setting	max_player	multiplayer.max_players
+386	setting	room_port	multiplayer.room_port
+387	setting	host_type	multiplayer.visibility
+388	setting	game_id	multiplayer.game_id
+389	setting	room_description	multiplayer.room_description
+390	setting	show_add_ons	library.show_add_ons
+391	setting	game_icon_size	library.icon_size
+392	setting	game_cover_size	library.cover_size
+393	setting	folder_icon_size	library.folder_icon_size
+394	setting	row_1_text_id	library.first_row
+395	setting	row_2_text_id	library.second_row
+396	setting	game_list_mode	library.view
+397	setting	show_game_name	library.show_name
+398	setting	banner_height	library.banner_height
+399	setting	show_library_banner	library.show_banner
+400	setting	show_console_badges	library.show_console_badges
+401	setting	cache_game_list	library.cache
+402	setting	favorites_expanded	library.favorites_expanded
+403	setting	show_perf_overlay	desktop.performance_overlay
+404	setting	show_size	library.show_size
+405	setting	show_types	library.show_types
+406	setting	show_play_time	library.show_play_time
+407	setting	show_fw_warning	desktop.firmware_warning
