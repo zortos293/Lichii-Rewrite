@@ -41,7 +41,7 @@ drivers. The push-window exclusion limits graphics push ranges to 128 bytes ther
 The layout follows the translator's [descriptor kinds](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/pipeline.c#L704-L715)
 and [storage image dimensions](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm86_translate.c#L3743-L3745).
 
-The graphics path accepts lines, line strips, triangles, triangle strips and fans with
+The graphics path accepts points, lines, line strips, triangles, triangle strips and fans with
 vertex and fragment stages. It rejects other topologies, multiviewport, conservative
 rasterization, dual-source blending, non-unit instance divisors and nonstandard restart.
 Byte indices require [device support](../device/README.md#choosing-a-device).
@@ -49,6 +49,12 @@ It checks enabled features, descriptor limits, vertex and attachment
 formats and storage image format features. The image owner must also check actual usage
 combinations, dimensions, sampled views and filtering. Import expects trusted translator
 output, not arbitrary SPIR-V. There is no eviction, filesystem store or guest API here.
+
+For point lists, the [translated vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L3404-L3409)
+writes `PointSize`. The fixed size comes from push byte 48, not the pipeline key.
+Line lists, strips and wireframe polygons use a static line width in the key.
+Non-unit sizes require the corresponding device feature and must fit the reported
+range. Non-unit point sizes for polygons and point-list restart are unsupported.
 
 ## Check reuse
 

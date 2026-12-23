@@ -1,6 +1,7 @@
 #include "gpu/nvn/replay/replay.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -70,6 +71,7 @@ struct Trace final : Renderer {
     std::vector<Indirect> indirect;
     std::vector<std::optional<ImageView>> depths;
     std::vector<Topology> topologies;
+    std::vector<Raster> rasters;
     std::vector<std::optional<IndexBuffer>> indices;
     std::vector<DepthStencil> depth_states;
     std::vector<Viewport> viewports;
@@ -94,6 +96,7 @@ struct Trace final : Renderer {
         }
         depths.push_back(state.depth);
         topologies.push_back(call.topology);
+        rasters.push_back(state.raster);
         indices.push_back(state.indices);
         depth_states.push_back(state.depth_stencil);
         viewports.insert(viewports.end(), state.viewports.begin(), state.viewports.end());
@@ -706,6 +709,45 @@ TEST_CASE("Indirect submit rejects invalid strides, addresses and unbacked tails
     REQUIRE_FALSE(result);
     CHECK(result.error() == ReplayError::LimitExceeded);
     CHECK(f.replay.Pump() == 0);
+}
+
+TEST_CASE("Point size and line width survive list copies and reset independently in queue order") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    for (auto name : {"nvnCommandBufferSetPointSize", "nvnCommandBufferSetLineWidth"}) {
+        for (auto size :
+             {0.f, -1.f, std::numeric_limits<f32>::infinity(), std::numeric_limits<f32>::quiet_NaN()}) {
+            const auto result = f.recorder.Invoke(name, Frame<u64>{{f.kCb}, {size}});
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == Error::Unsupported);
+        }
+    }
+    CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
+    f.Run("nvnCommandBufferSetPointSize", {{f.kCb}, {16}});
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kCb}, {4}});
+    const auto sizes = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 0, 0, 1);
+    f.Include(sizes, true);
+    f.Release(sizes);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 0, 0, 1);
+    f.Run("nvnCommandBufferSetPointSize", {{f.kCb}, {1}});
+    f.Cmd("DrawArrays", 1, 0, 2);
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kCb}, {1}});
+    f.Cmd("DrawArrays", 0, 0, 1);
+    f.Cmd("DrawArrays", 1, 0, 2);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& draws = f.renderer.rasters;
+    REQUIRE(draws.size() == 6);
+    CHECK(draws[0].point_size == 1);
+    CHECK(draws[2].point_size == 16);
+    CHECK(draws[3].line_width == 4);
+    CHECK(draws[4].point_size == 1);
+    CHECK(draws[5].line_width == 1);
 }
 
 TEST_CASE("The queue preserves restart across submissions and snapshots changes per indexed draw") {

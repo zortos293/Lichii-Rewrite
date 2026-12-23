@@ -133,6 +133,11 @@ queue, renderer, CPU callback bridge or direct guest driver command decoder runs
 
 ## Draw state
 
+`SetPointSize` and `SetLineWidth` each record one positive, finite float from
+the first floating-point argument register on both ABIs. Each consumes
+[12 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1764-L1803).
+The renderer checks device limits when a draw uses the size.
+
 `SetDepthRange` and `SetDepthRanges(0, 1, …)` record two floats by value. Either
 endpoint can be larger, but both must be in [0, 1]. Other slots and counts fail
 recording. `SetDepthBounds` takes an ordered interval when enabled.

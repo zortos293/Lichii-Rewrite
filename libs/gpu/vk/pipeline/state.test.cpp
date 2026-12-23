@@ -162,6 +162,47 @@ TEST_CASE("Byte indices require enabled support, not a different graphics pipeli
     CHECK_THROWS_AS(key(), Error);
 }
 
+TEST_CASE("Point size uses shader data and line width selects only line pipelines") {
+    auto caps = TestCaps();
+    auto& limits = caps.properties.limits;
+    limits.pointSizeRange[0] = 0.5f;
+    limits.pointSizeRange[1] = 16;
+    limits.lineWidthRange[0] = 1;
+    limits.lineWidthRange[1] = 4;
+    DrawState draw{};
+    const auto key = [&](Topology topology) { return Describe(caps, draw, topology); };
+    const auto points = key(Topology::Points);
+    const auto lines = key(Topology::Lines);
+    const auto filled = key(Topology::Triangles);
+    CHECK(points.topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST);
+    draw.indices = IndexBuffer{{}, IndexType::U16, 0xffff};
+    CHECK_THROWS_AS(key(Topology::Points), Error);
+    draw.indices.reset();
+    draw.raster.point_size = 16;
+    draw.raster.line_width = 4;
+    CHECK((key(Topology::Triangles) == filled));
+    CHECK_THROWS_AS(key(Topology::Points), Error);
+    CHECK_THROWS_AS(key(Topology::Lines), Error);
+    caps.features.largePoints = true;
+    CHECK((key(Topology::Points) == points));
+    caps.features.wideLines = true;
+    CHECK((key(Topology::Lines) != lines));
+    CHECK(key(Topology::LineStrip).line_width == 4);
+    caps.features.fillModeNonSolid = true;
+    draw.raster.polygon = PolygonMode::Point;
+    CHECK_THROWS_AS(key(Topology::Triangles), Error);
+    CHECK(key(Topology::Lines).line_width == 4);
+    draw.raster.polygon = PolygonMode::Line;
+    CHECK(key(Topology::TriangleFan).line_width == 4);
+    for (auto size : {0.f, 0.25f, 17.f, std::numeric_limits<float>::infinity(),
+                      std::numeric_limits<float>::quiet_NaN()}) {
+        draw.raster.line_width = draw.raster.point_size = size;
+        CHECK_THROWS_AS(key(Topology::Points), Error);
+        CHECK_THROWS_AS(key(Topology::Lines), Error);
+        CHECK_THROWS_AS(key(Topology::Triangles), Error);
+    }
+}
+
 TEST_CASE("Unsupported state cannot become a default pipeline") {
     auto caps = TestCaps();
     DrawState draw{};
