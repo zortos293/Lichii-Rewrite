@@ -525,6 +525,8 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, DispatchCompute{args.x, args.y, args.z});
         } else if constexpr (fn == CommandBufferBarrier) {
             return Append(buffer, Barrier{args.bits});
+        } else if constexpr (fn == CommandBufferResolveDepthBuffer) {
+            return Append(buffer, ResolveDepthBuffer{});
         } else if constexpr (fn == CommandBufferResetCounter) {
             if (static_cast<Counter>(args.type) != Counter::SamplesPassed) {
                 return Unsupported(fn);
@@ -975,6 +977,7 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferSetRenderEnableConditional{}, a64::CommandBufferSetRenderEnableConditional{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
+    route(a32::CommandBufferResolveDepthBuffer{}, a64::CommandBufferResolveDepthBuffer{});
     route(a32::CommandBufferResetCounter{}, a64::CommandBufferResetCounter{});
     route(a32::CommandBufferReportCounter{}, a64::CommandBufferReportCounter{});
     route(a32::CommandBufferReportValue{}, a64::CommandBufferReportValue{});

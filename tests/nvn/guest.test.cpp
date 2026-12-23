@@ -4422,7 +4422,7 @@ TEST_CASE("API 55 device queries guard their object, output and known item set")
     m.Start();
     m.Initialize();
     const auto get = m.Lookup("nvnDeviceGetInteger");
-    for (auto [item, value] : std::array<std::pair<u32, u32>, 13>{{{0, 55},
+    for (auto [item, value] : std::array<std::pair<u32, u32>, 14>{{{0, 55},
                                                                    {1, 8},
                                                                    {0x0f, 32},
                                                                    {0x10, 32},
@@ -4434,6 +4434,7 @@ TEST_CASE("API 55 device queries guard their object, output and known item set")
                                                                    {0x16, 256},
                                                                    {0x24, 1048576},
                                                                    {0x25, 4096},
+                                                                   {0x36, 32},
                                                                    {0x4e, 1024}}}) {
         CAPTURE(item);
         REQUIRE(m.Run(get, {kDevice, item, kBuilder}) == kDevice);

@@ -591,6 +591,43 @@ TEST_CASE("A64 D24S8 uses a packed depth page and refuses incompatible render vi
     }
 }
 
+TEST_CASE("A64 resolve makes the previous submission's D32F clear visible before completion") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 offset = 0x2000;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x40});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x34});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, offset});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    const auto submit = [&] {
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    };
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 0.625f);
+    submit();
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferResolveDepthBuffer", {kCommand});
+    submit();
+    m.Call("nvnTextureFinalize", {kSecond});
+    CHECK(m.arena->Read<f32>(kStorage + offset) == 0.f);
+    REQUIRE((m.guest.Pump() == 2u));
+    REQUIRE_FALSE(m.trace.renderer->Failure());
+    CHECK(m.trace.completions == 0);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 32; ++x) {
+            REQUIRE(m.arena->Read<f32>(kStorage + offset + y * 128 + x * 4) == (x < 8 ? 0.625f : 0.f));
+        }
+    }
+    m.Drain();
+    CHECK(m.trace.completions == 2);
+}
+
 TEST_CASE("An unsupported Vulkan suffix cannot retire a second in-list fence") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);

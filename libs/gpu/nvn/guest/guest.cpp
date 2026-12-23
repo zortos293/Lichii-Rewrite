@@ -37,6 +37,7 @@ enum class DeviceInfo : u32 {
     MinControlSize = 0x16,
     MaxTexturePoolSize = 0x24,
     MaxSamplerPoolSize = 0x25,
+    ZCullSaveRestoreAlignment = 0x36,
     MemoryPoolPageSize = 0x3a,
     ShaderCodePadding = 0x4e,
 };
@@ -49,6 +50,7 @@ std::optional<u32> DeviceInteger(DeviceInfo item, u32 minor) {
         return minor;
     case DeviceInfo::TextureDescriptorSize:
     case DeviceInfo::SamplerDescriptorSize:
+    case DeviceInfo::ZCullSaveRestoreAlignment:
         return 32;
     case DeviceInfo::MaxTexturePoolSize:
         return kMaxTextureDescriptors;
