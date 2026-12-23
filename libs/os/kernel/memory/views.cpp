@@ -87,8 +87,18 @@ Result Tables::View(Region dst, Region src, bool executable, bool map) {
     if (Pinned(src) || Pinned(dst)) {
         return kBusy;
     }
+    const auto& source = At(src.address)->second;
+    const bool image_data = source.type == Type::CodeData || source.type == Type::AliasCodeData;
+    if (source.type != Type::Normal && (executable || !image_data)) {
+        return kInvalidCurrentMemory;
+    }
+    if (source.permission != (map ? Permission::ReadWrite : Permission::None) ||
+        source.attribute != (map ? 0 : kLocked) ||
+        !All(src, [&](const Block& b) { return b.SameInfo(source) && b.kind != Kind::Alias; })) {
+        return kInvalidCurrentMemory;
+    }
     if (map) {
-        if (!Normal(src) || !Free(dst)) {
+        if (!Free(dst)) {
             return kInvalidCurrentMemory;
         }
         Change change{options.observer, {src, dst}};
@@ -106,11 +116,7 @@ Result Tables::View(Region dst, Region src, bool executable, bool map) {
         Edit(src, Lock);
         return change.Done();
     }
-    if (!All(src,
-             [](const Block& b) {
-                 return b.type == Type::Normal && b.permission == Permission::None && b.attribute == kLocked;
-             }) ||
-        !All(dst, [kind](const Block& b) { return b.kind == kind && b.attribute == 0; })) {
+    if (!All(dst, [kind](const Block& b) { return b.kind == kind && b.attribute == 0; })) {
         return kInvalidCurrentMemory;
     }
     if (!All(dst, [&](const Block& b) { return b.offset == src.address - dst.address; })) {
