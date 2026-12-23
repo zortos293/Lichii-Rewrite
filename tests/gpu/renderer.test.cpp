@@ -47,6 +47,12 @@ struct FakeRenderer final : Renderer {
     void RejectShader(ShaderHash, bool) override { FAIL(); }
 };
 
+TEST_CASE("A renderer without ordered queries distinguishes absence from zero") {
+    FakeRenderer renderer;
+    CHECK_FALSE(renderer.SamplesPassed(QueueId{1}));
+    CHECK_FALSE(renderer.TimestampNanoseconds());
+}
+
 TEST_CASE("Existing copy calls preserve their filter and default to packed, unmirrored rows") {
     const BufferRange buffer{PoolId{5}, 64, 1024, 1};
     const ImageRegion image{{buffer, Format::Rgba8Unorm, {16, 16}, Linear{64}}, {0, 0, 16, 16}};
