@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 
 def run(code, *options, result=True):
@@ -14,6 +15,7 @@ def run(code, *options, result=True):
         data = json.loads(path.read_text())
         assert data == json.loads(completed.stdout), completed
         assert data["exit_code"] == code
+        assert data["core"] == "fake", data
         return data
 
 
@@ -27,13 +29,56 @@ for mode in ([], ["--in-process"]):
                                   timeout=15, stdout=subprocess.PIPE, text=True)
     assert failed_write.returncode == 1, failed_write
     assert json.loads(failed_write.stdout)["exit_code"] == failed_write.returncode, failed_write
+    assert json.loads(failed_write.stdout)["core"] == "fake"
     assert run(1, *mode, "no-such-file")["frames"] == 0
     assert run(4, *mode, "--timeout-ms", "1500", "--fake-hang", "fake input.bin")["frames"] >= 1
+    assert run(1, *mode, "--until-exit", "fake input.bin")["frames"] == 0
+    exited = run(0, *mode, "--until-exit", "--fake-exit", "fake input.bin")
+    assert exited["frames"] == 0 and exited["cancelled_applets"] == 1
+    run(1, *mode, "--until-exit", "--fake-exit", "no-such-file")
+    run(4, *mode, "--until-exit", "--timeout-ms", "1500", "--fake-hang", "fake input.bin")
+    with tempfile.TemporaryDirectory(dir=".") as root:
+        sd = Path(root) / "test sd"
+        directory = sd / "amberlith"
+        directory.mkdir(parents=True)
+        args = [*mode, "--until-exit", "--sdmc", str(sd)]
+        fixture = [*args, "--fake-exit", "fake input.bin"]
+        run(1, *fixture)
+        selection = directory / "mode"
+        selection.write_bytes(b"x" * 1025)
+        run(1, *fixture)
+        if sys.platform.startswith("linux") and len(sys.argv) == 2:
+            other = Path(root) / "outside"
+            other.write_bytes(b"not shared")
+            selection.unlink()
+            selection.symlink_to(other.absolute())
+            run(1, *fixture)
+            selection.unlink()
+            selection.hardlink_to(other)
+            run(1, *fixture)
+            selection.unlink()
+            assert other.read_bytes() == b"not shared"
+        selection.write_bytes(b"quick notime cpu fs kernel service\n")
+        run(1, *args, "fake input.bin")
+        assert run(0, *fixture)["frames"] == 0
+        assert not (directory / "runs").exists()
+        run(2, "--result", str(selection), *fixture, result=False)
+        assert selection.read_bytes() == b"quick notime cpu fs kernel service\n"
+        stale = directory / "runs" / "21c75b5" / "report.jsonl"
+        stale.parent.mkdir(parents=True)
+        stale.write_bytes(b"stale")
+        run(1, *fixture)
+        assert stale.read_bytes() == b"stale"
 
 run(2, "--frames", "0", "fake input.bin", result=False)
+run(2, "--frames", "1", "--until-exit", "fake input.bin", result=False)
+run(2, "--until-exit", "--frames", "1", "fake input.bin", result=False)
+run(2, "--fake-exit", "fake input.bin", result=False)
+run(2, "--sdmc", ".", "fake input.bin", result=False)
 run(2, "--set", "invalid", "fake input.bin", result=False)
 run(86, "--in-process", "--fake-crash", "fake input.bin", result=False)
 assert run(3, "--fake-crash", "fake input.bin")["child_code"] == 86
+assert run(3, "--until-exit", "--fake-crash", "fake input.bin")["child_code"] == 86
 
 source = Path("sample λ.bin")
 source.write_bytes(b"test")

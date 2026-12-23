@@ -6,6 +6,7 @@
 #include <print>
 
 #include "base/version.hpp"
+#include "session/core/headless.hpp"
 #include "session/message.hpp"
 #include "session/transport/launcher.hpp"
 
@@ -19,20 +20,23 @@ using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::string_view kUsage =
-    "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N] [--timeout-ms N]\n"
-    "                  [--result FILE] [--fake-crash | --fake-hang] FILE\n"
+    "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--sdmc DIR]]\n"
+    "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
     "       lichii-run --version\n"
     "Runs the fake core only. Defaults: 1 frame, 10000 ms. Results are JSON.\n"
     "Exit codes: 0 completed, 1 failed, 2 bad arguments, 3 crashed, 4 timed out.";
 
+enum class Simulation { None, Crash, Hang, Exit };
+
 struct Options {
     std::string file;
     std::filesystem::path result;
+    std::filesystem::path sdmc;
     std::vector<SetSetting> settings;
-    u32 frames = 1;
+    std::optional<u32> frames;
     u32 timeout_ms = 10000;
     bool local = false;
-    std::string fault;
+    Simulation simulation = Simulation::None;
 };
 
 bool Positive(std::string_view s, u32& value) {
@@ -42,13 +46,19 @@ bool Positive(std::string_view s, u32& value) {
 
 std::optional<Options> Parse(std::span<char*> args) {
     Options options;
+    bool until_exit = false;
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string_view arg{args[i]};
         if (arg == "--in-process") {
             options.local = true;
-        } else if ((arg == "--fake-crash" || arg == "--fake-hang") && options.fault.empty()) {
-            options.fault =
-                arg == "--fake-crash" ? R"({"method":"fake.crash"})" : R"({"method":"fake.hang"})";
+        } else if (arg == "--until-exit" && !until_exit) {
+            until_exit = true;
+        } else if (arg == "--fake-crash" && options.simulation == Simulation::None) {
+            options.simulation = Simulation::Crash;
+        } else if (arg == "--fake-hang" && options.simulation == Simulation::None) {
+            options.simulation = Simulation::Hang;
+        } else if (arg == "--fake-exit" && options.simulation == Simulation::None) {
+            options.simulation = Simulation::Exit;
         } else if (!arg.starts_with('-') && options.file.empty()) {
             options.file = arg;
         } else if (++i < args.size()) {
@@ -62,7 +72,9 @@ std::optional<Options> Parse(std::span<char*> args) {
                     {std::string{value.substr(0, equals)}, std::string{value.substr(equals + 1)}});
             } else if (arg == "--result" && !value.empty()) {
                 options.result = std::u8string{value.begin(), value.end()};
-            } else if (arg == "--frames" && Positive(value, options.frames)) {
+            } else if (arg == "--sdmc" && !value.empty() && options.sdmc.empty()) {
+                options.sdmc = std::u8string{value.begin(), value.end()};
+            } else if (arg == "--frames" && !options.frames && Positive(value, options.frames.emplace())) {
                 continue;
             } else if (arg == "--timeout-ms" && Positive(value, options.timeout_ms)) {
                 continue;
@@ -73,8 +85,12 @@ std::optional<Options> Parse(std::span<char*> args) {
             return {};
         }
     }
-    if (options.file.empty()) {
+    if (options.file.empty() || (until_exit && options.frames) ||
+        (!until_exit && (options.simulation == Simulation::Exit || !options.sdmc.empty()))) {
         return {};
+    }
+    if (!until_exit && !options.frames) {
+        options.frames = 1;
     }
     return options;
 }
@@ -93,6 +109,7 @@ struct Inbox {
 };
 
 struct Result {
+    bool real = false;
     u32 frames = 0;
     u32 cancelled = 0;
     std::optional<SessionSnapshot> snapshot;
@@ -100,11 +117,44 @@ struct Result {
 
     std::string Json(int code) const {
         return std::format(
-            R"({{"core":"fake","exit_code":{},"child_code":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
-            code, child_code, frames, cancelled, snapshot ? snapshot->settings.size() : 0,
-            snapshot ? snapshot->played_ms : 0);
+            R"({{"core":"{}","exit_code":{},"child_code":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
+            real ? "real" : "fake", code, child_code, frames, cancelled,
+            snapshot ? snapshot->settings.size() : 0, snapshot ? snapshot->played_ms : 0);
     }
 };
+
+bool Start(const Options& options, Result& result, const ToFrontend& event, const auto& send) {
+    const auto* reply = std::get_if<DebugReply>(&event);
+    if (!reply || reply->id != headless::kRequest ||
+        (reply->json != headless::kFake && reply->json != headless::kReal)) {
+        return false;
+    }
+    result.real = reply->json == headless::kReal;
+    if (!result.real && !options.frames && options.simulation == Simulation::None) {
+        std::println(stderr, "--until-exit requires a real guest core; this build has the fake core");
+        return false;
+    }
+    if (options.simulation != Simulation::None && result.real) {
+        return false;
+    }
+    if (!options.sdmc.empty()) {
+        const auto request = headless::ReadMode(options.sdmc);
+        if (!request || !send(*request)) {
+            std::println(stderr, "Expected a fresh SD directory with a readable amberlith/mode file");
+            return false;
+        }
+    }
+    for (const auto& setting : options.settings) {
+        if (!send(setting)) {
+            return false;
+        }
+    }
+    if (options.simulation == Simulation::Exit &&
+        !send(DebugRequest{headless::kSimulation, headless::kFakeExit})) {
+        return false;
+    }
+    return send(Boot{options.file, 0, {}});
+}
 
 int Run(const Options& options, Result& result) {
     Inbox inbox;
@@ -120,17 +170,11 @@ int Run(const Options& options, Result& result) {
         const auto bytes = Encode(command);
         return bytes && (*client)->Send(*bytes) == LX_OK;
     };
-    for (const auto& setting : options.settings) {
-        if (!send(setting)) {
-            return 1;
-        }
-    }
-    if (!send(Boot{options.file, 0, {}})) {
-        return 1;
-    }
-    bool failed = false;
+    bool failed = !send(DebugRequest{headless::kRequest, headless::kIdentify});
+    bool booted = false;
     bool fatal_error = false;
     bool ended = false;
+    std::vector<u8> report;
     while (!ended && !failed && Clock::now() < deadline) {
         std::unique_lock lock{inbox.mutex};
         inbox.ready.wait_until(lock, std::min(deadline, Clock::now() + 20ms),
@@ -144,19 +188,30 @@ int Run(const Options& options, Result& result) {
         auto event = std::move(inbox.events.front());
         inbox.events.pop_front();
         lock.unlock();
-        if (const auto* request = std::get_if<AppletRequest>(&event)) {
+        if (!booted) {
+            booted = Start(options, result, event, send);
+            failed = !booted;
+        } else if (const auto* request = std::get_if<AppletRequest>(&event)) {
             failed = !send(AppletAnswer{request->id, AppletCancelled{}});
             ++result.cancelled;
         } else if (std::holds_alternative<FrameStats>(event)) {
             ++result.frames;
-            if (result.frames == 1 && !options.fault.empty()) {
-                failed = !send(DebugRequest{1, options.fault});
+            if (result.frames == 1 && options.simulation == Simulation::Crash) {
+                failed = !send(DebugRequest{headless::kSimulation, R"({"method":"fake.crash"})"});
+            } else if (result.frames == 1 && options.simulation == Simulation::Hang) {
+                failed = !send(DebugRequest{headless::kSimulation, R"({"method":"fake.hang"})"});
             } else if (result.frames == options.frames) {
                 failed = !send(Stop{});
             }
         } else if (const auto* fatal = std::get_if<Fatal>(&event)) {
             std::println(stderr, "{}", fatal->message);
             fatal_error = true;
+        } else if (auto* reply = std::get_if<DebugReply>(&event)) {
+            if (!result.real || options.sdmc.empty() || reply->id != headless::kCard ||
+                reply->json != headless::kReport || !report.empty() || reply->attachment.empty()) {
+                break;
+            }
+            report = std::move(reply->attachment);
         } else if (auto* snapshot = std::get_if<SessionSnapshot>(&event)) {
             result.snapshot = std::move(*snapshot);
         } else if (const auto* state = std::get_if<State>(&event)) {
@@ -172,10 +227,15 @@ int Run(const Options& options, Result& result) {
     if (exit.reason == Reason::Signal || exit.reason == Reason::Exited) {
         return 3;
     }
-    return exit.reason == Reason::Normal && ended && !fatal_error && result.snapshot &&
-                   result.frames >= options.frames
-               ? 0
-               : 1;
+    if (exit.reason != Reason::Normal || !ended || fatal_error || !result.snapshot ||
+        (options.frames && result.frames < *options.frames)) {
+        return 1;
+    }
+    if (result.real && !options.sdmc.empty() && !headless::WriteReport(options.sdmc, report)) {
+        std::println(stderr, "Missing guest report or could not publish it to the SD directory");
+        return 1;
+    }
+    return 0;
 }
 
 } // namespace
@@ -203,6 +263,16 @@ int Main(std::span<char*> args) {
         if (std::filesystem::equivalent(input, options->result, error)) {
             std::println(stderr, "The result file cannot be the input file");
             return 2;
+        }
+        if (!options->sdmc.empty()) {
+            const auto relative = std::filesystem::relative(options->result, options->sdmc, error);
+            if ((!relative.empty() && *relative.begin() != "..") ||
+                std::filesystem::equivalent(options->result, options->sdmc / "amberlith/mode", error) ||
+                std::filesystem::equivalent(options->result,
+                                            options->sdmc / "amberlith/runs/21c75b5/report.jsonl", error)) {
+                std::println(stderr, "Keep the result file outside the SD directory");
+                return 2;
+            }
         }
     }
     Result result;

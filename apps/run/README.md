@@ -1,7 +1,7 @@
 # lichii-run
 
-`lichii-run` runs a **fake core**. It checks that the input is a readable, nonempty file. It does not
-parse a game, run code or draw anything. Use synthetic input.
+This build has a **fake core**. It checks that the input is a readable, nonempty file. It does not
+parse a game, run code or draw anything. Use synthetic input to test the launcher.
 
 ```sh
 printf 'fixture' > sample.bin
@@ -15,11 +15,39 @@ it does not validate against a settings catalog or change any files.
 
 The runner prints one JSON object to stdout. `--result FILE` also writes it to a file. The exit codes
 are 0 for completion, 1 for a load, session or output failure, 2 for bad arguments, 3 for an unexpected
-child exit and 4 for a timeout. `child_code` is the child exit code or signal number.
+child exit and 4 for a timeout. `child_code` is the child exit code or signal number. Every result,
+including a failed run, has `"core":"fake"` or `"core":"real"`. Only a worker that confirms a real
+backend can set `real`. Bad arguments stop before the run and do not write a result.
 
 `--fake-crash` exits the fake core with code 86 after its first frame. `--fake-hang` stops the worker
 from responding. `--in-process` skips the child for debugging. In that mode a crash ends the runner
 itself, so it cannot write a result. The fake hang is interruptible on destruction.
+
+## Run until guest exit
+
+`--until-exit` waits for the session snapshot and `Ended`, even if the guest presents no frames.
+It cannot be combined with `--frames`. The deadline and the child heartbeat still apply. Without
+an explicit fake option, this mode fails with code 1 until a real guest backend is available.
+`--until-exit --fake-exit` simulates a normal exit before the first frame. It never writes a guest
+report. `--fake-hang` and `--fake-crash` still act after the first synthetic frame.
+
+For the [pinned Amberlith suite](https://github.com/scarletnx/amberlith/tree/21c75b5ff574a4b7c596721ba36cef27c5da12e2),
+use a fresh, trusted test directory. Keep `--result` outside it. The intended command for a real
+backend is:
+
+```sh
+mkdir -p sdmc/amberlith
+printf 'quick notime cpu fs kernel service\n' > sdmc/amberlith/mode
+lichii-run --until-exit --sdmc sdmc --timeout-ms 900000 --result session.json amberlith.nro
+```
+
+`--sdmc DIR` requires `--until-exit`. The CLI imports only `amberlith/mode`, a regular file of
+1 to 1,024 bytes. Do not use links, pre-create `amberlith/runs`, or modify the directory during
+a run. The worker passes a 128 MiB virtual card to `fsp-srv` for plain IPC. It receives the mode
+bytes, never the directory path. No SDK hooks are enabled. After a successful real session the
+CLI exports only `amberlith/runs/21c75b5/report.jsonl`, up to 32 MiB. A missing, empty or oversized
+report fails the run. Accept a result only if the command and JSON exit codes are zero, `core` is
+`real` and the fresh guest report passes validation.
 
 ## Frontend integration
 
