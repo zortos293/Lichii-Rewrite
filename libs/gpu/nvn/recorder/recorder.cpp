@@ -164,6 +164,15 @@ Cost Count(const BindStreams& bind) {
 Cost Count(const BindVertexBuffers& bind) {
     return {bind.single ? 24 : 16 + 16 * bind.ranges.size()};
 }
+Cost Count(const BindFeedback&) {
+    return {32};
+}
+Cost Count(const FeedbackControl&) {
+    return {24};
+}
+Cost Count(const DrawFeedback&) {
+    return {24};
+}
 Cost Count(const UpdateUniform& update) {
     return {36 + ((update.data.size() + 3) & ~u64{3})};
 }

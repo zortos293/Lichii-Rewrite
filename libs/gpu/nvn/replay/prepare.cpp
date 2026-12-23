@@ -282,6 +282,9 @@ struct Builder {
     }
 
     Status Record(const BindProgram& bind) {
+        if (bind.mask & 1) {
+            queue.feedback_stride = bind.feedback_stride;
+        }
         if (!queue.stages) {
             queue.stages.emplace();
         }
@@ -499,7 +502,103 @@ struct Builder {
         return {};
     }
 
+    Status Record(const BindFeedback& bind) {
+        if (bind.range.address % 4 || bind.range.size % 4) {
+            return std::unexpected(InvalidMemory);
+        }
+        queue.feedback_output = bind.range;
+        return {};
+    }
+
+    Status Record(const FeedbackControl& control) {
+        using enum FeedbackStep;
+        auto& session = queue.feedback;
+        if (control.address % 4 || (control.step == Begin && !control.address)) {
+            return std::unexpected(InvalidMemory);
+        }
+        if (control.step == Begin) {
+            if (session || !queue.feedback_stride) {
+                return std::unexpected(InvalidCommand);
+            }
+            const auto target = Buffer(control.address, 4);
+            if (!target) {
+                return std::unexpected(target.error());
+            }
+            const std::array<u32, 5> initial{queue.feedback_stride};
+            auto live = resources.Upload(std::as_bytes(std::span{initial}));
+            if (!live || !Valid(*live, sizeof(initial))) {
+                return std::unexpected(MissingResource);
+            }
+            batch.leases.push_back(live->owner);
+            auto stride = live->value;
+            stride.size = 4;
+            batch.commands.emplace_back(CopyCall{batch.submission, stride, target->value});
+            live->value.offset += 4;
+            live->value.size = 16;
+            session.emplace(std::move(*live), queue.feedback_stride);
+            return {};
+        }
+        if (!session || (control.step == Resume && !session->paused) ||
+            (control.step == Pause && session->paused)) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (control.address) {
+            auto target = Buffer(control.address, 20);
+            if (!target) {
+                return std::unexpected(target.error());
+            }
+            auto guest = target->value;
+            guest.offset += 4;
+            guest.size = 16;
+            batch.leases.push_back(session->counters.owner);
+            const auto live = session->counters.value;
+            if (control.step == Resume) {
+                batch.commands.emplace_back(CopyCall{batch.submission, guest, live});
+            } else {
+                batch.commands.emplace_back(CopyCall{batch.submission, live, guest});
+            }
+        }
+        if (control.step == End) {
+            session.reset();
+        } else {
+            session->paused = control.step == Pause;
+        }
+        return {};
+    }
+
+    Status Record(const DrawFeedback& command) {
+        const auto primitive = static_cast<u32>(command.primitive);
+        if (primitive >= kTopologies.size() || command.address % 4 || queue.feedback) {
+            return std::unexpected(InvalidCommand);
+        }
+        const auto control = Buffer(command.address, 8);
+        if (!control) {
+            return std::unexpected(control.error());
+        }
+        Draw draw{{kTopologies[primitive], Direct{}}, {}, {}, state};
+        draw.byte_count = resources.ReportAddress(control->value);
+        if (!draw.byte_count) {
+            return std::unexpected(InvalidMemory);
+        }
+        return Graphics(std::move(draw));
+    }
+
     Status Graphics(Draw draw) {
+        if (const auto& session = queue.feedback; session && !session->paused) {
+            if (session->stride != queue.feedback_stride ||
+                !std::holds_alternative<Direct>(draw.call.arguments)) {
+                return std::unexpected(InvalidCommand);
+            }
+            const auto [address, size] = queue.feedback_output;
+            auto output = Buffer(address, size);
+            if (!output) {
+                return std::unexpected(output.error());
+            }
+            batch.leases.push_back(session->counters.owner);
+            auto cursor = session->counters.value;
+            cursor.size = 4;
+            draw.feedback = FeedbackTarget{output->value, cursor};
+        }
         if (auto& color = draw.state.color) {
             color->blend = queue.blend.value_or(color->blend);
             color->write_mask = queue.write_mask.value_or(color->write_mask);

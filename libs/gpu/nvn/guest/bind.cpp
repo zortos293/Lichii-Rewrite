@@ -153,6 +153,9 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
             stage.translated = Intern(modules_, std::move(module));
         }
         bind.stages[i] = stage.translated;
+        if (stage.feedback) {
+            bind.feedback_stride = stage.feedback->stride;
+        }
     }
     return bind;
 }

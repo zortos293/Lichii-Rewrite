@@ -59,7 +59,7 @@ struct Vulkan final : Mappings {
         return Pinned<u64>{kGpu + (static_cast<u64>(pool.id) - 1) * 0x10000, std::move(mapping)};
     }
     std::optional<Pinned<UploadSpace>> ReserveUpload(u64 size) override {
-        const GuestRange range{kUpload, arena->HostPage()};
+        const GuestRange range{kData + 0x6000, arena->HostPage()};
         if (size > range.size) {
             return {};
         }
@@ -1370,6 +1370,98 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 instances use local Maxwell IDs a
             CAPTURE(x, y);
             const auto expected = (x / 4 == y / 3) ? 0xff0000ffu : 0xff00ff00u;
             CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (y * 8 + x) * 4) == expected);
+        }
+    }
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>,
+                 "A64 feedback replays transformed positions but not the paused draw") {
+    constexpr u64 position_xy = 0xefd8ff800807ff00, row_offset = 0xefd87f800907ff03;
+    constexpr u64 add_row = 0x5c58100000370101;
+    constexpr std::array vertex{kSchedule,      position_xy,    row_offset,     add_row,   kSchedule,
+                                Mov(3, 0),      Mov(4, 1),      Position(0, 0), kSchedule, Position(1, 1),
+                                Position(2, 3), Position(3, 4), kSchedule,      kExit};
+    REQUIRE(m.arena->Write(kReadStorage + 128, vertex));
+    REQUIRE(m.arena->Write<u8>(kControl + 0x6ec, 1));
+    REQUIRE(m.arena->Write<u32>(kControl + 0x6e8, 1));
+    REQUIRE(m.arena->Write<u32>(kControl + 0x6dc, 8));
+    REQUIRE(m.arena->Write<u8>(kControl + 0x4dc, 2));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    constexpr std::array<f32, 12> quad{-1, -2, -0.5, -2, -1, -1, -1, -1, -0.5, -2, -0.5, -1};
+    for (u32 cell = 0; cell < 3; ++cell) {
+        auto positions = quad;
+        for (u32 i = 0; i < positions.size(); i += 2) {
+            positions[i] += 0.5f * static_cast<f32>(cell);
+        }
+        REQUIRE(m.arena->Write(kStorage + 0x3000 + cell * sizeof(quad), positions));
+    }
+    REQUIRE(m.arena->Write<f32>(kStorage + 0x4000, 1));
+    constexpr u64 output = kGpu + 0x5000, control = kGpu + 0x6000;
+    constexpr std::array<u32, 5> initial{0, 16, 24, 32, 40};
+    REQUIRE(m.arena->Write(kStorage + 0x6000, initial));
+    REQUIRE(m.arena->Write<u32>(kStorage + 0x5000 + 96, 0xdeadbeef));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    for (u64 slot : {0u, 1u}) {
+        const auto attribute = kBuilder + slot * 4, stream = kBuilder + 16 + slot * 8;
+        m.Call("nvnVertexAttribStateSetDefaults", {attribute});
+        m.Call("nvnVertexAttribStateSetFormat", {attribute, slot ? 0x0au : 0x16u, 0});
+        m.Call("nvnVertexAttribStateSetStreamIndex", {attribute, slot});
+        m.Call("nvnVertexStreamStateSetDefaults", {stream});
+        m.Call("nvnVertexStreamStateSetStride", {stream, slot ? 4u : 8u});
+        m.Call("nvnVertexStreamStateSetDivisor", {stream, slot});
+    }
+    m.Call("nvnCommandBufferBindVertexAttribState", {kCommand, 2, kBuilder});
+    m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 2, kBuilder + 16});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, kGpu + 0x3000, 3 * sizeof(quad)});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 1, kGpu + 0x4000, 4});
+    u64 pause_control = control;
+    SECTION("single binding") {
+        m.Call("nvnCommandBufferBindTransformFeedbackBuffer", {kCommand, 0, output, 256});
+    }
+    SECTION("temporary pause retains private counters without publishing or importing them") {
+        m.Call("nvnCommandBufferBindTransformFeedbackBuffer", {kCommand, 0, output, 256});
+        pause_control = 0;
+    }
+    SECTION("plural binding copies the guest range at record time") {
+        REQUIRE(m.arena->Write(kBuilder, std::array<u64, 2>{output, 256}));
+        m.Call("nvnCommandBufferBindTransformFeedbackBuffers", {kCommand, 0, 1, kBuilder});
+        REQUIRE(m.arena->Write<u64>(kBuilder, 0));
+    }
+    m.Call("nvnCommandBufferBeginTransformFeedback", {kCommand, control});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, control, control + 64, 20});
+    m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 0, 6, 0, 1});
+    m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, pause_control});
+    m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 6, 6, 0, 1});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, control, control + 128, 20});
+    m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, pause_control});
+    m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 12, 6, 0, 1});
+    m.Call("nvnCommandBufferEndTransformFeedback", {kCommand, control});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, output, 96});
+    m.Call("nvnCommandBufferDrawTransformFeedback", {kCommand, 4, control});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    using Control = std::array<u32, 5>;
+    CHECK(m.arena->Read<Control>(kStorage + 0x6040) == Control{8, 16, 24, 32, 40});
+    const Control paused = pause_control ? Control{8, 48} : Control{8, 16, 24, 32, 40};
+    CHECK(m.arena->Read<Control>(kStorage + 0x6080) == paused);
+    CHECK(m.arena->Read<Control>(kStorage + 0x6000) == Control{8, 96});
+    CHECK(m.arena->Read<u32>(kStorage + 0x5000 + 96) == 0xdeadbeef);
+    for (u32 i = 0; i < 24; ++i) {
+        CAPTURE(i);
+        const auto expected = quad[i % 12] + (i % 2 || i >= 12 ? 1.f : 0.f);
+        CHECK(m.arena->Read<f32>(kStorage + 0x5000 + i * 4) == expected);
+    }
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            CAPTURE(x, y);
+            const auto covered = x < 6 && (y < 3 || x / 2 != 1);
+            CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (y * 8 + x) * 4) == (covered ? 0xff0000ffu : 0u));
         }
     }
 }
