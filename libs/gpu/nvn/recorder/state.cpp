@@ -5,6 +5,7 @@
 #include "gpu/nvn/recorder/recorder.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include "gpu/nvn/api/bindings.hpp"
 
@@ -167,9 +168,60 @@ std::expected<std::vector<T>, Error> Array(Memory memory, u64 address, i32 count
 
 } // namespace
 
+Result Recorder::BindArray(Buffer& buffer, Function fn, i32 stage, i32 first, i32 count, u64 address) {
+    using enum Function;
+    const bool textures = fn == CommandBufferBindTextures || fn == CommandBufferBindTexturesDeferred;
+    const i32 limit = textures ? 32 : 14;
+    if (stage < 0 || stage > 5 || first < 0 || first > limit || count < 0 || count > limit - first) {
+        return kUnsupported;
+    }
+    if (!count && !textures) {
+        return 0;
+    }
+    if (fn == CommandBufferBindTexturesDeferred || fn == CommandBufferBindUniformBuffersDeferred) {
+        const auto size = static_cast<u64>(count) * (textures ? sizeof(u64) : sizeof(VertexRange));
+        if (count && (!address || address > std::numeric_limits<u64>::max() - size)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        return Append(buffer, DeferredBindings{stage, first, textures, {address, size}});
+    }
+    if (textures) {
+        auto handles = Array<u64>(memory_, address, count, limit - first);
+        if (!handles) {
+            return std::unexpected(handles.error());
+        }
+        return Append(buffer, BindTextures{stage, first, std::move(*handles)});
+    }
+    auto ranges = Array<VertexRange>(memory_, address, count, limit - first);
+    if (!ranges) {
+        return std::unexpected(ranges.error());
+    }
+    for (const auto& range : *ranges) {
+        auto result = Append(buffer, BindBuffer{stage, first++, range.address, range.size, false, true});
+        if (!result) {
+            return result;
+        }
+    }
+    return 0;
+}
+
 std::expected<Command, Error> Recorder::ReadState(Function fn, u64 address, i32 count, i32 first) const {
     using enum Function;
     switch (fn) {
+    case CommandBufferBindCoverageModulationTable: {
+        if (!address) {
+            return BindCoverage{};
+        }
+        const auto entries = memory_.Read<std::array<f32, 16>>(address);
+        if (!entries) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        BindCoverage table;
+        std::ranges::transform(*entries, table.values.emplace().begin(), [](f32 value) -> u8 {
+            return !(value > 0) ? 0 : value >= 1 ? 16 : static_cast<u8>(value * 16 + 0.5f);
+        });
+        return table;
+    }
     case CommandBufferBindVertexAttribState:
         return Array<u32>(memory_, address, count, 32).and_then([](const auto& words) {
             return Attributes(words);

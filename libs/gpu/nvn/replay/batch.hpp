@@ -16,6 +16,8 @@ struct QueueState {
     std::optional<BindBlend> equations;
     std::optional<bool> blend;
     std::optional<u8> write_mask;
+    BindCoverage coverage;
+    std::optional<Pinned<BufferRange>> scratch;
     Raster raster{};
     DepthStencil depth_stencil{};
     std::vector<Attribute> attributes;

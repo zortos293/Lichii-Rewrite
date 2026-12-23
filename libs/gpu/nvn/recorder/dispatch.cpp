@@ -160,7 +160,7 @@ Result Recorder::Execute(const Binding& args) {
         if (!memory_.Write(args.cb.address, object)) {
             return std::unexpected(Error::InvalidMemory);
         }
-        buffers_.insert_or_assign(args.cb.address, Buffer{args.cb.address, object.id});
+        buffers_.insert_or_assign(args.cb.address, Buffer{args.cb.address, object.id, object.device});
         return 1;
     } else {
         const auto command_buffer = [&] {
@@ -228,6 +228,19 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidState);
         } else if constexpr (fn == CommandBufferEndRecording) {
             return End(buffer);
+        } else if constexpr (fn == CommandBufferSetShaderScratchMemory) {
+            const auto* pool = FindPool(args.pool.address);
+            if (!pool || buffer.device != pool->description.device ||
+                (pool->description.flags & Pool::kGpuNoAccess)) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            if (pool->Virtual()) {
+                return Unsupported(fn);
+            }
+            if (!args.size || args.offset % 4096 || !pool->Slice(args.offset, args.size)) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, SetScratch{pool->id, static_cast<u64>(args.offset), args.size});
         } else if constexpr (fn == CommandBufferBindVertexBuffer) {
             if (args.index < 0 || args.index >= 16) {
                 return Unsupported(fn);
@@ -240,9 +253,12 @@ Result Recorder::Execute(const Binding& args) {
                              fn == CommandBufferBindDepthStencilState ||
                              fn == CommandBufferBindVertexAttribState ||
                              fn == CommandBufferBindVertexStreamState ||
-                             fn == CommandBufferBindVertexBuffers) {
+                             fn == CommandBufferBindVertexBuffers ||
+                             fn == CommandBufferBindCoverageModulationTable) {
             auto state = [&] {
-                if constexpr (fn == CommandBufferBindVertexBuffers) {
+                if constexpr (fn == CommandBufferBindCoverageModulationTable) {
+                    return ReadState(fn, args.entries.address);
+                } else if constexpr (fn == CommandBufferBindVertexBuffers) {
                     return ReadState(fn, args.ranges.address, args.n, args.first);
                 } else if constexpr (fn == CommandBufferBindVertexAttribState ||
                                      fn == CommandBufferBindVertexStreamState) {
@@ -422,6 +438,18 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, *bind);
         } else if constexpr (fn == CommandBufferBindTexture) {
             return Append(buffer, BindTexture{static_cast<i32>(args.stage), args.slot, args.handle});
+        } else if constexpr (fn == CommandBufferBindTextures || fn == CommandBufferBindTexturesDeferred ||
+                             fn == CommandBufferBindUniformBuffers ||
+                             fn == CommandBufferBindUniformBuffersDeferred) {
+            const auto address = [&] {
+                if constexpr (fn == CommandBufferBindTextures || fn == CommandBufferBindTexturesDeferred) {
+                    return args.handles.address;
+                } else {
+                    return args.ranges.address;
+                }
+            }();
+            auto result = BindArray(buffer, fn, static_cast<i32>(args.stage), args.first, args.n, address);
+            return !result && result.error() == Error::Unsupported ? Unsupported(fn) : result;
         } else if constexpr (fn == CommandBufferBindUniformBuffer || fn == CommandBufferBindStorageBuffer) {
             return Append(buffer, BindBuffer{static_cast<i32>(args.stage), args.index, args.address,
                                              args.size, fn == CommandBufferBindStorageBuffer});
@@ -553,6 +581,12 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
         route(a32::CommandBufferBindProgram{}, a64::CommandBufferBindProgram{});
     }
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
+    route(a32::CommandBufferBindTextures{}, a64::CommandBufferBindTextures{});
+    route(a32::CommandBufferBindTexturesDeferred{}, a64::CommandBufferBindTexturesDeferred{});
+    route(a32::CommandBufferBindUniformBuffers{}, a64::CommandBufferBindUniformBuffers{});
+    route(a32::CommandBufferBindUniformBuffersDeferred{}, a64::CommandBufferBindUniformBuffersDeferred{});
+    route(a32::CommandBufferBindCoverageModulationTable{}, a64::CommandBufferBindCoverageModulationTable{});
+    route(a32::CommandBufferSetShaderScratchMemory{}, a64::CommandBufferSetShaderScratchMemory{});
     route(a32::CommandBufferSetTexturePool{}, a64::CommandBufferSetTexturePool{});
     route(a32::CommandBufferSetSamplerPool{}, a64::CommandBufferSetSamplerPool{});
     route(a32::CommandBufferBindUniformBuffer{}, a64::CommandBufferBindUniformBuffer{});

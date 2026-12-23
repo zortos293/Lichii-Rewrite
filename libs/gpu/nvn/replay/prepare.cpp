@@ -93,6 +93,9 @@ struct Builder {
 
     template <class T>
     Status Emit(T command) {
+        if (queue.scratch) {
+            batch.leases.push_back(queue.scratch->owner);
+        }
         constexpr bool compute = std::is_same_v<T, Dispatch>;
         if constexpr (!compute) {
             if (queue.stages) {
@@ -213,6 +216,66 @@ struct Builder {
             return std::unexpected(MissingResource);
         }
         queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = bind;
+        return {};
+    }
+
+    Status Record(const BindTextures& bind) {
+        if (!budget.Charge(bind.handles.size(), 0)) {
+            return std::unexpected(LimitExceeded);
+        }
+        auto slot = bind.first;
+        for (const auto handle : bind.handles) {
+            if (auto result = Record(BindTexture{bind.stage, slot++, handle}); !result) {
+                return result;
+            }
+        }
+        return {};
+    }
+
+    Status Record(const DeferredBindings& bind) {
+        const auto stride = bind.textures ? sizeof(u64) : sizeof(VertexRange);
+        if (!budget.Charge(bind.source.size / stride, bind.source.size)) {
+            return std::unexpected(LimitExceeded);
+        }
+        const auto bytes = recorder.ReadBindings(bind);
+        if (bytes.size() != bind.source.size) {
+            return std::unexpected(InvalidMemory);
+        }
+        auto slot = bind.first;
+        for (std::size_t at = 0; at < bytes.size(); at += stride, ++slot) {
+            if (bind.textures) {
+                u64 handle;
+                std::memcpy(&handle, bytes.data() + at, sizeof(handle));
+                if (auto result = Record(BindTexture{bind.stage, slot, handle}); !result) {
+                    return result;
+                }
+            } else {
+                VertexRange range;
+                std::memcpy(&range, bytes.data() + at, sizeof(range));
+                if (auto result = Record(BindBuffer{bind.stage, slot, range.address, range.size, false});
+                    !result) {
+                    return result;
+                }
+            }
+        }
+        return {};
+    }
+
+    Status Record(const BindCoverage& table) {
+        queue.coverage = table;
+        return {};
+    }
+
+    Status Record(const SetScratch& scratch) {
+        const auto base = resources.Address(scratch.pool);
+        if (!base || scratch.offset > std::numeric_limits<u64>::max() - *base) {
+            return std::unexpected(MissingResource);
+        }
+        auto pin = Buffer(*base + scratch.offset, scratch.size);
+        if (!pin || pin->value.pool != scratch.pool || pin->value.offset != scratch.offset) {
+            return std::unexpected(MissingResource);
+        }
+        queue.scratch = std::move(*pin);
         return {};
     }
 
