@@ -25,8 +25,8 @@ constexpr u64 kGpu = 0x100000000, kUpload = kData + 0x20000;
 
 template <class Backend>
 struct GuestMachine final : cpu::Host, Memory::Mapping {
-    explicit GuestMachine(WindowSystem* display = nullptr)
-        : guest{kCode, 8, {0, {}, this}, trace.Get(), trace, display} {}
+    explicit GuestMachine(WindowSystem* display = nullptr, u32 api55_minor = 8)
+        : guest{kCode, api55_minor, {0, {}, this}, trace.Get(), trace, display} {}
 
     std::unique_ptr<os::memory::Arena> arena = os::memory::Arena::Create(32, {.direct_cpu = true});
     std::optional<os::memory::Pins> pins;

@@ -247,8 +247,8 @@ void VulkanRenderer::Copy(const CopyCall& call) {
         const auto check = [](const ImageRegion& image) {
             const auto [x, y, width, height] = image.region;
             const auto extent = image.image.extent;
-            if (image.image.format != Format::Rgba8Unorm || image.z || x < 0 || y < 0 || !width || !height ||
-                u64(x) + width > extent.width || u64(y) + height > extent.height) {
+            if (image.image.format != Format::Rgba8Unorm || image.z >= extent.depth || x < 0 || y < 0 ||
+                !width || !height || u64(x) + width > extent.width || u64(y) + height > extent.height) {
                 throw Error{"RGBA8 copy region", VK_ERROR_FEATURE_NOT_PRESENT};
             }
         };
@@ -257,8 +257,8 @@ void VulkanRenderer::Copy(const CopyCall& call) {
             const auto& to = std::get<ImageRegion>(call.destination);
             check(from);
             check(to);
-            if (call.buffer_row_stride || from.region.width != to.region.width ||
-                from.region.height != to.region.height) {
+            if (from.image.extent.depth != 1 || to.image.extent.depth != 1 || call.buffer_row_stride ||
+                from.region.width != to.region.width || from.region.height != to.region.height) {
                 throw Error{"unscaled image copy", VK_ERROR_FEATURE_NOT_PRESENT};
             }
             BeginTarget(to.image, 0);
@@ -279,8 +279,8 @@ void VulkanRenderer::Copy(const CopyCall& call) {
                 buffers_->View(buffer).empty()) {
                 throw Error{"RGBA8 buffer layout", VK_ERROR_FEATURE_NOT_PRESENT};
             }
-            const BufferRows rows{buffer, pitch, call.mirror_y};
-            BeginTarget(image.image, 0);
+            const BufferRows rows{buffer, pitch, call.mirror_y, image.z};
+            BeginTarget(image.image, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
             if (src) {
                 target_->Upload(*buffers_, commands_, image.region, rows);
                 target_->Readback(commands_);

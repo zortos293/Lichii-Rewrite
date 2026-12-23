@@ -443,6 +443,93 @@ TEST_CASE("A64 views retain exactly one array mip through clear, blit and readba
     CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
 }
 
+TEST_CASE("A64 CPU texels reach Vulkan and return with independent row strides") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 64, 64});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    constexpr auto region = kBuilder + 128, src = kReadStorage, back = src + 16384;
+    auto* bytes = m.arena->Base();
+    for (u32 i = 0; i < 16384; ++i) {
+        bytes[src + i] = static_cast<u8>(i * 7 + (i >> 8));
+    }
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 0, 64, 64, 1}));
+    m.Call("nvnTextureWriteTexels", {kFirst, 0, region, src});
+    m.Call("nvnTextureFlushTexels", {kFirst, 0, region});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, region, kGpu + 0x8000});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 1);
+    m.Call("nvnTextureInvalidateTexels", {kFirst, 0, region});
+    m.Call("nvnTextureReadTexels", {kFirst, 0, region, back});
+    CHECK(std::memcmp(bytes + src, bytes + back, 16384) == 0);
+    CHECK(std::memcmp(bytes + src, bytes + kStorage + 0x8000, 16384) == 0);
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{8, 4, 0, 16, 8, 1}));
+    std::memset(bytes + back, 0xa5, 768);
+    m.Call("nvnTextureWriteTexelsStrided", {kFirst, 0, region, src, 80, 0});
+    m.Call("nvnTextureReadTexelsStrided", {kFirst, 0, region, back, 96, 0});
+    for (u32 i = 0; i < 768; ++i) {
+        CHECK(bytes[back + i] == (i % 96 < 64 ? bytes[src + i / 96 * 80 + i % 96] : 0xa5));
+    }
+}
+
+TEST_CASE("A64 Vulkan buffer copies address one array layer or interleaved volume slice") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    constexpr auto region = kBuilder + 128, source = kStorage + 0x8000, output = kStorage + 0x9000;
+    auto* bytes = m.arena->Base();
+    for (u64 target : {4u, 2u}) {
+        CAPTURE(target);
+        m.Call("nvnTextureBuilderSetTarget", {kBuilder, target});
+        m.Call("nvnTextureBuilderSetSize3D", {kBuilder, 16, 16, 4});
+        m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+        REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+        std::memset(bytes + kStorage, 0x5a, 4096);
+        std::memset(bytes + output, 0xa5, 4096);
+        for (u32 i = 0; i < 1024; ++i) {
+            bytes[source + i] = static_cast<u8>(i * 3 + i / 64);
+        }
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        const auto upload = m.Lookup("nvnCommandBufferCopyBufferToTexture");
+        for (const i32 z : {-1, 4}) {
+            REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, z, 16, 16, 1}));
+            m.Run(upload, {kCommand, kGpu + 0x8000, kFirst, 0, region});
+            CHECK(m.error == Error::Unsupported);
+        }
+        REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 2, 16, 16, 1}));
+        m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 0x8000, kFirst, 0, region});
+        m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+        for (i32 z = 0; z < 4; ++z) {
+            REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, z, 16, 16, 1}));
+            m.Call("nvnCommandBufferCopyTextureToBuffer",
+                   {kCommand, kFirst, 0, region, kGpu + 0x9000 + 1024 * static_cast<u64>(z)});
+        }
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(region, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, region});
+        m.Call("nvnQueueFinish", {kQueue});
+        for (u32 i = 0; i < 4096; ++i) {
+            REQUIRE(bytes[output + i] == (i / 1024 == 2 ? bytes[source + i % 1024] : 0x5a));
+        }
+        CHECK(bytes[kStorage + (target == 4 ? 2048 : 1024)] == bytes[source]);
+        REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 0, 16, 16, 4}));
+        m.Call("nvnTextureReadTexels", {kFirst, 0, region, kReadStorage});
+        CHECK(std::memcmp(bytes + kReadStorage, bytes + output, 4096) == 0);
+        m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+        m.Call("nvnTextureFinalize", {kFirst});
+    }
+    CHECK(m.trace.completions == 2);
+}
+
 TEST_CASE("Vulkan refuses invalid buffer layouts without writing the destination") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);
