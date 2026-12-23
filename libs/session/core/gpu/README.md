@@ -24,8 +24,9 @@ and never call `Present` or signal `Presented`.
 ## Windowed launch
 
 Supply the initial `LxSurface` to `session::Guest` before `Start`. Keep the external
-parent alive through `Join`. The graphics owner creates and polls a
-[host window](../../../host/window/README.md), resizes the renderer from its drawable
+parent alive through `Join`. For a redirected NVN image, the graphics owner creates and
+polls a [host window](../../../host/window/README.md) from launch, before Vulkan is needed.
+It resizes the renderer from the drawable
 size at presentation and releases Vulkan before losing the native surface. A close
 request or surface loss stops the guest through `WaitUntil`. Surface replacement
 during a run is not supported.
@@ -82,7 +83,8 @@ over HIPC, waits on refresh, constructs a libnx-layout prefix from the returned
 parcel and resets the presenting event after each present. It rotates two filled
 textures, closes and reopens VI, renders a red clear and verifies the result on
 the Xvfb root window under lavapipe. Other modes check stale acquisition, parcel
-rejection, headless refusal and destruction of the X11 parent while waiting on VI.
+rejection, headless refusal and destruction of the X11 parent while waiting on VI
+both before the first NVN call and after the last one.
 
 Set `LICHII_AMBERLITH_NRO` as in [the public runner](../../../../tests/amberlith/README.md)
 to also check installation against the pinned NRO. The export test is not a suite run.

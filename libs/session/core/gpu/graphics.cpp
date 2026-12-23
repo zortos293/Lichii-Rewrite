@@ -292,6 +292,12 @@ Graphics::Graphics(const os::loader::Loaded& image, os::Ref<os::Process> process
                     }
                 }
             }};
+            owner_ = std::thread{[this] { Serve(); }};
+            done_.acquire();
+            if (!failure_.empty()) {
+                owner_.join();
+                throw std::runtime_error{failure_};
+            }
         }
     }
 }
@@ -332,9 +338,22 @@ void Graphics::Serve() {
         }
     }};
     const bool windowed = surface_.kind != LX_SURFACE_NONE;
+    if (windowed) {
+        try {
+            if (!window.SetSurface(surface_)) {
+                failure_ = "NVN window unavailable";
+            }
+        } catch (const std::exception& error) {
+            failure_ = error.what();
+        }
+        done_.release();
+        if (!failure_.empty()) {
+            return;
+        }
+    }
     auto poll = std::chrono::steady_clock::now();
     for (;;) {
-        if (windowed && owner) {
+        if (windowed && !closed_) {
             if (std::chrono::steady_clock::now() >= poll) {
                 window.Poll();
                 poll = std::chrono::steady_clock::now() + std::chrono::milliseconds{8};
@@ -353,7 +372,7 @@ void Graphics::Serve() {
         if (failure_.empty()) {
             try {
                 if (!owner) {
-                    if (closed_ || (windowed && !window.SetSurface(surface_))) {
+                    if (closed_) {
                         throw std::runtime_error{"NVN window unavailable"};
                     }
                     owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_),

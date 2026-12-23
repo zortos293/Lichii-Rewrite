@@ -79,6 +79,14 @@ struct Vi {
         native[3] = parcel[6];
         return Send(manager, 2300, 2, 1);
     }
+
+    [[noreturn]] void Hold() {
+        const auto vsync = Send(app, 5202, 2);
+        for (;;) {
+            Svc<0x18>(0, reinterpret_cast<u64>(&vsync), 1, 2'000'000'000);
+            Svc<0x17>(vsync);
+        }
+    }
 };
 
 struct alignas(8) Object {
@@ -94,6 +102,9 @@ u64 Call(const char* name, Args... args) {
 extern "C" void Boot() {
     Vi vi;
     vi.Start();
+    if (mode == 5) {
+        vi.Hold();
+    }
     const auto first = vi.Open();
     Object builder, device, queue, pool, sync, window, textures[2];
     Call("nvnDeviceBuilderSetDefaults", &builder);
@@ -157,11 +168,7 @@ extern "C" void Boot() {
     Svc<0x17>(reopened);
     Call("nvnWindowFinalize", &window);
     if (mode == 4) {
-        const auto vsync = vi.Send(vi.app, 5202, 2);
-        for (;;) {
-            Svc<0x18>(0, reinterpret_cast<u64>(&vsync), 1, 2'000'000'000);
-            Svc<0x17>(vsync);
-        }
+        vi.Hold();
     }
     Svc<7>(0);
 }

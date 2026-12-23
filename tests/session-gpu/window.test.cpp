@@ -58,15 +58,16 @@ std::optional<Fatal> Run(u8 mode, Screen* screen) {
     os::service::InstallFamilies(*services);
     Guest guest{screen ? LxSurface{LX_SURFACE_X11, kWidth, kHeight, 1, screen->parent} : LxSurface{}};
     REQUIRE_FALSE(guest.Start({"display.nro", 0, {}}, services));
-    if (mode == 4) {
+    if (mode == 4 || mode == 5) {
         const auto deadline = Clock::now() + 10s;
-        while (!screen->Red()) {
+        while (mode == 4 && !screen->Red()) {
             REQUIRE(Clock::now() < deadline);
             std::this_thread::sleep_for(5ms);
         }
         REQUIRE_FALSE(guest.WaitUntil(Clock::now() + 50ms));
         auto* x = screen->connection.get();
         REQUIRE_FALSE(xcb_request_check(x, xcb_destroy_window_checked(x, screen->parent)));
+        REQUIRE(guest.WaitUntil(Clock::now() + 2s));
     }
     REQUIRE(guest.WaitUntil(Clock::now() + 15s));
     bool red = false;
@@ -101,6 +102,11 @@ TEST_CASE("A reopened VI layer cannot satisfy an old NVN acquisition") {
 TEST_CASE("Losing the X11 parent stops a guest waiting for refresh without further NVN calls") {
     Screen screen;
     REQUIRE_FALSE(Run(4, &screen));
+}
+
+TEST_CASE("Parent loss interrupts VI refresh waits before the first NVN call") {
+    Screen screen;
+    REQUIRE_FALSE(Run(5, &screen));
 }
 
 TEST_CASE("Neither the VI parcel nor a headless device supplies a native window") {

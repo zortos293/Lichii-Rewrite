@@ -199,7 +199,7 @@ TEST_CASE("Window rotation and pins follow completed queue markers, not guest ob
     m.pins.reset();
     REQUIRE(result);
     REQUIRE(*result);
-    REQUIRE(m.guest.Pump() == 1u);
+    REQUIRE((m.guest.Pump() == 1u));
     CHECK(screen.shown.empty());
     CHECK_FALSE(m.guest.Resume(**result, frame, false));
     m.Run(m.Lookup("nvnWindowFinalize"), {kWindow});
