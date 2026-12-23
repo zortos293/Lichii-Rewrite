@@ -24,8 +24,9 @@ running guest. After a fault, **Try again** starts a new child. Closing the wind
 a stop and waits for any settings save.
 
 On X11, the desktop opens a fixed 1280 × 720 window before boot and keeps it alive until
-the worker exits. **Waiting for guest video…** means no guest image has covered the window.
-Homebrew without video can run in that state. Press **Esc** in the video window or close it to
+the worker exits. The window says **Waiting for guest video…** until an NVN guest attaches
+its display. The display starts black before the first frame. Homebrew without video can keep
+running without presenting a frame. Press **Esc** in the video window or close it to
 stop the guest. On Wayland and Windows the worker creates its own window on graphics startup.
 The desktop sets the surface once per launch. It does not replace or resize it during play.
 
@@ -80,8 +81,8 @@ frames without executing a guest.
 
 The offscreen suite also runs synthetic NROs in real child processes. It checks exit, stop,
 breakpoint recovery, invalid input, settings isolation, guest `GetInfo` and report rejection.
-The Linux surface test uses Xvfb and lavapipe to check the red image from the synthetic
-[NVN window fixture](../../tests/session-gpu/window.guest.cpp), then closes the window and relaunches.
+The Linux surface test uses Xvfb and lavapipe to check the blank display, red frame and
+relaunch behavior of the synthetic [NVN window fixture](../../tests/session-gpu/window.guest.cpp).
 
 ```sh
 cmake --build --preset linux --target test-apps-desktop-window test-apps-desktop-contracts \

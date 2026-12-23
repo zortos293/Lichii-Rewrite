@@ -41,7 +41,6 @@ public:
         root_ = geometry->root;
         parent_width_ = geometry->width;
         parent_height_ = geometry->height;
-        constexpr u32 events = XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE;
         client_state_ = Atom("WM_STATE");
         wm_state_ = Atom("_NET_WM_STATE");
         fullscreen_ = Atom("_NET_WM_STATE_FULLSCREEN");
@@ -49,10 +48,12 @@ public:
             return std::unexpected(WindowError::InvalidSurface);
         }
         window_ = xcb_generate_id(connection_);
+        const u32 attributes[]{geometry->depth == 32 ? 0xff000000u : 0u,
+                               XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE};
         if (!Checked(xcb_create_window_checked(
                 connection_, XCB_COPY_FROM_PARENT, window_, parent_, 0, 0, static_cast<u16>(surface.width),
                 static_cast<u16>(surface.height), 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT,
-                XCB_CW_EVENT_MASK, &events)) ||
+                XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, attributes)) ||
             !Checked(xcb_map_window_checked(connection_, window_))) {
             return std::unexpected(WindowError::Unavailable);
         }
