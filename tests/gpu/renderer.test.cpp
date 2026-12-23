@@ -1,0 +1,66 @@
+#include "gpu/renderer.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+namespace lichii::gpu {
+namespace {
+
+struct FakeRenderer final : Renderer {
+    std::vector<std::string> commands;
+    BufferRange target{};
+    ProgramKey program{};
+    u32 vertices{};
+
+    void Clear(const DrawState& state, const ClearCall& call) override {
+        const auto& clear = std::get<ClearColor>(call.value);
+        target = state.colors[clear.target].value().image.storage;
+        commands.emplace_back("clear");
+    }
+    void Draw(const DrawState& state, const DrawCall& call) override {
+        CHECK(state.colors.front()->image.storage == target);
+        program = state.bindings.program.key;
+        vertices = std::get<Direct>(call.arguments).count;
+        commands.emplace_back("draw");
+    }
+    void Present(const PresentCall& call) override {
+        CHECK(call.image.storage == target);
+        commands.emplace_back("present");
+    }
+    void Submit(Submission) override { commands.emplace_back("submit"); }
+    void Dispatch(const DispatchState&) override { FAIL(); }
+    void Copy(const CopyCall&) override { FAIL(); }
+    void Barrier(Submission, BarrierKind) override { FAIL(); }
+    void Wait(Submission, SyncpointId, u64) override { FAIL(); }
+    void Signal(Submission, SyncpointId, u64) override { FAIL(); }
+    void Map(PoolId, GuestRange) override { FAIL(); }
+    void LandWrites(GuestRange) override { FAIL(); }
+    void WillRead(GuestRange) override { FAIL(); }
+    void Unmap(GuestRange) override { FAIL(); }
+    std::expected<Capture, std::string> CaptureFrame(CaptureKind) override {
+        return std::unexpected("no pixel data");
+    }
+    void RejectShader(ShaderHash, bool) override { FAIL(); }
+};
+
+void RenderTriangle(Renderer& renderer, const ImageView& image) {
+    const std::array colors{std::optional{ColorTarget{image}}};
+    DrawState state{.submission = {QueueId{2}, SubmissionId{7}}, .colors = colors};
+    renderer.Clear(state, {.value = ClearColor{0, std::array{0.f, 0.f, 0.f, 1.f}}});
+    state.bindings.program.key = ProgramKey{17};
+    renderer.Draw(state, {Topology::Triangles, Direct{3}});
+    renderer.Submit(state.submission);
+    renderer.Present({state.submission, DisplayId{1}, image, {0, 0, 16, 16}});
+}
+
+TEST_CASE("A frontend can clear, draw and present the same pool-backed surface") {
+    const ImageView target{{PoolId{5}, 64, 1024, 1}, Format::Rgba8Unorm, {16, 16}, Linear{64}};
+    FakeRenderer renderer;
+    RenderTriangle(renderer, target);
+    CHECK(renderer.commands == std::vector<std::string>{"clear", "draw", "submit", "present"});
+    CHECK(renderer.target == target.storage);
+    CHECK(renderer.program == ProgramKey{17});
+    CHECK(renderer.vertices == 3);
+}
+
+} // namespace
+} // namespace lichii::gpu

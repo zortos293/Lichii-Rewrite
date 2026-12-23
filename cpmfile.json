@@ -3,5 +3,22 @@
     "repo": "catchorg/Catch2",
     "version": "v3.13.0",
     "hash": "7eea385d79d88a5690cde131fe7ccda97d5c54ea09d6f515000d7bf07c828809d61c1ac99912c1ee507cf933f61c1c47ecdcc45df7850ffa82714034b0fccf35"
+  },
+  "scarletnx": {
+    "repo": "scarletnx/ScarletNX",
+    "options": ["DOWNLOAD_ONLY", "YES"],
+    "version": "e1ceb819bd2b48d11322bafc7852584c6c0a5c84",
+    "hash": "ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190"
+  },
+  "SPIRV-Headers": {
+    "repo": "KhronosGroup/SPIRV-Headers",
+    "version": "fb1379425b16e58dcbdda7be0f8604a7f5cdce78",
+    "hash": "cdbc5fa6cfdf65a5a853e9770aaac0deadc491e24c9a20dfed9dd5e4e131eb8b91c5a369eeb9afc5d2f5611b83d1c173763b0d4780a0fb080f22b75e52c85247"
+  },
+  "SPIRV-Tools": {
+    "repo": "KhronosGroup/SPIRV-Tools",
+    "version": "v2026.5",
+    "hash": "a20db25df45f82c93b5846ec3c916a16983447700137650a06cb705dd4b312f34598ef12b5138d7bb42200566b90d0501302282befe0eb428ee3b797877e0566",
+    "options": ["SPIRV_SKIP_TESTS ON", "SPIRV_SKIP_EXECUTABLES ON", "SPIRV_WERROR OFF"]
   }
 }
