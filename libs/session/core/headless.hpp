@@ -10,6 +10,7 @@ namespace lichii::session::headless {
 
 inline constexpr u32 kRequest = 1;
 inline constexpr auto kIdentify = R"({"method":"session.core"})";
+inline constexpr auto kSelectGuest = R"({"method":"session.guest"})";
 inline constexpr auto kFake = R"({"core":"fake"})";
 inline constexpr auto kReal = R"({"core":"real"})";
 inline constexpr auto kFakeExit = R"({"method":"fake.exit"})";

@@ -23,7 +23,7 @@ constexpr std::string_view kUsage =
     "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--sdmc DIR]]\n"
     "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
     "       lichii-run --version\n"
-    "Runs the fake core only. Defaults: 1 frame, 10000 ms. Results are JSON.\n"
+    "Use --until-exit for plain NRO execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
     "Exit codes: 0 completed, 1 failed, 2 bad arguments, 3 crashed, 4 timed out.";
 
 enum class Simulation { None, Crash, Hang, Exit };
@@ -170,7 +170,9 @@ int Run(const Options& options, Result& result) {
         const auto bytes = Encode(command);
         return bytes && (*client)->Send(*bytes) == LX_OK;
     };
-    bool failed = !send(DebugRequest{headless::kRequest, headless::kIdentify});
+    const bool guest = !options.frames && options.simulation == Simulation::None;
+    bool failed =
+        !send(DebugRequest{headless::kRequest, guest ? headless::kSelectGuest : headless::kIdentify});
     bool booted = false;
     bool fatal_error = false;
     bool ended = false;
