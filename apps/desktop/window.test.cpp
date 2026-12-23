@@ -9,9 +9,7 @@ class WindowTest : public QObject {
     Q_OBJECT
 
 private slots:
-    static void initMain() {
-        QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
-    }
+    static void initMain() { QQuickWindow::setGraphicsApi(QSGRendererInterface::Software); }
 
     void ShowsNameAndVersion() {
         QGuiApplication::setApplicationName("Lichii");
