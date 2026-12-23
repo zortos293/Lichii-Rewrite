@@ -10,8 +10,9 @@ clang lacks expansion statements, so Android uses our clang with the NDK's sysro
 LLVM stopped publishing macOS archives after 23.1.5. macOS therefore uses 23.1.5 while every other
 target uses 23.1.8.
 
-libc++ is linked statically everywhere except in Qt programs, so a build does not need the toolchain
-at run time.
+On Linux, Windows and Android libc++ is linked statically, except in Qt programs, so a build does not
+need the toolchain at run time. macOS uses the system's libc++ and the SDK's headers for it. A static
+copy crashed there: dyld merges the weak symbols of both copies, and their versions differ.
 
 ## Two C++ libraries on Linux
 
