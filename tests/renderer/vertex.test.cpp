@@ -172,6 +172,20 @@ TEST_CASE("A generated control stage forwards positions, attributes and six inde
     scene.state.bindings = {program, {&uniform, 1}, std::as_bytes(std::span{push})};
     auto& points = scene.state.patch_control_points;
     points = 3;
+    SECTION("conservative spans do not replace patch stages") {
+        scene.state.raster.conservative = true;
+        gpu.Draw(scene.state, {Topology::Patches, Direct{3}});
+        REQUIRE(gpu.Failure());
+        CHECK(gpu.Failure()->operation == "conservative direct triangles");
+        scene.CheckPixels(0);
+    }
+    SECTION("conservative triangles cannot use an evaluation stage") {
+        scene.state.raster.conservative = true;
+        points = 0;
+        gpu.Draw(scene.state, {Topology::Triangles, Direct{3}});
+        REQUIRE(gpu.Failure());
+        scene.CheckPixels(0);
+    }
     SECTION("wrong topology") {
         gpu.Draw(scene.state, {Topology::Triangles, scene.draw});
         REQUIRE(gpu.Failure());

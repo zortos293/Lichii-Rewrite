@@ -165,7 +165,18 @@ struct ClearDepthStencil {
 struct SetViewportSwizzle {
     shader::ViewportSwizzle axes;
 };
-using GraphicsStages = std::array<std::optional<ShaderHash>, 2>;
+struct SetPatchSize {
+    u32 points;
+};
+struct SetInnerLevels {
+    std::array<f32, 2> values;
+};
+struct SetOuterLevels {
+    std::array<f32, 4> values;
+};
+inline constexpr u32 kEvaluationStage = 4;
+inline constexpr u32 kGraphicsStageMask = 3 | (1u << kEvaluationStage);
+using GraphicsStages = std::array<std::optional<ShaderHash>, kEvaluationStage + 1>;
 struct BindProgram {
     u32 mask;
     GraphicsStages stages{};
@@ -289,7 +300,8 @@ using Command = std::variant<
     SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
     SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
     SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
-    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle>;
+    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle, SetPatchSize,
+    SetInnerLevels, SetOuterLevels>;
 
 enum class Error {
     UnknownFunction,

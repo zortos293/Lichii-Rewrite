@@ -18,6 +18,22 @@ u32 Word(Bytes bytes, std::size_t offset) {
     return word;
 }
 
+std::optional<shader::Tessellation> Evaluation(Bytes control) {
+    const auto domain = Word(control, 0x738);
+    const auto spacing = Word(control, 0x73c);
+    const auto winding = Word(control, 0x744);
+    if ((domain != 4 && domain != 7) || (spacing != 0x202 && spacing != 0x8e7b && spacing != 0x8e7c) ||
+        Word(control, 0x740) || (winding != 0x900 && winding != 0x901)) {
+        return {};
+    }
+    return shader::Tessellation{domain == 4 ? shader::TessDomain::Triangles : shader::TessDomain::Quads,
+                                spacing == 0x202    ? shader::TessSpacing::Equal
+                                : spacing == 0x8e7b ? shader::TessSpacing::FractionalOdd
+                                                    : shader::TessSpacing::FractionalEven,
+                                winding == 0x900 ? shader::TessOutput::CounterClockwise
+                                                 : shader::TessOutput::Clockwise};
+}
+
 std::optional<shader::FeedbackLayout> Feedback(Bytes control) {
     const auto byte = [&](u32 offset) { return std::to_integer<u32>(control[offset]); };
     const auto groups = byte(0x6e8);
@@ -111,6 +127,7 @@ std::optional<shader::TranslateRequest> ProgramStage::Request(shader::HostCaps c
     }
     facts.code_address = code_address;
     facts.feedback = feedback;
+    facts.tessellation = tessellation;
     shader::TranslateRequest request{shader::GuestIsa::Maxwell, stage, code, header, facts, caps};
     if (!constants.empty()) {
         request.read_constant = [this](u32 bank, u32 offset) -> std::optional<u32> {
@@ -153,7 +170,8 @@ Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 a
             Word(control, 0xc) != 0x120 || Word(control, 0x10) != 0xb || index >= 6) {
             return 0;
         }
-        if (index >= stages.size() || (index == 0 && Word(control, 0x74c) && Word(control, 0x758))) {
+        if (!(kGraphicsStageMask & (1u << index)) ||
+            (index == 0 && Word(control, 0x74c) && Word(control, 0x758))) {
             return std::unexpected(Error::Unsupported);
         }
         const auto constants = Word(control, 0x700);
@@ -184,10 +202,18 @@ Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 a
             }
         }
         std::memcpy(stage.header.data(), bytes.data() + entry, header_bytes);
-        if ((stage.header.front() & 0x3fff) != (index == 0 ? 0x461u : 0x1462u)) {
+        if ((stage.header.front() & 0x3fff) != (index == 0 ? 0x461u : index == 1 ? 0x1462u : 0xc61u)) {
             return 0;
         }
-        stage.stage = index == 0 ? shader::Stage::Vertex : shader::Stage::Fragment;
+        if (index == kEvaluationStage) {
+            stage.stage = shader::Stage::TessEvaluation;
+            stage.tessellation = Evaluation(control);
+            if (format >= 16 || !stage.tessellation || control[0x6ec] != std::byte{}) {
+                return std::unexpected(Error::Unsupported);
+            }
+        } else {
+            stage.stage = index == 0 ? shader::Stage::Vertex : shader::Stage::Fragment;
+        }
         stage.source = range;
         stage.format = format;
         stage.code_address = static_cast<u32>(pair.data + entry + header_bytes);
@@ -215,7 +241,7 @@ bool GuestProgram::Link(Memory memory, i32 count, u64 maps) {
     if (pointers.empty()) {
         return false;
     }
-    std::array<std::vector<std::byte>, 2> pending;
+    std::array<std::vector<std::byte>, kEvaluationStage + 1> pending;
     for (std::size_t i = 0; i < pointers.size(); i += sizeof(u64)) {
         u64 address;
         std::memcpy(&address, pointers.data() + i, sizeof(address));

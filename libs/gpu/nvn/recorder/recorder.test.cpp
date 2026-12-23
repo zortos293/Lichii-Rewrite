@@ -529,6 +529,43 @@ TEST_CASE("Viewport swizzles snapshot signed axes on both guest ABIs") {
     CheckViewportSwizzles<u64>();
 }
 
+template <class Word>
+void CheckPatchLevels() {
+    Fixture<Word> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    for (const auto& [name, bytes] : {std::pair{"nvnCommandBufferSetInnerTessellationLevels", 8u},
+                                      std::pair{"nvnCommandBufferSetOuterTessellationLevels", 16u}}) {
+        const Word address = f.kBase + 0x4000 - bytes + 1;
+        const auto result = f.recorder.Invoke(name, Frame<Word>{{f.kBuffer, address}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidMemory);
+    }
+    f.Counts(0, 16);
+    f.Cmd("SetPatchSize", 32);
+    f.Counts(4, 16);
+    constexpr std::array inner{2.f, 4.5f};
+    constexpr std::array outer{3.f, 0.f, 7.f, 6.f};
+    REQUIRE(f.memory.Write(f.kData, inner));
+    f.Cmd("SetInnerTessellationLevels", f.kData);
+    f.Counts(16, 16);
+    REQUIRE(f.memory.Write(f.kData, outer));
+    f.Cmd("SetOuterTessellationLevels", f.kData);
+    REQUIRE(f.memory.Write(f.kData, std::array<f32, 4>{}));
+    f.Counts(36, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 3);
+    CHECK(std::get<SetPatchSize>((*records)[0]).points == 32);
+    CHECK(std::get<SetInnerLevels>((*records)[1]).values == inner);
+    CHECK(std::get<SetOuterLevels>((*records)[2]).values == outer);
+}
+
+TEST_CASE("Both guest ABIs copy complete tessellation levels before charging command bytes") {
+    CheckPatchLevels<u32>();
+    CheckPatchLevels<u64>();
+}
+
 TEST_CASE("DrawTexture checks both rectangles before charging a 48-byte record") {
     Fixture f;
     f.Init();
@@ -993,6 +1030,9 @@ TEST_CASE("Failed NVN resolution, unsupported adapters and bad guest ranges stop
     bad("nvnCommandBufferBeginRecording", frame, Error::InvalidState);
     for (auto mode : {2u, ~0u}) {
         bad("nvnCommandBufferSetProvokingVertexMode", {{f.kBuffer, mode}}, Error::Unsupported);
+    }
+    for (auto size : {0u, 33u, ~0u}) {
+        bad("nvnCommandBufferSetPatchSize", {{f.kBuffer, size}}, Error::Unsupported);
     }
     bad("nvnCommandBufferCallCommands", {{f.kBuffer, 2, f.kHandles}}, Error::InvalidHandle);
     bad("nvnCommandBufferCopyCommands", {{f.kBuffer, ~u64{}, f.kHandles}}, Error::InvalidMemory);

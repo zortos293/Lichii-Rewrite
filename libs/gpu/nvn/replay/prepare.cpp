@@ -134,7 +134,9 @@ struct Builder {
         constexpr bool compute = std::is_same_v<T, Dispatch>;
         if constexpr (!compute) {
             if (queue.stages) {
-                const auto& [vertex, fragment] = *queue.stages;
+                auto vertex = (*queue.stages)[0];
+                const auto fragment = (*queue.stages)[1];
+                auto evaluation = (*queue.stages)[kEvaluationStage];
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
                     state.color->image.format != Format::Rgba8Unorm ||
                     (state.depth && state.depth->format != Format::D32Float) || !state.viewport) {
@@ -148,18 +150,32 @@ struct Builder {
                 if (!inputs.graphics_layout) {
                     return std::unexpected(MissingResource);
                 }
-                auto selected = vertex;
-                if (queue.viewport_swizzle != shader::kIdentitySwizzle) {
-                    if (!inputs.specialize_vertex) {
+                if (evaluation) {
+                    if (!inputs.specialize_pre_raster) {
                         return std::unexpected(MissingResource);
                     }
-                    selected = inputs.specialize_vertex(*vertex, queue.viewport_swizzle);
+                    vertex = inputs.specialize_pre_raster(*vertex, shader::kIdentitySwizzle, false);
+                    if (!vertex) {
+                        return std::unexpected(MissingResource);
+                    }
+                }
+                if (queue.viewport_swizzle != shader::kIdentitySwizzle) {
+                    if (!inputs.specialize_pre_raster) {
+                        return std::unexpected(MissingResource);
+                    }
+                    auto& selected = evaluation ? evaluation : vertex;
+                    selected = inputs.specialize_pre_raster(*selected, queue.viewport_swizzle, true);
                     if (!selected) {
                         return std::unexpected(MissingResource);
                     }
                 }
-                command.graphics = GraphicsSelection{{*selected, *fragment}, inputs.near_zero};
-                for (auto hash : command.graphics->hashes) {
+                if (evaluation) {
+                    command.graphics = GraphicsSelection{
+                        std::array{*vertex, *evaluation, *fragment}, inputs.near_zero, {}, queue.patch};
+                } else {
+                    command.graphics = GraphicsSelection{GraphicsPair{*vertex, *fragment}, inputs.near_zero};
+                }
+                for (auto hash : Hashes(command.graphics->shaders)) {
                     if (auto status = Bind(inputs.graphics_layout(hash), false, command.bindings); !status) {
                         return status;
                     }
@@ -291,6 +307,21 @@ struct Builder {
             batch.leases.push_back(pin.owner);
             bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, pin.value});
         }
+        return {};
+    }
+
+    Status Record(const SetPatchSize& size) {
+        queue.patch.points = size.points;
+        return {};
+    }
+
+    Status Record(const SetInnerLevels& levels) {
+        queue.patch.inner = levels.values;
+        return {};
+    }
+
+    Status Record(const SetOuterLevels& levels) {
+        queue.patch.outer = levels.values;
         return {};
     }
 
@@ -644,6 +675,14 @@ struct Builder {
     }
 
     Status Graphics(Draw draw) {
+        const bool patch = draw.call.topology == Topology::Patches;
+        const bool evaluation = queue.stages && (*queue.stages)[kEvaluationStage];
+        if (patch != evaluation ||
+            (patch && (!queue.patch.points || queue.feedback_stride || queue.feedback || draw.byte_count ||
+                       queue.raster.conservative || !std::holds_alternative<Direct>(draw.call.arguments) ||
+                       (draw.indices && draw.indices->restart)))) {
+            return std::unexpected(InvalidCommand);
+        }
         if (const auto& session = queue.feedback; session && !session->paused) {
             if (session->stride != queue.feedback_stride ||
                 !std::holds_alternative<Direct>(draw.call.arguments)) {
@@ -1269,7 +1308,7 @@ std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& 
     for (auto& part : builder.plan.batches) {
         for (auto& command : part.commands) {
             if (auto* draw = std::get_if<Draw>(&command); draw && draw->graphics) {
-                const auto key = inputs.register_graphics(draw->graphics->hashes);
+                const auto key = inputs.register_graphics(draw->graphics->shaders);
                 if (!key) {
                     return std::unexpected(MissingResource);
                 }

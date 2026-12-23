@@ -32,6 +32,7 @@ struct ProgramStage {
     std::array<u32, 20> header;
     std::vector<std::byte> code, constants, linkage;
     std::optional<shader::FeedbackLayout> feedback{};
+    std::optional<shader::Tessellation> tessellation{};
     std::optional<ShaderHash> translated{};
     bool operator==(const ProgramStage&) const = default;
 
@@ -39,21 +40,21 @@ struct ProgramStage {
                                                                   shader::PipelineFacts facts) const&;
 };
 
-struct VertexVariants {
+struct PreRasterVariants {
     const ProgramStage source;
     const shader::HostCaps caps;
-    std::map<shader::ViewportSwizzle, ShaderHash> variants{};
+    std::map<std::pair<shader::ViewportSwizzle, bool>, ShaderHash> variants{};
 };
 
 struct GraphicsModule {
     shader::Translated translated;
     std::vector<Descriptor> layout;
-    std::unique_ptr<VertexVariants> vertex{};
+    std::unique_ptr<PreRasterVariants> pre_raster{};
 };
 
 struct GuestProgram {
     ProgramRecord record;
-    std::array<std::optional<ProgramStage>, 2> stages{};
+    std::array<std::optional<ProgramStage>, kEvaluationStage + 1> stages{};
 
     [[nodiscard]] Result SetShaders(Memory memory, MappedResources& resources, u64 address, u64 serial,
                                     i32 count, u64 shaders, bool extended);

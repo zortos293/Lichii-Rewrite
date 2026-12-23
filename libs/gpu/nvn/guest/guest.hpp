@@ -114,8 +114,8 @@ private:
     const PoolEvent* FindEvent(u64 address) const;
     Result Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs);
     std::expected<BindProgram, Error> BindGraphics(u64 address, i32 stages);
-    std::optional<ShaderHash> SpecializeVertex(ShaderHash base, shader::ViewportSwizzle axes);
-    std::optional<ProgramKey> RegisterGraphics(GraphicsPair pair);
+    std::optional<ShaderHash> SpecializePreRaster(ShaderHash base, shader::ViewportSwizzle axes, bool last);
+    std::optional<ProgramKey> RegisterGraphics(const GraphicsShaders& shaders);
     template <class Binding>
     Outcome Execute(const Binding& args, Frame<u64>& frame, Inputs inputs);
 
@@ -133,7 +133,7 @@ private:
     std::unordered_map<u64, GuestProgram> programs_;
     Renderer& renderer_;
     std::unordered_map<ShaderHash, GraphicsModule> modules_;
-    std::map<GraphicsPair, ProgramKey> graphics_;
+    std::map<GraphicsShaders, ProgramKey> graphics_;
     std::unordered_map<u64, Sampler> samplers_;
     u64 next_descriptor_pool_{1};
     std::unordered_map<u64, DescriptorPool> descriptor_pools_;

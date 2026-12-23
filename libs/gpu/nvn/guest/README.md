@@ -167,8 +167,8 @@ Each A64 entry pairs a GPU address with a guest control pointer. The adapter che
 the control words, stage, offsets, and Maxwell header against the full range of a
 live shader-code pool. It snapshots the 20-word header, instructions, and bank 1
 constants while it holds the range pin. The copy keeps the original pool ID,
-offset, size, and generation without keeping the mapping alive. Only single-entry
-vertex and fragment stages are supported. A vertex stage can declare one
+offset, size, and generation without keeping the mapping alive. The guest accepts
+single-entry vertex, evaluation and fragment stages. A vertex stage can declare one
 [capture layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2061-L2090)
 for stream and buffer zero. The snapshot preserves the order of the position
 and generic component groups. Their combined width must equal the byte stride.
@@ -184,7 +184,15 @@ checks the live program, stage, signed index range and choice pointer. A present
 stage without subroutine declarations has no map to receive the choices.
 The recorder neither reads the array nor charges bytes for that selection.
 
-`CommandBufferBindProgram` selects vertex (bit 0), fragment (bit 1), or both.
+For [evaluation controls](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2030-L2053)
+before format 16, the guest translates all four fields at offsets `0x738`–`0x744`.
+It accepts filled triangles and quads with equal, fractional odd or fractional even
+spacing. The [source winding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1273-L1291)
+is reversed for Vulkan. Point mode, isolines, partial declarations, evaluation
+feedback and guest control shaders are unsupported.
+
+`CommandBufferBindProgram` selects any combination of vertex (bit 0),
+fragment (bit 1) and evaluation (bit 4).
 For each selected stage it checks the live shader pool and compares the header,
 code and constants with the saved bytes. Generation alone is not conclusive:
 the session invalidates a larger range when returning to the CPU. A replacement
@@ -197,14 +205,15 @@ address comes from that stage. Translation supplies an immutable shader ID only
 after each resource maps to a supported binding. On a hash match the guest
 compares the complete SPIR-V and binding layout, including the source slots.
 
-The base vertex module also owns the checked stage snapshot and host
+Each base vertex or evaluation module also owns the checked stage snapshot and host
 capabilities. The guest compares those inputs before sharing that module.
 At each draw, a nonidentity viewport swizzle selects a variant of the base
 module, not of the previous draw. A miss translates the saved bytes and
 lowers the resulting bindings before replay asks for their layout. No guest
 shader memory is read after recording to select a variant.
 
-The translator reports one set per stage. Uniform banks 3 through 17 map to
+The translator reports one set per stage. Evaluation uses NVN stage 4 and
+descriptor set 3. Uniform banks 3 through 17 map to
 [guest slots 0 through 14](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1190-L1200).
 Bank 2 supplies the driver table. Single 2D sampled images use handles at byte
 `32 + 8 * slot` in that bank. A shader can combine the low words of two distinct
@@ -216,9 +225,9 @@ invalid bound handle fails the submission at the draw that needs it.
 
 The recorder saves IDs, not pointers into the program. Replacement, finalization
 or closing a separate shader pool cannot change an earlier bind. A null program
-or absent selected stage clears that slot. Submission registers complete pairs
+or absent selected stage clears that slot. Submission registers complete programs
 used by draws once per renderer. The guest and renderer share a lifetime. Use
-the high bit of the program key for these graphics pairs, not external or compute
+the high bit of the program key for these graphics programs, not external or compute
 registrations. See [replay](../replay/README.md) for push data and viewport rules.
 
 Sources: ScarletNX's [program layout](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L194-L223),

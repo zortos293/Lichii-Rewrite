@@ -161,6 +161,76 @@ TEST_CASE("Vertex swizzles survive restart alongside clip distances and feedback
     std::cout << "guest translations: " << cache.Translations() << '\n';
 }
 
+TEST_CASE("Patch domain, spacing, winding and finality survive a shader cache restart", "[.patch]") {
+    ShaderCache cache("cache", "state");
+    const HostCaps caps{.tessellation = true};
+    const auto code = std::as_bytes(std::span(kVertex));
+    const auto vertex = cache.Intern(GuestIsa::Maxwell, Stage::Vertex, code, kVertexHeader);
+    const auto evaluation =
+        cache.Intern(GuestIsa::Maxwell, Stage::TessEvaluation, code, std::array<u32, 20>{0xc61});
+    const auto* final = Checked(cache.Specialize(vertex, {}, caps));
+    const auto* intermediate = Checked(cache.Specialize(vertex, {.last_pre_raster = false}, caps));
+    CHECK(intermediate->Module().spirv != final->Module().spirv);
+    PipelineFacts facts;
+    facts.tessellation = Tessellation{TessDomain::Quads, TessSpacing::Equal, TessOutput::Clockwise};
+    const auto mode = [&] {
+        const auto* shader = Checked(cache.Specialize(evaluation, facts, caps));
+        std::string text;
+        REQUIRE(spvtools::SpirvTools(SPV_ENV_VULKAN_1_3).Disassemble(shader->Module().spirv, &text));
+        CHECK_FALSE(text.contains("PointMode"));
+        return text;
+    };
+    const auto quad = mode();
+    CHECK(quad.contains(" Quads"));
+    CHECK(quad.contains(" SpacingEqual"));
+    CHECK(quad.contains(" VertexOrderCw"));
+    std::swap(facts.viewport_swizzle[0], facts.viewport_swizzle[1]);
+    CHECK(mode() != quad);
+    facts.viewport_swizzle = kIdentitySwizzle;
+    facts.tessellation->domain = TessDomain::Triangles;
+    CHECK(mode().contains(" Triangles"));
+    facts.tessellation->spacing = TessSpacing::FractionalOdd;
+    CHECK(mode().contains(" SpacingFractionalOdd"));
+    facts.tessellation->spacing = TessSpacing::FractionalEven;
+    CHECK(mode().contains(" SpacingFractionalEven"));
+    facts.tessellation->output = TessOutput::CounterClockwise;
+    CHECK(mode().contains(" VertexOrderCcw"));
+    std::cout << "guest translations: " << cache.Translations() << '\n';
+}
+
+TEST_CASE("Intermediate vertices and evaluation stages reject incompatible specialization facts") {
+    const HostCaps caps{.tessellation = true, .max_feedback_stride = 512};
+    const auto code = std::as_bytes(std::span(kVertex));
+    PipelineFacts facts{.last_pre_raster = false};
+    const auto vertex = [&] {
+        return Translate({GuestIsa::Maxwell, Stage::Vertex, code, kVertexHeader, facts, caps});
+    };
+    std::swap(facts.viewport_swizzle[0], facts.viewport_swizzle[1]);
+    CHECK_FALSE(vertex());
+    facts.viewport_swizzle = kIdentitySwizzle;
+    facts.feedback = FeedbackLayout{12, {28, 29, 30}};
+    CHECK_FALSE(vertex());
+    facts = {};
+    const auto evaluation = [&] {
+        return Translate(
+            {GuestIsa::Maxwell, Stage::TessEvaluation, code, std::array<u32, 20>{0xc61}, facts, caps});
+    };
+    CHECK_FALSE(evaluation());
+    facts.tessellation = Tessellation{TessDomain::Triangles, TessSpacing::Equal, TessOutput::Points};
+    CHECK_FALSE(evaluation());
+    facts.tessellation->output = TessOutput::Lines;
+    CHECK_FALSE(evaluation());
+    facts.tessellation->domain = TessDomain::Isolines;
+    CHECK_FALSE(evaluation());
+    facts.tessellation->domain = TessDomain::Triangles;
+    facts.tessellation->output = TessOutput::Clockwise;
+    facts.last_pre_raster = false;
+    CHECK_FALSE(evaluation());
+    facts.last_pre_raster = true;
+    facts.integer_targets = 1;
+    CHECK_FALSE(evaluation());
+}
+
 TEST_CASE("Vertex feedback variants retain their stride and component order on restart", "[.feedback]") {
     ShaderCache cache("cache", "state");
     const auto key =

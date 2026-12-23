@@ -39,7 +39,7 @@ std::optional<i32> HandleSlot(shader::ConstantLocation location) {
 }
 
 std::optional<Descriptor> LowerBinding(shader::Resource& resource, i32 stage) {
-    if (resource.set != static_cast<u32>(stage)) {
+    if (resource.set != (stage == kEvaluationStage ? 3u : static_cast<u32>(stage))) {
         return {};
     }
     if (const auto* auxiliary = std::get_if<shader::Auxiliary>(&resource.source)) {
@@ -105,7 +105,10 @@ std::optional<GraphicsModule> Compile(const ProgramStage& stage, shader::HostCap
     }
     GraphicsModule module{std::move(*translated), {}};
     for (auto& resource : module.translated.resources) {
-        const auto descriptor = LowerBinding(resource, stage.stage == shader::Stage::Vertex ? 0 : 1);
+        const auto descriptor =
+            LowerBinding(resource, stage.stage == shader::Stage::Vertex     ? 0
+                                   : stage.stage == shader::Stage::Fragment ? 1
+                                                                            : kEvaluationStage);
         if (!descriptor) {
             return {};
         }
@@ -123,9 +126,9 @@ ShaderHash Intern(std::unordered_map<ShaderHash, GraphicsModule>& modules, Graph
         const auto [it, added] = modules.try_emplace(ShaderHash{hash}, std::move(module));
         const auto& saved = it->second;
         if (added || (saved.translated.spirv == module.translated.spirv && saved.layout == module.layout &&
-                      bool(saved.vertex) == bool(module.vertex) &&
-                      (!saved.vertex || (saved.vertex->caps == module.vertex->caps &&
-                                         saved.vertex->source == module.vertex->source)))) {
+                      bool(saved.pre_raster) == bool(module.pre_raster) &&
+                      (!saved.pre_raster || (saved.pre_raster->caps == module.pre_raster->caps &&
+                                             saved.pre_raster->source == module.pre_raster->source)))) {
             return it->first;
         }
     }
@@ -134,7 +137,7 @@ ShaderHash Intern(std::unordered_map<ShaderHash, GraphicsModule>& modules, Graph
 } // namespace
 
 std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
-    if (stages < 1 || stages > 3) {
+    if (stages < 1 || (static_cast<u32>(stages) & ~kGraphicsStageMask)) {
         return std::unexpected(Error::Unsupported);
     }
     BindProgram bind{static_cast<u32>(stages)};
@@ -162,8 +165,8 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
             if (!module) {
                 return std::unexpected(Error::Unsupported);
             }
-            if (stage.stage == shader::Stage::Vertex) {
-                module->vertex = std::make_unique<VertexVariants>(stage, *caps);
+            if (stage.stage != shader::Stage::Fragment) {
+                module->pre_raster = std::make_unique<PreRasterVariants>(stage, *caps);
             }
             stage.translated = Intern(modules_, std::move(*module));
         }
@@ -175,30 +178,39 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
     return bind;
 }
 
-std::optional<ShaderHash> Guest::SpecializeVertex(ShaderHash base, shader::ViewportSwizzle axes) {
-    auto& vertex = *modules_.at(base).vertex;
-    if (const auto it = vertex.variants.find(axes); it != vertex.variants.end()) {
+std::optional<ShaderHash> Guest::SpecializePreRaster(ShaderHash base, shader::ViewportSwizzle axes,
+                                                     bool last) {
+    auto& stage = *modules_.at(base).pre_raster;
+    const auto key = std::pair{axes, last};
+    if (const auto it = stage.variants.find(key); it != stage.variants.end()) {
         return it->second;
     }
-    auto module = Compile(vertex.source, vertex.caps, {.viewport_swizzle = axes});
+    auto module = Compile(stage.source, stage.caps, {.viewport_swizzle = axes, .last_pre_raster = last});
     if (!module) {
         return {};
     }
     const auto hash = Intern(modules_, std::move(*module));
-    vertex.variants.emplace(axes, hash);
+    stage.variants.emplace(key, hash);
     return hash;
 }
 
-std::optional<ProgramKey> Guest::RegisterGraphics(GraphicsPair pair) {
-    if (const auto it = graphics_.find(pair); it != graphics_.end()) {
+std::optional<ProgramKey> Guest::RegisterGraphics(const GraphicsShaders& shaders) {
+    if (const auto it = graphics_.find(shaders); it != graphics_.end()) {
         return it->second;
     }
     const ProgramKey key{(u64{1} << 63) | graphics_.size()};
-    if (!renderer_.RegisterGraphics({key, pair}, modules_.at(pair[0]).translated,
-                                    modules_.at(pair[1]).translated, kGraphicsPushBytes)) {
+    const auto hashes = Hashes(shaders);
+    const auto& vertex = modules_.at(hashes.front()).translated;
+    const auto& fragment = modules_.at(hashes.back()).translated;
+    const Program program{key, hashes};
+    const auto registered =
+        hashes.size() == 2 ? renderer_.RegisterGraphics(program, vertex, fragment, kGraphicsPushBytes)
+                           : renderer_.RegisterPatches(program, vertex, modules_.at(hashes[1]).translated,
+                                                       fragment, kGraphicsPushBytes);
+    if (!registered) {
         return {};
     }
-    graphics_.emplace(pair, key);
+    graphics_.emplace(shaders, key);
     return key;
 }
 
