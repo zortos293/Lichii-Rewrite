@@ -37,6 +37,8 @@ struct Options {
     u32 timeout_ms = 10000;
     bool local = false;
     Simulation simulation = Simulation::None;
+
+    bool RunGuest() const { return !frames && simulation == Simulation::None; }
 };
 
 bool Positive(std::string_view s, u32& value) {
@@ -130,11 +132,12 @@ bool Start(const Options& options, Result& result, const ToFrontend& event, cons
         return false;
     }
     result.real = reply->json == headless::kReal;
-    if (!result.real && !options.frames && options.simulation == Simulation::None) {
-        std::println(stderr, "--until-exit requires a real guest core; this build has the fake core");
+    if (result.real != options.RunGuest()) {
+        std::println(stderr, "The worker did not select the requested backend");
         return false;
     }
-    if (options.simulation != Simulation::None && result.real) {
+    if (result.real && !options.settings.empty()) {
+        std::println(stderr, "The guest backend does not support --set");
         return false;
     }
     if (!options.sdmc.empty()) {
@@ -170,9 +173,8 @@ int Run(const Options& options, Result& result) {
         const auto bytes = Encode(command);
         return bytes && (*client)->Send(*bytes) == LX_OK;
     };
-    const bool guest = !options.frames && options.simulation == Simulation::None;
-    bool failed =
-        !send(DebugRequest{headless::kRequest, guest ? headless::kSelectGuest : headless::kIdentify});
+    const auto method = options.RunGuest() ? headless::kSelectGuest : headless::kIdentify;
+    bool failed = !send(DebugRequest{headless::kRequest, method});
     bool booted = false;
     bool fatal_error = false;
     bool ended = false;
