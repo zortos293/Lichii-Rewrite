@@ -90,7 +90,15 @@ struct Builder {
                 (descriptor.written && descriptor.slot.kind != ResourceKind::Storage)) {
                 return std::unexpected(MissingResource);
             }
-            const auto& pin = it->second;
+            if (const auto* bind = std::get_if<BindBuffer>(&it->second)) {
+                const auto range = Buffer(bind->address, bind->size);
+                if (!range) {
+                    return std::unexpected(range.error());
+                }
+                bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, range->value});
+                continue;
+            }
+            const auto& pin = std::get<BoundResource>(it->second);
             batch.leases.push_back(pin.owner);
             std::visit(
                 [&](const auto& value) {
@@ -115,7 +123,11 @@ struct Builder {
         if (!range) {
             return std::unexpected(range.error());
         }
-        queue.slots[slot] = {range->value, std::move(range->owner)};
+        if (resources.IsVirtual(bind.address, bind.size)) {
+            queue.slots[slot] = bind;
+        } else {
+            queue.slots[slot] = BoundResource{range->value, std::move(range->owner)};
+        }
         return {};
     }
 
@@ -127,7 +139,8 @@ struct Builder {
         if (!texture || !texture->owner) {
             return std::unexpected(MissingResource);
         }
-        queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = {texture->value, texture->owner};
+        queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] =
+            BoundResource{texture->value, texture->owner};
         batch.leases.push_back(std::move(texture->owner));
         return {};
     }

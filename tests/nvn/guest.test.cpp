@@ -62,11 +62,15 @@ struct Trace final : Renderer, Mappings {
     void WillRead(GuestRange) override { FAIL(); }
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
+    std::vector<BufferRange> draw_buffers;
     void Draw(const DrawState& state, const DrawCall&) override {
         REQUIRE(state.colors.size() == 1);
         REQUIRE(state.colors.front());
         REQUIRE(state.viewports.size() == 1);
         draws.emplace_back(state.colors[0]->image.storage, state.viewports[0]);
+        for (const auto& binding : state.bindings.resources) {
+            draw_buffers.push_back(std::get<BufferRange>(binding.resource));
+        }
     }
     void Dispatch(const DispatchState&) override { FAIL(); }
     void Copy(const CopyCall& call) override {
@@ -2641,6 +2645,85 @@ TEST_CASE("A64 copy commands refuse invalid images, flags, overlap and unmapped 
     m.Drain();
     CHECK(m.trace.copies.empty());
     CHECK(m.trace.signals == 0);
+}
+
+TEST_CASE("Persistent buffer bindings follow virtual pages only on subsequent submissions") {
+    Machine m;
+    constexpr u64 page = 0x10000, a = kPool + 0x200, b = a + 0x200, virt = b + 0x200;
+    constexpr u64 other = 0x100000;
+    m.trace.pool_spacing = page;
+    CreateTargets(m);
+    const auto pool = [&](u64 object, u64 data, u64 flags) {
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, data, page});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {object, kBuilder}) == 1);
+    };
+    const auto map = [&](u64 physical) {
+        const std::array<u64, 5> request{physical, 0, 0, page, 0};
+        std::memcpy(m.arena->Base() + kBuilder, request.data(), sizeof(request));
+        REQUIRE(m.Call("nvnMemoryPoolMapVirtual", {virt, 1, kBuilder}) == 1);
+    };
+    constexpr std::array layout{Descriptor{{ResourceKind::Uniform, 0, 1}, 0, 1},
+                                Descriptor{{ResourceKind::Storage, 0, 2}, 0, 2}};
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}, layout};
+    const auto draw = [&](u64 address = 0) {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        if (address) {
+            std::memcpy(m.arena->Base() + kBuilder, &kFirst, sizeof(kFirst));
+            m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+            m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+            m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 0, 1, address + 256, 32});
+            m.Call("nvnCommandBufferBindStorageBuffer", {kCommand, 0, 2, address + 512, 16});
+        }
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+        m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    };
+    SECTION("Remap and unmap do not redirect already submitted draws") {
+        REQUIRE(m.arena->Map(other, page, T::Normal, P::ReadWrite).Ok());
+        pool(a, kReadStorage, 0x10a);
+        pool(b, other, 0x10a);
+        pool(virt, 0, 0x221);
+        map(a);
+        draw(m.Call("nvnMemoryPoolGetBufferAddress", {virt}));
+        REQUIRE_FALSE(m.error);
+        map(b);
+        draw();
+        REQUIRE_FALSE(m.error);
+        map(0);
+        draw();
+        CHECK(m.error == Error::Unsupported);
+        m.Call("nvnMemoryPoolFinalize", {a});
+        m.Call("nvnMemoryPoolFinalize", {b});
+        CHECK_FALSE(m.arena->Unmap(kReadStorage, page).Ok());
+        CHECK_FALSE(m.arena->Unmap(other, page).Ok());
+        m.Drain();
+        CHECK(m.trace.draw_buffers == std::vector<BufferRange>{{PoolId{2}, 256, 32, 1},
+                                                               {PoolId{2}, 512, 16, 1},
+                                                               {PoolId{3}, 256, 32, 1},
+                                                               {PoolId{3}, 512, 16, 1}});
+        CHECK(m.arena->Unmap(kReadStorage, page).Ok());
+        CHECK(m.arena->Unmap(other, page).Ok());
+    }
+    SECTION("Direct bindings retain their queue lease until close") {
+        pool(a, kReadStorage, 0x22);
+        draw(m.Call("nvnMemoryPoolGetBufferAddress", {a}));
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        m.Call("nvnMemoryPoolFinalize", {a});
+        draw();
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.draw_buffers.size() == 4);
+        CHECK(m.trace.draw_buffers[0] == m.trace.draw_buffers[2]);
+        CHECK(m.trace.draw_buffers[1] == m.trace.draw_buffers[3]);
+        CHECK_FALSE(m.arena->Unmap(kReadStorage, page).Ok());
+        m.Call("nvnQueueFinalize", {kQueue});
+        CHECK(m.arena->Unmap(kReadStorage, page).Ok());
+    }
 }
 
 TEST_CASE("Recorded draw state persists per queue and a rejected list cannot replace it") {

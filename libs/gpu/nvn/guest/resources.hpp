@@ -35,6 +35,7 @@ public:
     [[nodiscard]] bool MapVirtual(PoolId id, u64 offset, u64 size, const Pool* physical, u64 source);
     [[nodiscard]] std::optional<Pinned<ShaderRange>> Shader(u64 address, u64 size);
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;
+    [[nodiscard]] bool IsVirtual(u64 address, u64 size) const override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
     [[nodiscard]] std::optional<Pinned<SampledImage>> Texture(u64) override { return {}; }
     [[nodiscard]] bool Failed() const { return failed_; }

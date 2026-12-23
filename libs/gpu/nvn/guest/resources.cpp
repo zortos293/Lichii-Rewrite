@@ -127,6 +127,11 @@ std::optional<Pinned<ShaderRange>> MappedResources::Shader(u64 address, u64 size
     return Pinned<ShaderRange>{{it->second.pool, pin->value}, std::move(pin->owner)};
 }
 
+bool MappedResources::IsVirtual(u64 address, u64 size) const {
+    const auto it = Find(address, size);
+    return it != pools_.end() && it->second.pool.Virtual();
+}
+
 std::optional<Pinned<BufferRange>> MappedResources::Buffer(u64 address, u64 size) {
     const auto it = Find(address, size);
     if (it == pools_.end()) {
