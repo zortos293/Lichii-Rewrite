@@ -219,6 +219,28 @@ Result Textures::Execute(const Binding& args, const Recorder& recorder) {
             } else if constexpr (fn == TextureGetSwizzle) {
                 return Outputs(memory_, {args.r.address, args.g.address, args.b.address, args.a.address},
                                texture->builder.swizzle, false, true);
+            } else if constexpr (fn == TextureGetNvRmSurfaceNVX || requires { args.region; }) {
+                const auto* pool = recorder.FindPool(texture->builder.pool);
+                if (!pool || pool->id != texture->builder.pool_id) {
+                    return std::unexpected(Error::InvalidObject);
+                }
+                if constexpr (fn == TextureGetNvRmSurfaceNVX) {
+                    return NvRmSurface(*texture, *pool, args.surface.address);
+                } else {
+                    u64 data{};
+                    i64 row{}, slice{};
+                    if constexpr (requires { args.src; }) {
+                        data = args.src.address;
+                    } else if constexpr (requires { args.dst; }) {
+                        data = args.dst.address;
+                    }
+                    if constexpr (requires { args.row; }) {
+                        row = args.row;
+                        slice = args.image;
+                    }
+                    return Texels(fn, *pool, args.t.address, args.v.address, args.region.address, data, row,
+                                  slice);
+                }
             }
             b = texture->builder;
         } else {
@@ -483,6 +505,8 @@ Result Textures::Invoke(Function fn, Frame<u64>& frame, const Recorder& recorder
         return route(a64::TextureCompare{});
     case TextureFinalize:
         return route(a64::TextureFinalize{});
+    case TextureFlushTexels:
+        return route(a64::TextureFlushTexels{});
     case TextureGetDepth:
         return route(a64::TextureGetDepth{});
     case TextureGetDepthStencilMode:
@@ -499,6 +523,8 @@ Result Textures::Invoke(Function fn, Frame<u64>& frame, const Recorder& recorder
         return route(a64::TextureGetMemoryOffset{});
     case TextureGetMemoryPool:
         return route(a64::TextureGetMemoryPool{});
+    case TextureGetNvRmSurfaceNVX:
+        return route(a64::TextureGetNvRmSurfaceNVX{});
     case TextureGetRawStorageClass:
         return route(a64::TextureGetRawStorageClass{});
     case TextureGetSamples:
@@ -523,6 +549,16 @@ Result Textures::Invoke(Function fn, Frame<u64>& frame, const Recorder& recorder
         return route(a64::TextureGetWidth{});
     case TextureGetZCullStorageSize:
         return route(a64::TextureGetZCullStorageSize{});
+    case TextureInvalidateTexels:
+        return route(a64::TextureInvalidateTexels{});
+    case TextureReadTexels:
+        return route(a64::TextureReadTexels{});
+    case TextureReadTexelsStrided:
+        return route(a64::TextureReadTexelsStrided{});
+    case TextureWriteTexels:
+        return route(a64::TextureWriteTexels{});
+    case TextureWriteTexelsStrided:
+        return route(a64::TextureWriteTexelsStrided{});
     case TextureViewCompare:
         return route(a64::TextureViewCompare{});
     case TextureViewGetDepthStencilMode:

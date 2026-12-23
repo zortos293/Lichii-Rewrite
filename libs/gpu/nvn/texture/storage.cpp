@@ -179,8 +179,8 @@ std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view)
         return std::unexpected(selection.error());
     }
     const auto target = texture->builder.target;
-    if (selection->layer_count != 1 || image.extent.depth != 1 ||
-        (v->Has(TextureView::kTarget) && v->target != target && !(target == k2DArray && v->target == k2D)) ||
+    if ((v->Has(TextureView::kTarget) && v->target != target &&
+         !(target == k2DArray && v->target == k2D && selection->layer_count == 1)) ||
         (v->Has(TextureView::kMode) && (v->set >> 6) != 0)) {
         return std::unexpected(Error::Unsupported);
     }
@@ -193,11 +193,15 @@ std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view)
         image.format = format;
     }
     image.storage.offset += selection->offset;
-    image.storage.size = selection->size;
+    image.storage.size = selection->size + (selection->layer_count - 1) * image.layer_stride;
     image.extent.width = std::max(1u, image.extent.width >> selection->mip);
     image.extent.height = std::max(1u, image.extent.height >> selection->mip);
-    image.levels = image.layers = 1;
-    image.layer_stride = 0;
+    image.extent.depth = std::max(1u, image.extent.depth >> selection->mip);
+    image.levels = 1;
+    image.layers = selection->layer_count;
+    if (image.layers == 1) {
+        image.layer_stride = 0;
+    }
     return surface;
 }
 

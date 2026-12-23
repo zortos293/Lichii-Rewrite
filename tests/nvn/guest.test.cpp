@@ -2458,6 +2458,120 @@ TEST_CASE("A64 image regions use the selected mip's extent and effective format"
     CHECK(m.Image(kSecond)->value.levels == 3);
 }
 
+TEST_CASE("A64 NvRm surfaces describe the first level, not the entire allocation") {
+    Machine m;
+    CreateTargets(m);
+    constexpr auto out = kBuilder + 0x100;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 16, 16});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 3});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    std::memset(m.arena->Base() + out, 0xee, 0x60);
+    m.Call("nvnTextureGetNvRmSurfaceNVX", {kSecond, 0, out});
+    constexpr std::array<u32, 22> words{16,   16, 0x00532120, 2, 3, 64,         0,   4096,
+                                        0xfe, 1,  0,          0, 0, 0x80000000, 1024};
+    CHECK(m.arena->Read<std::array<u32, 22>>(out) == words);
+    CHECK(m.arena->Read<u64>(out + 0x58) == 0xeeeeeeeeeeeeeeee);
+    const auto get = m.Lookup("nvnTextureGetNvRmSurfaceNVX");
+    m.Run(get, {kSecond, 0, kStack - 0x50});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(get, {kSecond, 0, out});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE("A64 API 55.15 reports pitched BGRA8 storage and writes bytes without channel conversion") {
+    Machine m{nullptr, 15};
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x10});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x9a});
+    m.Call("nvnTextureBuilderSetStride", {kBuilder, 64});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    constexpr auto out = kBuilder + 128;
+    m.Call("nvnTextureGetNvRmSurfaceNVX", {kSecond, 0, out});
+    CHECK(m.arena->Read<u64>(out + 8) == 0x201a22120);
+    CHECK(m.arena->Read<u32>(out + 16) == 1);
+    CHECK(m.arena->Read<u32>(out + 20) == 64);
+    CHECK(m.arena->Read<u64>(out + 56) == 384);
+    REQUIRE(m.arena->Write(out, std::array<i32, 6>{7, 4, 0, 1, 2, 1}));
+    REQUIRE(m.arena->Write(kReadStorage, u64{0x1020304050607080}));
+    m.Call("nvnTextureWriteTexels", {kSecond, 0, out, kReadStorage});
+    CHECK(m.arena->Read<u32>(kStorage + 4096 + 284) == 0x50607080);
+    CHECK(m.arena->Read<u32>(kStorage + 4096 + 288) == 0);
+    CHECK(m.arena->Read<u32>(kStorage + 4096 + 348) == 0x10203040);
+}
+
+TEST_CASE("A64 strided texels use the selected mip, layer stride and only the addressed bytes") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetSize3D", {kBuilder, 32, 32, 3});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 2});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    constexpr auto view = kBuilder + 128, region = view + 16;
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetLevels", {view, 1, 1});
+    m.Call("nvnTextureViewSetLayers", {view, 1, 2});
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{3, 7, 0, 6, 2, 2}));
+    constexpr auto src = kReadStorage, dst = kStack - 172;
+    auto* bytes = m.arena->Base();
+    std::memset(bytes + kStorage, 0xcd, 0x5000);
+    std::memset(bytes + dst, 0xa5, 172);
+    for (u32 i = 0; i < 156; ++i) {
+        bytes[src + i] = static_cast<u8>(i);
+    }
+    m.Call("nvnTextureWriteTexelsStrided", {kFirst, view, region, src, 32, 100});
+    m.Call("nvnTextureFlushTexels", {kFirst, view, region});
+    m.Call("nvnTextureInvalidateTexels", {kFirst, view, region});
+    m.Call("nvnTextureReadTexelsStrided", {kFirst, view, region, dst, 40, 108});
+    for (u32 i = 0; i < 172; ++i) {
+        const auto y = i % 108 / 40, x = i % 108 % 40;
+        CHECK(bytes[dst + i] == (y < 2 && x < 24 ? i / 108 * 100 + y * 32 + x : 0xa5));
+    }
+    for (u32 layer = 0; layer < 3; ++layer) {
+        const auto base = kStorage + layer * 6144 + 4096;
+        CHECK(bytes[base + 12 + 208] == (layer ? (layer - 1) * 100 : 0xcd));
+        CHECK(bytes[base + 512 + 12] == (layer ? (layer - 1) * 100 + 32 : 0xcd));
+        CHECK(bytes[base + 512 + 11] == 0xcd);
+        CHECK(bytes[base - 1] == 0xcd);
+    }
+}
+
+TEST_CASE("A64 texel transfers reject invalid ranges before copying any bytes") {
+    Machine m;
+    CreateTargets(m);
+    constexpr auto region = kBuilder + 128;
+    const auto write = m.Lookup("nvnTextureWriteTexelsStrided");
+    const auto read = m.Lookup("nvnTextureReadTexels");
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    std::memset(m.arena->Base() + kStorage, 0xc5, 512);
+    for (const u64 stride : std::array<u64, 3>{31, ~u64{}, 1ull << 62}) {
+        m.Run(write, {kFirst, 0, region, kReadStorage, stride});
+        CHECK(m.error == Error::InvalidState);
+    }
+    m.Run(write, {kFirst, 0, region, kStack - 191});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(read, {kFirst, 0, region, kCode});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(read, {kFirst, 0, region, kStorage + 4});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 1, 8, 6, 1}));
+    m.Run(write, {kFirst, 0, region, kReadStorage});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureFlushTexels"), {kFirst, 0, region});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureInvalidateTexels"), {kFirst, 0, kStack - 20});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(read, {kFirst, 0, region, kReadStorage});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(std::ranges::all_of(std::span{m.arena->Base() + kStorage, 512}, [](u8 b) { return b == 0xc5; }));
+}
+
 TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments before recording") {
     Machine m;
     CreateTargets(m);

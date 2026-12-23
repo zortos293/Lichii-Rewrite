@@ -9,6 +9,7 @@ struct BufferRows {
     BufferRange buffer;
     u64 pitch;
     bool mirror_y;
+    u32 z;
 };
 
 class Target {
