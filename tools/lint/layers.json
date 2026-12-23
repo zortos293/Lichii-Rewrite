@@ -25,6 +25,7 @@
     "gpu/draw_state": [],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
     "gpu/shader": ["gpu/shader"],
+    "gpu/shader/snx": ["gpu/shader", "host/persistence"],
     "gpu/memory": ["cpu/fault", "gpu/draw_state", "gpu/memory/protection"],
     "gpu/memory/protection": [],
     "gpu/media": ["gpu", "gpu/memory"],
@@ -57,7 +58,7 @@
     },
     "PicoSHA2": {
       "headers": "^picosha2\\.h$",
-      "allowed": ["os/fs/container", "mods", "cpu/aot", "os/loader"]
+      "allowed": ["os/fs/container", "mods", "cpu/aot", "os/loader", "gpu/shader/snx"]
     },
     "LZ4": {
       "headers": "^lz4\\.h$",

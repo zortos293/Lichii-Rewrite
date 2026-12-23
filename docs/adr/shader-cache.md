@@ -3,9 +3,9 @@
 Date: 2026-12-23
 
 The [translation contract](gpu-contracts.md) stays independent of the backend. The ScarletNX
-adapter provides a session-local `ShaderCache` in `gpu/shader/snx/cache.hpp`. Give it one
-owner, or serialize access. The cache retains its sources and variants until destruction.
-It does not write guest code to disk.
+adapter provides `ShaderCache` in `gpu/shader/snx/cache.hpp`. Give it one owner, or
+serialize access. The cache retains its sources and variants until destruction. The default
+constructor keeps everything in memory.
 
 1. Call `Intern` when installing a program. Keep the returned `ShaderKey` for that cache.
    It covers the pinned translator revision, ISA, stage, header and code. The cache owns the
@@ -26,6 +26,38 @@ of a constant reader and the words the translator asked for. An unreadable word 
 it can end a branch table. A lookup samples each location at most once, even when it compares
 several variants before translating. The reader must expose a consistent view during a call.
 Sampler reads at draw time do not invalidate a translation.
+
+## Reuse across launches
+
+Construct `ShaderCache shaders(cache_directory, trusted_state)` before the first draw. Pass two
+existing, separate, private directories for this title. The host must control both directories
+and their parents. Keep the state directory outside the cache tree and both outside any guest
+mount, mod, download or sync folder. Never import a snapshot or receipt. If the host cannot
+provide those guarantees, use the default constructor.
+
+The constructor locks both files for the session. An unavailable or busy store falls back to
+memory. `shaders.cache` contains guest code, headers, constant dependencies, specialization
+facts, host features, SPIR-V and resource layouts. Treat it as private game data.
+`shaders.sha256` in trusted state holds the digest of the last snapshot the host published.
+The loader checks this receipt **before** parsing the snapshot. A digest cannot authenticate
+a replacement if an attacker can write both directories.
+
+The revision covers the pinned translator and the adapter, contract and serialization sources.
+A missing, corrupt or incompatible snapshot is a miss. Reinstall the current guest bytes with
+`Intern`; a saved key alone cannot activate a module. `Discover` and `Specialize` check restored
+variants just like live variants. Pass the same stage's actual `HostCaps` to specialization and
+pipeline import. Use the returned module and its resource layout together.
+
+Destroy the cache after its borrowers stop. If the session translated new variants, destruction
+publishes a new snapshot and then its receipt, each by atomic replacement. An interruption
+between them leaves a mismatch, so the next launch translates normally. Neither a draw nor a
+lookup does file I/O. The snapshot keeps successful variants used this session, up to 16 MiB
+and 2,048 variants. It skips records over 1 MiB of code, 4 MiB of SPIR-V, 4,096 constant reads
+or 256 resources. These limits do not evict live pointers.
+
+`Translations()` counts calls to the guest translator, including refusals. To check two fresh
+processes, run `ctest --preset linux -V -R tests/gpu/shader_restart`. The test uses synthetic
+programs and validates SPIR-V. It neither creates Vulkan pipelines nor measures driver work.
 
 ## Limits
 

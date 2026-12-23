@@ -76,9 +76,10 @@ ShaderKey ShaderCache::Intern(GuestIsa isa, Stage stage, std::span<const std::by
                 key, Source{isa, stage, {code.begin(), code.end()}, {header.begin(), header.end()}, {}});
             return key;
         }
-        const auto& source = it->second;
+        auto& source = it->second;
         if (source.isa == isa && source.stage == stage && std::ranges::equal(source.header, header) &&
             std::ranges::equal(source.code, code)) {
+            source.installed = true;
             return key;
         }
     }
@@ -94,7 +95,7 @@ ShaderCache::Result ShaderCache::Discover(ShaderKey key, PipelineFacts facts, Ho
 ShaderCache::Result ShaderCache::Specialize(ShaderKey key, const PipelineFacts& facts, const HostCaps& caps,
                                             const ConstantReader& read) {
     const auto it = sources.find(key);
-    if (it == sources.end()) {
+    if (it == sources.end() || !it->second.installed) {
         return std::unexpected(Refusal{"program", 0, "unknown shader key"});
     }
     auto& source = it->second;
@@ -106,7 +107,7 @@ ShaderCache::Result ShaderCache::Specialize(ShaderKey key, const PipelineFacts& 
         }
         return word->second;
     };
-    for (const auto& variant : source.variants) {
+    for (auto& variant : source.variants) {
         if (variant.facts != facts || variant.caps != caps || variant.has_reader != bool(read)) {
             continue;
         }
@@ -114,6 +115,7 @@ ShaderCache::Result ShaderCache::Specialize(ShaderKey key, const PipelineFacts& 
                 const auto& [location, value] = entry;
                 return sample(location.first, location.second) == value;
             })) {
+            variant.used = true;
             return &variant.shader;
         }
     }
@@ -126,12 +128,14 @@ ShaderCache::Result ShaderCache::Specialize(ShaderKey key, const PipelineFacts& 
             return value;
         };
     }
+    ++translations;
     auto result = Translate(request);
     if (!result) {
         return std::unexpected(std::move(result.error()));
     }
     const auto& variant = source.variants.emplace_back(
         Variant{facts, caps, bool(read), std::move(dependencies), CachedShader(std::move(*result))});
+    dirty = true;
     return &variant.shader;
 }
 
