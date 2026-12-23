@@ -129,4 +129,44 @@ TEST_CASE("A different startup patch invalidates the previous launch's cached co
     CHECK(std::filesystem::file_size(path / "jit.cache") > 0);
     std::filesystem::remove_all(path);
 }
+
+TEST_CASE("An external tail branch polls before executing its target", "[cpu]") {
+    constexpr i32 kGap = 0x200000;
+    GuestMemory memory;
+    memory.Commit(kBase, 0x4000);
+    memory.Commit(kBase + kGap, 0x4000);
+    memory.Write(kBase, {Movz(1, 9), Svc(0)});
+    memory.Write(kBase + kGap, {ReadCounter(0), Branch(-kGap / 4 - 1)});
+    const std::array modules{cpu::CodeImage{kBase, 0x4000, {}}, cpu::CodeImage{kBase + kGap, 0x4000, {}}};
+    auto process = cpu::Process::Create({cpu::Model::CortexA57, cpu::Isa::A64, memory.arena(), modules});
+    REQUIRE(process);
+    ScriptedHost host;
+    const auto thread = (*process)->NewThread(host);
+    cpu::Registers r{.pc = kBase};
+    thread->Run(r);
+    REQUIRE(r.x[1] == 9);
+    host.ticks = [&] {
+        thread->RequestPoll();
+        return 42;
+    };
+    host.poll = [](cpu::Registers&) { return cpu::Next::Exit; };
+    r = {.pc = kBase + kGap};
+    thread->Run(r);
+    CHECK(host.polls == 1);
+    CHECK(r.pc == kBase);
+    CHECK(r.x[0] == 42);
+    CHECK(r.x[1] == 0);
+}
+
+TEST_CASE("ISB sees a patch to the current function", "[cpu]") {
+    Program program;
+    constexpr u32 kDsb = 0xd5033f9f;
+    constexpr u32 kIsb = 0xd5033fdf;
+    program.memory.Write(kBase, {Store(1, 2), InvalidateLine(2), kDsb, kIsb, Movz(0, 1), Svc(0)});
+    program.Create(cpu::Model::CortexA57);
+    cpu::Registers r{.x = {0, u64{Svc(0)} << 32 | Movz(0, 42), kBase + 16}, .pc = kBase};
+    program.process->NewThread(program.host)->Run(r);
+    REQUIRE_FALSE(program.host.exception);
+    CHECK(r.x[0] == 42);
+}
 } // namespace lichii::test

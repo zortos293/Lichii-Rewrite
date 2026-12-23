@@ -230,6 +230,10 @@ static void on_breakpoint(CPU* cpu, uint64_t pc, uint32_t immediate) {
 static void on_miss(CPU* cpu, uint64_t pc) {
     LxSnxThread* thread = cpu->thread;
     SnxJitService* jit = thread->code->jit;
+    if (atomic_load_explicit(&cpu->poll, memory_order_relaxed)) {
+        cpu->pc = pc;
+        longjmp(thread->loop, JUMP_RESUME);
+    }
     if (pc % 4)
         raise_exception(cpu, LX_SNX_NO_CODE, pc, 0);
     const GuestFn function = snx_jit_wait(jit, pc);

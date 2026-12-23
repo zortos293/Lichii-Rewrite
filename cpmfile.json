@@ -15,6 +15,7 @@
       "cmake/scarletnx/confine.patch",
       "cmake/scarletnx/ordering.patch",
       "cmake/scarletnx/ounce.patch",
+      "cmake/scarletnx/dispatch.patch",
       "cmake/scarletnx/library-only.patch"
     ]
   },
