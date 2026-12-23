@@ -1,0 +1,121 @@
+#include "gpu/shader/snx/module.hpp"
+
+#include <algorithm>
+#include <set>
+#include <utility>
+
+namespace lichii::gpu::shader {
+namespace {
+
+// SPIR-V 1.6, sections 3.7, 3.20, 3.31 and 3.49.
+enum class Op : u16 {
+    Capability = 17,
+    Image = 25,
+    Pointer = 32,
+    Function = 54,
+    Variable = 59,
+    Load = 61,
+    Decorate = 71,
+    ImageRead = 98,
+    ImageWrite = 99
+};
+constexpr u32 kBinding = 33;
+constexpr u32 kDescriptorSet = 34;
+constexpr u32 kStorageBuffer = 12;
+constexpr u32 kReadWithoutFormat = 55;
+constexpr u32 kWriteWithoutFormat = 56;
+constexpr std::array<u32, 14> kFormats{0, 1, 2, 3, 4, 5, 21, 22, 23, 24, 30, 31, 32, 33};
+
+struct ImageType {
+    u32 image;
+    u32 pointer;
+};
+
+} // namespace
+
+DescriptorMap Descriptors(std::span<const u32> module) {
+    DescriptorMap result;
+    for (auto words = module.subspan(5); !words.empty(); words = words.subspan(words[0] >> 16)) {
+        const auto op = static_cast<Op>(words[0]);
+        if (op == Op::Function) {
+            break;
+        }
+        if (op == Op::Decorate && words[2] == kBinding) {
+            result[words[1]].binding = words[3];
+        } else if (op == Op::Decorate && words[2] == kDescriptorSet) {
+            result[words[1]].set = words[3];
+        } else if (op == Op::Variable && words[3] == kStorageBuffer && result.contains(words[2])) {
+            result[words[2]].storage_buffer = true;
+        }
+    }
+    return result;
+}
+
+std::optional<std::string> DeclareFormats(Translated& output, const DescriptorMap& descriptors,
+                                          const HostCaps& caps) {
+    using Shape = std::array<u32, 7>;
+    std::map<u32, Shape> images;
+    std::map<u32, u32> pointers, loads;
+    std::map<Shape, ImageType> types;
+    std::set<u32> untyped;
+    bool read = false, write = false;
+    auto& input = output.spirv;
+    std::vector<u32> result(input.begin(), input.begin() + 5);
+    result.reserve(input.size());
+    for (auto words = std::span(input).subspan(5); !words.empty(); words = words.subspan(words[0] >> 16)) {
+        auto instruction = words.first(words[0] >> 16);
+        const auto op = static_cast<Op>(words[0]);
+        if (op == Op::Capability && (words[1] == kReadWithoutFormat || words[1] == kWriteWithoutFormat)) {
+            continue;
+        }
+        if (op == Op::Image && words[7] == 2) {
+            std::copy_n(words.begin() + 2, 7, images[words[1]].begin());
+            continue;
+        }
+        if (op == Op::Pointer && images.contains(words[3])) {
+            pointers[words[1]] = words[3];
+            continue;
+        }
+        if (op == Op::Variable && pointers.contains(words[1])) {
+            auto shape = images.at(pointers.at(words[1]));
+            shape.back() = kFormats.at(std::to_underlying(descriptors.at(words[2]).format));
+            auto& type = types[shape];
+            if (!type.image) {
+                type = {result[3]++, result[3]++};
+                result.insert(result.end(), {(9u << 16) | std::to_underlying(Op::Image), type.image});
+                result.insert(result.end(), shape.begin(), shape.end());
+                result.insert(result.end(),
+                              {(4u << 16) | std::to_underlying(Op::Pointer), type.pointer, 0, type.image});
+            }
+            instruction[1] = type.pointer;
+            loads[words[2]] = type.image;
+        } else if (op == Op::Load && loads.contains(words[3])) {
+            instruction[1] = loads.at(words[3]);
+            if (descriptors.at(words[3]).format == StorageFormat::Unknown) {
+                untyped.insert(words[2]);
+            }
+        } else if (op == Op::ImageRead && untyped.contains(words[3])) {
+            read = true;
+        } else if (op == Op::ImageWrite && untyped.contains(words[1])) {
+            write = true;
+        }
+        result.insert(result.end(), instruction.begin(), instruction.end());
+    }
+    if (read && !caps.storage_read_without_format) {
+        return "SULD.P requires a bound storage format for reads";
+    }
+    if (write && !caps.storage_write_without_format) {
+        return "SUST.P requires a bound storage format for writes";
+    }
+    constexpr u32 header = (2u << 16) | std::to_underlying(Op::Capability);
+    if (read) {
+        result.insert(result.begin() + 5, {header, kReadWithoutFormat});
+    }
+    if (write) {
+        result.insert(result.begin() + 5, {header, kWriteWithoutFormat});
+    }
+    input = std::move(result);
+    return {};
+}
+
+} // namespace lichii::gpu::shader

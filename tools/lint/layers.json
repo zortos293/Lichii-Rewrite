@@ -35,8 +35,12 @@
   },
   "externals": {
     "ScarletNX": {
-      "headers": "^(scarletnx|recompiler)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
+      "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
       "allowed": ["cpu/snx", "gpu/shader/snx"]
+    },
+    "SPIRV-Tools": {
+      "headers": "^spirv-tools/",
+      "allowed": ["tests"]
     },
     "Vulkan": {
       "headers": "^(vulkan|vk_video|vma)/|^(vk_mem_alloc|volk)\\.h",
