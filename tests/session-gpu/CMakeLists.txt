@@ -28,7 +28,10 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     DEPS session/core LINK Catch2::Catch2WithMain xcb)
   add_test(NAME tests/session-gpu/window
     COMMAND xvfb-run -a -s "-noreset -screen 0 640x480x24" $<TARGET_FILE:test-session-window>)
-  set_tests_properties(tests/session-gpu/window PROPERTIES
+  add_test(NAME tests/session-gpu/window-cli
+    COMMAND xvfb-run -a -s "-noreset -screen 0 1280x720x24"
+      "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/window.py" "$<TARGET_FILE:lichii-run>")
+  set_tests_properties(tests/session-gpu/window tests/session-gpu/window-cli PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 90)
   if(LICHII_AMBERLITH_NRO)

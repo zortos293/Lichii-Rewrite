@@ -140,7 +140,7 @@ private:
     }
 
     bool Apply(const SetSurface& surface) {
-        if (configured_ ||
+        if (guest_ ||
             (pulse_ && (surface.kind == LX_SURFACE_ANDROID || surface.kind == LX_SURFACE_METAL_LAYER))) {
             return false;
         }
@@ -162,6 +162,10 @@ private:
     bool Apply(TouchInput) { return false; }
 
     bool Apply(const DebugRequest& request) {
+        if ((request.json == headless::kSelectGuest || request.json == headless::kSelectExeFs) &&
+            surface_.kind != LX_SURFACE_NONE && surface_.kind != LX_SURFACE_OWN_WINDOW) {
+            return false;
+        }
         const bool desktop_exefs = request.json == homebrew::kDesktopExeFs;
         if ((request.json == homebrew::kDesktop || (desktop_exefs && !card_)) &&
             state_ == SessionState::Idle && pulse_ && !guest_ && !fake_exit_) {
@@ -172,12 +176,12 @@ private:
         } else if (request.json == headless::kSelectExeFs && state_ == SessionState::Idle && !guest_ &&
                    !fake_exit_ && !card_) {
             configured_.emplace().options.input = GuestInput::ExeFs;
-            guest_.emplace();
+            guest_.emplace(surface_, WindowPolicy::RequireIfRequested);
             events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
         } else if (state_ == SessionState::Idle &&
                    (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
             if (request.json == headless::kSelectGuest && !guest_ && !fake_exit_) {
-                guest_.emplace();
+                guest_.emplace(surface_, WindowPolicy::RequireIfRequested);
             }
             events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
         } else if (request.id == homebrew::kRomFs && state_ == SessionState::Idle && configured_ &&

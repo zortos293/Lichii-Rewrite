@@ -167,13 +167,14 @@ def compare(actual, group):
     return int(failures != 0)
 
 
-def launch(command, out, group):
+def launch(command, out, group, *, windowed=False):
     card = out / "sdmc" / "amberlith"
     card.mkdir(parents=True)
     mode = "quick notime " + " ".join(GROUPS[group])
     (card / "mode").write_bytes((mode + "\n").encode("ascii"))
+    flags = ["--windowed"] if windowed else []
     completed = subprocess.run(
-        [*command, "--until-exit", "--sdmc", "sdmc", "--timeout-ms", "900000",
+        [*command, "--until-exit", *flags, "--sdmc", "sdmc", "--timeout-ms", "900000",
          "--result", "session.json", "amberlith.nro"],
         cwd=out, timeout=930)
     if completed.returncode:
@@ -202,6 +203,7 @@ def main():
     run = commands.add_parser("run", help="launch the pinned NRO and compare its plain IPC report")
     run.add_argument("--nro", type=Path, required=True)
     run.add_argument("--out", type=Path, help="retain the run in a new directory")
+    run.add_argument("--windowed", action="store_true", help="ask lichii-run to open a presentation window")
     run.add_argument("launcher", nargs="+", type=Path, help="lichii-run, optionally preceded by Wine")
     for command in (run, check):
         command.add_argument("--group", choices=GROUPS, default="os")
@@ -219,7 +221,8 @@ def main():
             out = args.out or Path(directory) / "run"
             out.mkdir(parents=True)
             (out / "amberlith.nro").write_bytes(nro)
-            return compare(launch([path.resolve() for path in args.launcher], out, args.group), args.group)
+            cases = launch([path.resolve() for path in args.launcher], out, args.group, windowed=args.windowed)
+            return compare(cases, args.group)
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         print(f"amberlith: {error}", file=sys.stderr)
         return 2

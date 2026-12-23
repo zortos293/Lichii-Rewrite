@@ -78,6 +78,7 @@ for mode in ([], ["--in-process"]):
         homebrew(nro, 0xd40000e1)
         guest = run(0, *mode, "--until-exit", str(nro), core="real")
         assert guest["frames"] == 0 and guest["cancelled_applets"] == 0
+        run(1, *mode, "--until-exit", "--windowed", str(nro), core="real")
         run(1, *mode, "--until-exit", "--set", "audio.volume=85", str(nro), core="real")
         run(1, *args, str(nro), core="real")
         homebrew(nro, 0xd4200000)
@@ -98,6 +99,10 @@ for mode in ([], ["--in-process"]):
 run(2, "--frames", "0", "fake input.bin", result=False)
 run(2, "--frames", "1", "--until-exit", "fake input.bin", result=False)
 run(2, "--until-exit", "--frames", "1", "fake input.bin", result=False)
+for incompatible in ([], ["--frames", "1"], ["--until-exit", "--windowed"],
+                     ["--until-exit", "--fake-exit"], ["--until-exit", "--fake-crash"],
+                     ["--until-exit", "--fake-hang"]):
+    run(2, "--windowed", *incompatible, "fake input.bin", result=False)
 run(2, "--fake-exit", "fake input.bin", result=False)
 run(2, "--sdmc", ".", "fake input.bin", result=False)
 run(2, "--set", "invalid", "fake input.bin", result=False)

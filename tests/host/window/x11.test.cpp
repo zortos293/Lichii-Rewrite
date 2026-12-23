@@ -70,6 +70,41 @@ void PollUntil(Window& window, const auto& done) {
     REQUIRE(done());
 }
 
+TEST_CASE("An owned X11 window maps on the root and asks the session to close") {
+    Frontend front;
+    bool closed = false;
+    Window window([&](WindowEvent event) { closed |= event == WindowEvent::CloseRequested; });
+    REQUIRE(window.SetSurface({LX_SURFACE_OWN_WINDOW, 320, 240, 1, 0}));
+    const auto id = std::get<XcbSurface>(window.Native()).window;
+    auto* x = front.connection;
+    const auto tree = Reply(xcb_query_tree_reply(x, xcb_query_tree(x, id), nullptr));
+    REQUIRE(tree->parent == tree->root);
+    const auto attributes =
+        Reply(xcb_get_window_attributes_reply(x, xcb_get_window_attributes(x, id), nullptr));
+    REQUIRE(attributes->map_state == XCB_MAP_STATE_VIEWABLE);
+    const u32 size[]{400, 300};
+    xcb_configure_window(x, id, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, size);
+    xcb_flush(x);
+    PollUntil(window, [&] { return window.State().width == 400 && window.State().height == 300; });
+    const auto protocols = front.Atom("WM_PROTOCOLS");
+    const auto close = front.Atom("WM_DELETE_WINDOW");
+    const auto property = Reply(
+        xcb_get_property_reply(x, xcb_get_property(x, false, id, protocols, XCB_ATOM_ATOM, 0, 1), nullptr));
+    REQUIRE(property->format == 32);
+    REQUIRE(property->value_len == 1);
+    REQUIRE(*static_cast<xcb_atom_t*>(xcb_get_property_value(property.get())) == close);
+    xcb_client_message_event_t event{};
+    event.response_type = XCB_CLIENT_MESSAGE;
+    event.format = 32;
+    event.window = id;
+    event.type = protocols;
+    event.data.data32[0] = close;
+    xcb_send_event(x, false, id, XCB_EVENT_MASK_NO_EVENT, reinterpret_cast<char*>(&event));
+    xcb_flush(x);
+    PollUntil(window, [&] { return closed; });
+    REQUIRE(std::get<XcbSurface>(window.Native()).window == id);
+}
+
 TEST_CASE("A second X connection reads back the game pattern from the embedded child") {
     Frontend front;
     Window window;
