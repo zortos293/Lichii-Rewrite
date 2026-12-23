@@ -51,11 +51,6 @@ private:
         u64 serial, pool;
         Pinned<BufferRange> storage;
     };
-    struct Sync {
-        struct Available {};
-        u64 id;
-        std::variant<std::monostate, Available, Submission> fence;
-    };
     struct Window {
         struct Slot {
             Pinned<ImageView> image;

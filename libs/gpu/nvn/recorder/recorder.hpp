@@ -63,6 +63,16 @@ struct DispatchCompute {
 struct Barrier {
     i32 bits;
 };
+struct Sync {
+    struct Available {};
+    u64 id;
+    std::variant<std::monostate, Available, Submission> fence;
+};
+struct SyncCommand {
+    enum class Kind { Fence, Wait };
+    Kind kind;
+    u64 address, id;
+};
 struct ClearDepthStencil {
     f32 depth;
     bool depth_mask;
@@ -87,7 +97,7 @@ struct Call {
 using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindTexture,
                  BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages>;
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand>;
 
 enum class Error {
     UnknownFunction,
@@ -101,6 +111,7 @@ enum class Error {
 };
 using Result = std::expected<u64, Error>;
 using ImageResolver = std::function<std::expected<Pinned<ImageView>, Error>(u64 texture, u64 view)>;
+using SyncResolver = std::function<Sync*(u64 address)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;
@@ -125,8 +136,9 @@ using Refill = std::function<void(Request)>;
 
 class Recorder {
 public:
-    explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {})
-        : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)} {}
+    explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {}, SyncResolver sync = {})
+        : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
+          sync_{std::move(sync)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -135,6 +147,7 @@ public:
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle,
                                                                       SnapshotBudget& remaining) const;
     [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
+    [[nodiscard]] Sync* FindSync(u64 address) const { return sync_ ? sync_(address) : nullptr; }
     [[nodiscard]] bool HasBuffers() const { return !buffers_.empty(); }
     void RetireLists() {
         occupied_.clear();
@@ -194,6 +207,7 @@ private:
     Pools pools_;
     Refill refill_;
     ImageResolver image_;
+    SyncResolver sync_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;

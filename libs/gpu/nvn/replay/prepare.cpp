@@ -54,7 +54,9 @@ struct Builder {
     const Inputs& inputs;
     Resources& resources;
     QueueState& queue;
+    const Recorder& recorder;
     Rendering state{};
+    Plan plan{};
     Batch batch{};
     SnapshotBudget budget{1 << 18, 64 << 20};
 
@@ -191,8 +193,9 @@ struct Builder {
     Status Record(const SetRenderTargets& targets) {
         queue.color = targets.color;
         state.color = ColorTarget{targets.color.value};
+        state.color_owner = targets.color.owner;
         state.depth.reset();
-        batch.leases.push_back(targets.color.owner);
+        state.depth_owner.reset();
         return {};
     }
 
@@ -308,7 +311,48 @@ struct Builder {
         return {};
     }
 
-    Status Expand(const Recorder& recorder, std::span<const Handle> handles) {
+    Status Split() {
+        const auto id = static_cast<u64>(batch.submission.id);
+        if (id == std::numeric_limits<u64>::max()) {
+            return std::unexpected(LimitExceeded);
+        }
+        const Submission next{batch.submission.queue, SubmissionId{id + 1}};
+        plan.batches.push_back(std::move(batch));
+        batch = {};
+        batch.submission = next;
+        batch.programs = plan.batches.back().programs;
+        return {};
+    }
+
+    Status Record(const SyncCommand& command) {
+        auto* sync = recorder.FindSync(command.address);
+        if (!sync || sync->id != command.id) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (command.kind == SyncCommand::Kind::Fence) {
+            plan.fences[sync] = batch.submission;
+            batch.fenced = true;
+            return {};
+        }
+        const auto pending = plan.fences.find(sync);
+        const auto* target =
+            pending == plan.fences.end() ? std::get_if<Submission>(&sync->fence) : &pending->second;
+        if (!target) {
+            if (std::holds_alternative<Sync::Available>(sync->fence)) {
+                return {};
+            }
+            return std::unexpected(InvalidWait);
+        }
+        if (!batch.commands.empty()) {
+            if (auto status = Split(); !status) {
+                return status;
+            }
+        }
+        batch.waits.push_back(*target);
+        return {};
+    }
+
+    Status Expand(std::span<const Handle> handles) {
         if (!budget.Charge(handles.size(), 0)) {
             return std::unexpected(LimitExceeded);
         }
@@ -359,6 +403,11 @@ struct Builder {
                     if constexpr (std::is_same_v<T, Call>) {
                         return enter(item.target);
                     } else {
+                        if (batch.fenced) {
+                            if (auto status = Split(); !status) {
+                                return status;
+                            }
+                        }
                         return Record(item);
                     }
                 },
@@ -373,10 +422,10 @@ struct Builder {
 
 } // namespace
 
-std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder& recorder,
-                                          std::span<const Handle> handles, const Inputs& inputs,
-                                          Resources& resources, QueueState& queue) {
-    Builder builder{inputs, resources, queue};
+std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& recorder,
+                                         std::span<const Handle> handles, const Inputs& inputs,
+                                         Resources& resources, QueueState& queue) {
+    Builder builder{inputs, resources, queue, recorder};
     auto& batch = builder.batch;
     batch.submission = submission;
     batch.waits.assign(inputs.waits.begin(), inputs.waits.end());
@@ -398,7 +447,8 @@ std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder&
         }
         return true;
     };
-    if (!save(batch.graphics, inputs.graphics) || !save(batch.compute, inputs.compute)) {
+    batch.programs = std::make_shared<Programs>();
+    if (!save(batch.programs->graphics, inputs.graphics) || !save(batch.programs->compute, inputs.compute)) {
         return std::unexpected(InvalidCommand);
     }
     if (inputs.depth) {
@@ -406,24 +456,25 @@ std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder&
             return std::unexpected(MissingResource);
         }
         builder.state.depth = inputs.depth->value;
-        batch.leases.push_back(inputs.depth->owner);
+        builder.state.depth_owner = inputs.depth->owner;
     }
     if (inputs.color) {
         if (!inputs.color->owner) {
             return std::unexpected(MissingResource);
         }
         builder.state.color = inputs.color->value;
-        batch.leases.push_back(inputs.color->owner);
+        builder.state.color_owner = inputs.color->owner;
     } else if (queue.color) {
         builder.state.color = ColorTarget{queue.color->value};
-        batch.leases.push_back(queue.color->owner);
+        builder.state.color_owner = queue.color->owner;
     }
     builder.state.viewport = inputs.viewport ? inputs.viewport : queue.viewport;
-    auto result = builder.Expand(recorder, handles);
+    auto result = builder.Expand(handles);
     if (!result) {
         return std::unexpected(result.error());
     }
-    return std::move(batch);
+    builder.plan.batches.push_back(std::move(batch));
+    return std::move(builder.plan);
 }
 
 } // namespace lichii::gpu::nvn::detail
