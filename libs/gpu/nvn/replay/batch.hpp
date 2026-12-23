@@ -22,7 +22,7 @@ struct QueueState {
     std::optional<FeedbackSession> feedback;
     std::optional<SetRenderTargets> targets;
     std::optional<Viewport> viewport;
-    u32 row_stride{};
+    u32 row_stride{}, image_stride{};
     std::optional<BindBlend> equations;
     std::optional<bool> blend;
     std::optional<u8> write_mask;

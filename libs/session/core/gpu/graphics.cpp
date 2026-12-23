@@ -4,6 +4,7 @@
 #include <format>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <utility>
 
 #include "base/log.hpp"
@@ -80,6 +81,14 @@ public:
     ~Owner() override { renderer_->LandWrites({}); }
 
     std::shared_ptr<os::svc::ThunkWait> Call(cpu::Registers& regs) {
+        const bool returning = regs.pc == driver_->CallbackReturn() + sizeof(u32);
+        if (returning) {
+            const auto saved = callbacks_.extract(regs.tpidrro);
+            if (!saved || saved.mapped().sp != regs.sp) {
+                throw std::runtime_error{"invalid NVN callback return"};
+            }
+            regs = saved.mapped();
+        }
         const auto fn = driver_->Trap(regs.pc, nvn::Guest::kSvc);
         if (!fn) {
             throw std::runtime_error{"invalid NVN thunk"};
@@ -95,7 +104,7 @@ public:
             Drain();
         }
         const auto start = os::Clock::now();
-        const auto result = driver_->Invoke(*fn, frame);
+        const auto result = returning ? driver_->ResumeRecording(*fn, frame) : driver_->Invoke(*fn, frame);
         Check();
         if (!result) {
             throw std::runtime_error{std::format("{}: NVN error {}", name, int(result.error()))};
@@ -122,6 +131,18 @@ public:
             wake->Complete(saved.core[0]);
             return true;
         });
+        if (const auto callback = driver_->TakeCallback()) {
+            if (!callbacks_.emplace(regs.tpidrro, regs).second) {
+                throw std::runtime_error{"nested NVN memory callback"};
+            }
+            regs.x[0] = callback->buffer;
+            regs.x[1] = static_cast<u64>(callback->event);
+            regs.x[2] = callback->minimum;
+            regs.x[3] = callback->data;
+            regs.x[30] = driver_->CallbackReturn();
+            regs.pc = callback->callback;
+            return {};
+        }
         if (*result && !driver_->Resume(**result, frame, false)) {
             const auto wait = **result;
             auto deadline = os::kNoDeadline;
@@ -298,6 +319,7 @@ private:
         std::weak_ptr<os::svc::ThunkWait> wake;
     };
     std::vector<Pending> pending_;
+    std::unordered_map<u64, cpu::Registers> callbacks_;
     std::optional<Pins> pins_;
     Pins* mapping_{};
     std::unique_ptr<vk::VulkanRenderer> renderer_;

@@ -17,9 +17,19 @@ according to the generated signature and preserves that register for void calls 
 
 Stop dispatch on **any error**. `Resolve` names and counts an unknown call. A known binding outside
 the routes in `dispatch.cpp` calls `Unimplemented` and returns `Unsupported`. Neither path reads a
-guest argument, mutates a command buffer or supplies a successful return. A non-null callback
-requires an injected `Refill`. The fixture can synchronously add command or control memory to the
-requesting buffer. It does not run guest code.
+guest argument, mutates a command buffer or supplies a successful return.
+
+The fixture's `Refill` adds memory synchronously. `GuestRefill` instead suspends the
+recording at the first charge that needs memory. It keeps only the remaining decoded
+commands and control entries, including the unrecorded suffix of a list copy.
+The [A64 adapter](../guest/README.md#memory-callbacks) takes the request, runs the
+application's callback and resumes those entries in order. The interrupted entry
+must fit before recording continues. The request covers the interrupted entry
+and, for control memory, the reserved link. It asks for at least 512 command
+bytes or 256 control bytes, not an extra reservation.
+
+See [ScarletNX's memory requests](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L877-L896)
+and [Amberlith's callback](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L630-L714).
 
 ## Memory and ownership
 
@@ -44,18 +54,39 @@ Target and copy records retain the selected surface and mapping lease, not point
 objects, arrays or rectangles. Finalizing an image pool retires recordings that reference its
 ID, even if their command bytes live in another pool. It also invalidates open recordings
 that captured that pool. Submissions already made keep their own leases through completion.
-Slot zero takes one RGBA8 UNORM target, optionally paired with a matching D32Float
+Slot zero takes one RGBA8 UNORM, UINT or SINT target, optionally paired with a matching D32Float
 target. Both must be single-sample 2D surfaces with disjoint storage. Rebinding color
-alone detaches depth. Color clears require a full channel mask.
+alone detaches depth. Float target clears require a full channel mask. Integer target
+clears and explicit texture clears take a nonempty four-bit mask. The recorder
+copies all four components with their original type. A texture clear also retains
+its own in-bounds rectangle and surface. It does not bind that surface for later draws.
+
+The [reference clear records](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1603-L1674)
+charge 48 bytes for a float target, 32 for an integer target or buffer fill and
+128 for a texture including its snapshot. A buffer fill requires a word-aligned
+address and a positive multiple of four bytes.
 
 The color-only bind costs 96 command bytes. The paired bind follows the
 [reference fallback](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1402-L1422):
 8 bytes of header, 240 for `NvnPSetRT` and two 40-byte snapshots. This is not a
 hardware measurement.
 
+`DiscardColor(0)` and `DiscardDepthStencil` each cost [four bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1952-L1960).
+Replay requires the selected attachment to be bound at that point. A discard
+[allows preservation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L650-L669).
+It neither clears nor detaches the image. The guest must write the discarded
+region before relying on its contents.
+
+`SetScissors` and `SetViewports` support one rectangle starting at slot zero.
+They copy four integers or four floats at record time. The scissor costs 12 bytes.
+The numbered viewport costs 40 bytes by the [reference fallback](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1675-L1704):
+8 for the header, 8 for the range and 24 for one viewport. The scalar setter
+still costs 36 bytes. Both forms update the same [queue state](../replay/README.md).
+
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
-resolve at submission. A successful row-stride setter updates that command buffer's
-getter and records a state change for replay. Zero means packed. The adapter rejects
+resolve at submission. Image-to-buffer copies also support integer RGBA8 readback.
+Each row or image stride setter updates its own getter on that command buffer and
+records a state change for replay. Zero means packed. The adapter rejects
 negative strides and values above the signed 32-bit getter limit.
 
 [`DrawTexture`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2418-L2428)
@@ -64,7 +95,7 @@ and two rectangles of four floats. Recording copies the destination pixel corner
 and source texel corners. [Replay](../replay/README.md#coverage) resolves the handle.
 
 Charges follow the reference's aligned records, not hardware measurements:
-24 bytes for a row-stride setter, 32 for buffer copies, 120 for transfers between
+24 bytes for either stride setter, 32 for buffer copies, 120 for transfers between
 a buffer and an image, and 200 for two images. Each image snapshot costs 40 bytes.
 
 Each recorded sync fence or wait costs 16 command bytes. The resolver checks the

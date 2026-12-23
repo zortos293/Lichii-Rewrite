@@ -32,6 +32,11 @@ constexpr std::array kTopologies{Topology::Points,
                                  Topology::Patches};
 constexpr std::array kIndices{IndexType::U8, IndexType::U16, IndexType::U32};
 constexpr i32 kCompute = 5;
+constexpr u64 kTextureMask = 0xfffff;
+
+bool TextureOnly(u64 handle) {
+    return (handle & ~kTextureMask) == (u64{1} << 32);
+}
 
 bool Valid(const Pinned<BufferRange>& buffer, u64 size) {
     return buffer.owner && buffer.value.size == size &&
@@ -45,14 +50,14 @@ bool FloatInput(Format format) {
            format == Rgba16Float;
 }
 
-void SetBounds(std::optional<Viewport>& viewport, Rect rect) {
+void SetBounds(std::optional<Viewport>& viewport, const SetViewport& bounds) {
     if (!viewport) {
         viewport.emplace();
     }
-    viewport->x = static_cast<f32>(rect.x);
-    viewport->y = static_cast<f32>(rect.y);
-    viewport->width = static_cast<f32>(rect.width);
-    viewport->height = static_cast<f32>(rect.height);
+    viewport->x = bounds.x;
+    viewport->y = bounds.y;
+    viewport->width = bounds.width;
+    viewport->height = bounds.height;
 }
 
 void SetClip(std::optional<Viewport>& viewport, Rect rect) {
@@ -193,12 +198,38 @@ struct Builder {
         return {};
     }
 
+    std::optional<Pinned<SampledImage>> Sample(const Descriptor& descriptor, u64 handle) {
+        if (descriptor.sampler_slot) {
+            const auto it =
+                queue.slots.find({ResourceKind::Texture, descriptor.slot.stage, *descriptor.sampler_slot});
+            if (!TextureOnly(handle) || it == queue.slots.end()) {
+                return {};
+            }
+            const auto sampler = std::get<BindTexture>(it->second).handle;
+            if ((sampler & kTextureMask) || sampler >> 32) {
+                return {};
+            }
+            handle = (handle & kTextureMask) | sampler;
+        } else if (TextureOnly(handle) && queue.stages) {
+            handle &= kTextureMask;
+        }
+        return resources.Texture(handle, Pools());
+    }
+
     Status Bind(std::span<const Descriptor> descriptors, bool compute, std::vector<Binding>& bindings) {
         if (!budget.Charge(descriptors.size(), 0)) {
             return std::unexpected(LimitExceeded);
         }
         bindings.reserve(bindings.size() + descriptors.size());
         for (const auto& descriptor : descriptors) {
+            if (descriptor.slot.kind == ResourceKind::ResolutionScale) {
+                if (compute || !queue.stages || descriptor.slot.stage != 1 || descriptor.written) {
+                    return std::unexpected(InvalidCommand);
+                }
+                bindings.push_back({descriptor.set, descriptor.binding, descriptor.element,
+                                    std::as_bytes(std::span{kNativeResolutionScale})});
+                continue;
+            }
             if (!compute && descriptor.slot.kind == ResourceKind::DriverHandles) {
                 if (auto status = Handles(descriptor, bindings); !status) {
                     return status;
@@ -211,7 +242,8 @@ struct Builder {
                 return std::unexpected(MissingResource);
             }
             if (it == queue.slots.end()) {
-                if (!compute && queue.stages && descriptor.slot.kind == ResourceKind::Texture) {
+                if (!compute && queue.stages && descriptor.slot.kind == ResourceKind::Texture &&
+                    !descriptor.sampler_slot) {
                     if (auto empty = resources.UnboundTexture(Pools())) {
                         bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, *empty});
                         continue;
@@ -231,7 +263,7 @@ struct Builder {
                 continue;
             }
             if (const auto* bind = std::get_if<BindTexture>(&it->second)) {
-                auto texture = resources.Texture(bind->handle, Pools());
+                auto texture = Sample(descriptor, bind->handle);
                 if (!texture || !texture->owner) {
                     return std::unexpected(MissingResource);
                 }
@@ -308,7 +340,8 @@ struct Builder {
         if (bind.stage < 0 || bind.stage > kCompute || bind.slot < 0 || bind.slot >= 32) {
             return std::unexpected(InvalidCommand);
         }
-        if (!resources.ValidTextureHandle(bind.handle)) {
+        if (!resources.ValidTextureHandle(bind.handle) &&
+            (bind.stage == kCompute || !TextureOnly(bind.handle))) {
             return std::unexpected(MissingResource);
         }
         queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = bind;
@@ -375,6 +408,16 @@ struct Builder {
         return {};
     }
 
+    Status Upload(BufferRange destination, std::span<const std::byte> data) {
+        auto source = resources.Upload(data);
+        if (!source || !Valid(*source, data.size())) {
+            return std::unexpected(MissingResource);
+        }
+        batch.leases.push_back(std::move(source->owner));
+        batch.commands.emplace_back(CopyCall{batch.submission, source->value, destination});
+        return {};
+    }
+
     Status Record(const UpdateUniform& update) {
         if (update.data.empty()) {
             return {};
@@ -383,13 +426,19 @@ struct Builder {
         if (!destination) {
             return std::unexpected(destination.error());
         }
-        auto source = resources.Upload(update.data);
-        if (!source || !Valid(*source, update.data.size())) {
-            return std::unexpected(MissingResource);
+        return Upload(destination->value, update.data);
+    }
+
+    Status Record(const ClearBuffer& clear) {
+        if (!budget.Charge(0, clear.size)) {
+            return std::unexpected(LimitExceeded);
         }
-        batch.leases.push_back(std::move(source->owner));
-        batch.commands.emplace_back(CopyCall{batch.submission, source->value, destination->value});
-        return {};
+        auto destination = Buffer(clear.address, clear.size);
+        if (!destination) {
+            return std::unexpected(destination.error());
+        }
+        const std::vector<u32> words(clear.size / sizeof(u32), clear.word);
+        return Upload(destination->value, std::as_bytes(std::span{words}));
     }
 
     Status Record(const BindBlend& bind) {
@@ -730,9 +779,16 @@ struct Builder {
         return {};
     }
 
+    Status Record(DiscardTarget target) {
+        if (target == DiscardTarget::Color ? !state.color : !state.depth) {
+            return std::unexpected(MissingResource);
+        }
+        return {};
+    }
+
     Status Record(const SetViewport& viewport) {
-        SetBounds(queue.viewport, viewport.rect);
-        SetBounds(state.viewport, viewport.rect);
+        SetBounds(queue.viewport, viewport);
+        SetBounds(state.viewport, viewport);
         return {};
     }
 
@@ -742,18 +798,33 @@ struct Builder {
         return {};
     }
 
-    Status Record(const ClearColorF& clear) {
+    Status Record(const gpu::ClearColor& clear) {
         if (!state.color) {
             return std::unexpected(MissingResource);
         }
+        const auto format = state.color->image.format;
+        if ((format == Format::Rgba8Unorm && !std::holds_alternative<std::array<f32, 4>>(clear.value)) ||
+            (format == Format::Rgba8Uint && !std::holds_alternative<std::array<u32, 4>>(clear.value)) ||
+            (format == Format::Rgba8Sint && !std::holds_alternative<std::array<i32, 4>>(clear.value))) {
+            return std::unexpected(InvalidCommand);
+        }
         batch.commands.emplace_back(
-            Clear{{gpu::ClearColor{0, clear.rgba}, state.viewport ? state.viewport->scissor : std::nullopt},
-                  state});
+            Clear{{clear, state.viewport ? state.viewport->scissor : std::nullopt}, state});
         return {};
     }
 
-    Status Record(const SetCopyRowStride& stride) {
-        queue.row_stride = stride.bytes;
+    Status Record(const ClearTexture& clear) {
+        const auto& region = clear.image.value;
+        Rendering texture{};
+        texture.color = ColorTarget{region.image};
+        texture.color_owner = clear.image.owner;
+        SetClip(texture.viewport, region.region);
+        batch.commands.emplace_back(Clear{{clear.color, region.region}, std::move(texture)});
+        return {};
+    }
+
+    Status Record(const SetCopyStride& stride) {
+        (stride.kind == SetCopyStride::Kind::Row ? queue.row_stride : queue.image_stride) = stride.bytes;
         return {};
     }
 

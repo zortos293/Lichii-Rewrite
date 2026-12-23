@@ -31,6 +31,7 @@ struct Trace final : Renderer, Mappings {
         std::array<f32, 4> rgba;
     };
     std::vector<Color> colors;
+    std::vector<std::pair<ImageView, ClearCall>> color_calls;
     std::vector<ImageRegion> reads;
     u32 barriers{}, waits{}, signals{};
 
@@ -52,6 +53,10 @@ struct Trace final : Renderer, Mappings {
             REQUIRE(state.colors.size() == 1);
             REQUIRE(state.colors.front());
             REQUIRE(state.viewports.size() == 1);
+            color_calls.emplace_back(state.colors.front()->image, call);
+            if (!std::holds_alternative<std::array<f32, 4>>(color->value)) {
+                return;
+            }
             colors.push_back({state.colors.front()->image.storage, state.viewports.front(),
                               std::get<std::array<f32, 4>>(color->value)});
             return;
@@ -382,6 +387,33 @@ TEST_CASE_METHOD(ProgramFixture, "A64 program stages snapshot checked code and c
     MakeCodePool(m, kDevice, 0x22);
     CHECK(Set() == 0);
     CHECK(Snapshot().stages[1]->source.pool == PoolId{1});
+}
+
+TEST_CASE_METHOD(ProgramFixture, "A64 extended shader records use a full 24 bytes per stage") {
+    REQUIRE(Set() == 1);
+    const auto original = Snapshot();
+    constexpr u64 extended = kStack - 48;
+    REQUIRE(m.arena->Write(
+        extended, std::array<u64, 6>{kGpu + 0xfe00, kFragment, 0x1234, kGpu + 0xfc00, kVertex, 0x5678}));
+    const auto call = m.Lookup("nvnProgramSetShadersExt");
+    REQUIRE(m.Run(call, {kProgram, 2, extended}) == 1);
+    REQUIRE_FALSE(m.error);
+    const auto replacement = Snapshot();
+    CHECK(replacement.record.serial != original.record.serial);
+    CHECK(replacement.record.stages == original.record.stages);
+    REQUIRE(m.arena->Write(extended + 32, kFragment));
+    CHECK(m.Run(call, {kProgram, 2, extended}) == 0);
+    REQUIRE_FALSE(m.error);
+    CHECK(Snapshot().record == replacement.record);
+    m.Run(call, {kProgram, 2, extended + 8});
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(Snapshot().record == replacement.record);
+    REQUIRE(m.arena->Write(kFragment + 0x714, 5u));
+    m.Run(call, {kProgram, 1, extended});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(Snapshot().record == replacement.record);
+    REQUIRE(Set(1) == 1);
+    CHECK_FALSE(Snapshot().stages[1]);
 }
 
 TEST_CASE_METHOD(ProgramFixture, "A64 shader setup never publishes a rejected prefix") {
@@ -2631,6 +2663,87 @@ struct TexturedFixture : GraphicsFixture<Trace> {
     }
 };
 
+TEST_CASE_METHOD(TexturedFixture, "A64 graphics resolves separate handle words at each draw") {
+    const auto combined = ProgramTextures();
+    const auto texture = m.Call("nvnDeviceGetSeparateTextureHandle", {kDevice, 8});
+    const auto sampler = m.Call("nvnDeviceGetSeparateSamplerHandle", {kDevice, 3});
+    constexpr auto op = kReadStorage + 512 + 128 + 5 * sizeof(u64);
+    constexpr u64 combine = 0x4c47020800870606;
+    REQUIRE(m.arena->Write(op, std::array<u64, 3>{combine, 0xde800007a0670400, kExit}));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    Begin();
+    const auto bind = [&](u64 slot, u64 handle) {
+        m.Call("nvnCommandBufferBindTexture", {kCommand, 1, slot, handle});
+    };
+    const auto draw = [&] { m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3}); };
+    SECTION("missing texture") {
+        bind(0, sampler);
+    }
+    SECTION("missing sampler") {
+        bind(1, texture);
+        m.Call("nvnCommandBufferBindTexture", {kCommand, 0, 0, sampler});
+    }
+    SECTION("combined texture") {
+        bind(1, combined[1]);
+        bind(0, sampler);
+    }
+    SECTION("sampler with texture bits") {
+        bind(1, texture);
+        bind(0, combined[0]);
+    }
+    SECTION("tagged texture with sampler bits") {
+        bind(1, texture | sampler);
+        bind(0, sampler);
+    }
+    SECTION("overwritten sampler") {
+        bind(1, texture);
+        bind(0, sampler);
+        REQUIRE(m.arena->Write(kReadStorage + 0x3000 + 3 * 32, DescriptorWords{}));
+    }
+    SECTION("the sampler comes from slot zero and does not change the original words") {
+        bind(1, texture);
+        bind(0, sampler);
+        draw();
+        bind(0, m.Call("nvnDeviceGetSeparateSamplerHandle", {kDevice, 0}));
+        draw();
+        Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.sampled.size() == 2);
+        CHECK(m.trace.sampled[0].image == m.Image(kSecond)->value);
+        CHECK(m.trace.sampled[1].image == m.trace.sampled[0].image);
+        REQUIRE(m.trace.sampled[0].description);
+        REQUIRE(m.trace.sampled[1].description);
+        CHECK(m.trace.sampled[0].description->min_filter == SamplerFilter::Nearest);
+        CHECK(m.trace.sampled[1].description->min_filter == SamplerFilter::Linear);
+        REQUIRE(m.trace.handle_tables.size() == 2);
+        CHECK(m.trace.handle_tables[0] == std::array<u32, 12>{0, 1, 2, 3, 4, 5, 6, 7, 3 << 20, 0, 8, 1});
+        return;
+    }
+    draw();
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    CHECK(m.error == Error::Unsupported);
+    m.Drain();
+    CHECK(m.trace.sampled.empty());
+    CHECK(m.trace.empty_samples.empty());
+}
+
+TEST_CASE_METHOD(TexturedFixture, "A64 split handles require distinct aligned driver slots") {
+    ProgramTextures();
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto bind = m.Lookup("nvnCommandBufferBindProgram");
+    for (const auto& [bank, word] : {std::pair{2u, 6u}, {2u, 9u}, {2u, 10u}, {2u, 72u}, {3u, 8u}}) {
+        CAPTURE(bank, word);
+        const u64 combine = 0x4c47020000070606 | (u64{bank} << 34) | (u64{word} << 20);
+        REQUIRE(m.arena->Write(kReadStorage + 512 + 128 + 5 * sizeof(u64),
+                               std::array<u64, 3>{combine, 0xde800007a0670400, kExit}));
+        REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+        m.Run(bind, {kCommand, kProgram, 3});
+        CHECK(m.error == Error::Unsupported);
+    }
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
 TEST_CASE_METHOD(TexturedFixture,
                  "Only an implicit zero handle with an empty header uses the reserved sampler") {
     ProgramTextures();
@@ -4584,6 +4697,125 @@ TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments
     m.Run(copy, {kCommand, kFirst, 0, kBuilder, kGpu});
     CHECK(m.error == Error::InvalidObject);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("A64 typed clears snapshot values, masks, surfaces and independent rectangles") {
+    Machine m;
+    CreateTargets(m);
+    constexpr u64 sint = kSecond + 0x200, uint = sint + 0x200, region = kBuilder + 32;
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x28});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0x2000});
+    REQUIRE(m.Call("nvnTextureInitialize", {sint, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x27});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0x3000});
+    REQUIRE(m.Call("nvnTextureInitialize", {uint, kBuilder}) == 1);
+    m.Run(m.Lookup("nvnTextureGetNvRmSurfaceNVX"), {uint, 0, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, sint));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 2, 6, 3});
+    constexpr std::array<i32, 4> negative{-127, -22, -3, 4};
+    constexpr std::array<u32, 4> positive{200, 9, 42, 255};
+    REQUIRE(m.arena->Write(kBuilder, negative));
+    m.Call("nvnCommandBufferClearColori", {kCommand, 0, kBuilder, 15});
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 1, 0, 4, 5, 1}));
+    REQUIRE(m.arena->Write(kBuilder, positive));
+    m.Call("nvnCommandBufferClearTextureui", {kCommand, uint, 0, region, kBuilder, 9});
+    REQUIRE(m.arena->Write(kBuilder, std::array<f32, 4>{1, 0, 0, 1}));
+    m.Call("nvnCommandBufferClearTexture", {kCommand, kFirst, 0, region, kBuilder, 6});
+    REQUIRE(m.arena->Write(kBuilder, negative));
+    m.Call("nvnCommandBufferClearColori", {kCommand, 0, kBuilder, 10});
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, uint, 0, region, kGpu + 0x8000});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 96 + 12 + 2 * 32 + 2 * 128 + 120);
+    m.Call("nvnTextureFinalize", {uint});
+    REQUIRE(m.arena->Write(region, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, region});
+    m.Drain();
+    const auto& calls = m.trace.color_calls;
+    REQUIRE(calls.size() == 4);
+    for (u32 i : {0u, 3u}) {
+        CHECK(calls[i].first.format == Format::Rgba8Sint);
+        CHECK(calls[i].first.storage.offset == 0x2000);
+        const auto& color = std::get<gpu::ClearColor>(calls[i].second.value);
+        CHECK(std::get<std::array<i32, 4>>(color.value) == negative);
+        CHECK(color.mask == (i ? 10 : 15));
+        REQUIRE(calls[i].second.region);
+        const auto [x, y, w, h] = *calls[i].second.region;
+        CHECK(std::array<i64, 4>{x, y, w, h} == std::array<i64, 4>{1, 2, 6, 3});
+    }
+    REQUIRE(m.trace.reads.size() == 1);
+    CHECK(calls[1].first == m.trace.reads.front().image);
+    CHECK(calls[1].first.format == Format::Rgba8Uint);
+    const auto& color = std::get<gpu::ClearColor>(calls[1].second.value);
+    CHECK(std::get<std::array<u32, 4>>(color.value) == positive);
+    CHECK(color.mask == 9);
+    REQUIRE(calls[1].second.region);
+    const auto [x, y, w, h] = *calls[1].second.region;
+    CHECK(std::array<i64, 4>{x, y, w, h} == std::array<i64, 4>{0, 1, 4, 5});
+    CHECK(calls[2].first.format == Format::Rgba8Unorm);
+    CHECK(std::get<gpu::ClearColor>(calls[2].second.value).mask == 6);
+}
+
+TEST_CASE("A64 clear routes reject invalid memories, masks, formats and ranges") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    constexpr u64 region = kBuilder + 32;
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Run(m.Lookup("nvnCommandBufferClearColori"), {kCommand, 0, kStack - 12, 15});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnCommandBufferClearColorui"), {kCommand, 0, kBuilder, 16});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnCommandBufferClearTexturei"), {kCommand, kFirst, 0, region, kBuilder, 1});
+    CHECK(m.error == Error::Unsupported);
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{1, 0, 0, 8, 6, 1}));
+    m.Run(m.Lookup("nvnCommandBufferClearTexture"), {kCommand, kFirst, 0, region, kBuilder, 1});
+    CHECK(m.error == Error::Unsupported);
+    const auto fill = m.Lookup("nvnCommandBufferClearBuffer");
+    for (auto [address, size] : {GuestRange{kGpu, 0}, GuestRange{kGpu + 1, 4}, GuestRange{kGpu, 7}}) {
+        m.Run(fill, {kCommand, address, size, 1});
+        CHECK(m.error == Error::Unsupported);
+    }
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    SECTION("A fill must fit entirely inside the mapped pool") {
+        m.Call("nvnCommandBufferClearBuffer", {kCommand, kGpu + 0xfffc, 8, 1});
+    }
+    SECTION("An integer clear needs a matching bound target at submission") {
+        REQUIRE(m.arena->Write(kBuilder, kFirst));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+        m.Call("nvnCommandBufferClearColorui", {kCommand, 0, kBuilder, 15});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error);
+    CHECK(m.trace.issued.empty());
+}
+
+TEST_CASE("A64 copy image stride is independent per command buffer and resets to packed") {
+    Machine m;
+    CreateTargets(m);
+    constexpr u64 other = kCommand + 0x200;
+    REQUIRE(m.Call("nvnCommandBufferInitialize", {other, kDevice}) == 1);
+    const auto set = m.Lookup("nvnCommandBufferSetCopyImageStride");
+    m.Run(set, {kCommand, 512});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetCopyRowStride", {kCommand, 288});
+    m.Call("nvnCommandBufferSetCopyImageStride", {kCommand, 0x4800});
+    for (const auto bad : {~u64{}, u64{1} << 32}) {
+        m.Run(set, {kCommand, bad});
+        CHECK(m.error == Error::Unsupported);
+    }
+    CHECK(m.Call("nvnCommandBufferGetCopyImageStride", {other}) == 0);
+    CHECK(m.Call("nvnCommandBufferGetCopyImageStride", {kCommand}) == 0x4800);
+    CHECK(m.Call("nvnCommandBufferGetCopyRowStride", {kCommand}) == 288);
+    m.Call("nvnCommandBufferSetCopyImageStride", {kCommand, 0});
+    CHECK(m.Call("nvnCommandBufferGetCopyImageStride", {kCommand}) == 0);
+    CHECK(m.Call("nvnCommandBufferGetCopyRowStride", {kCommand}) == 288);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 72);
 }
 
 TEST_CASE("A64 copy pitch is recorded in queue order and only successful submissions change it") {

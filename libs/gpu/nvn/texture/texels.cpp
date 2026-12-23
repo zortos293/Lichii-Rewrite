@@ -57,7 +57,7 @@ Result Textures::NvRmSurface(const Texture& texture, const Pool& pool, u64 outpu
     const auto& image = texture.image.value;
     const auto layout = image::DescribeMip(image);
     if (!layout || !std::in_range<u32>(layout->pitch) || !std::in_range<u32>(image.storage.offset) ||
-        image.format == Format::D32Float) {
+        (image.format != Format::Rgba8Unorm && image.format != Format::Bgra8Unorm)) {
         return std::unexpected(Error::Unsupported);
     }
     const auto block = layout->block_height;

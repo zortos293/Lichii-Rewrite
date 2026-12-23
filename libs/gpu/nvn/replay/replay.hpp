@@ -44,8 +44,9 @@ public:
     virtual void Written(BufferRange range) = 0;
 };
 
-enum class ResourceKind { Uniform, Storage, Texture, DriverHandles };
+enum class ResourceKind { Uniform, Storage, Texture, DriverHandles, ResolutionScale };
 
+inline constexpr std::array<f32, 4> kNativeResolutionScale{1, 1, 1, 0};
 inline constexpr u32 kHandleOffset = 32, kHandleSlots = 32;
 inline constexpr u32 kHandleBytes = kHandleOffset + kHandleSlots * sizeof(u64);
 
@@ -60,6 +61,7 @@ struct Descriptor {
     u32 set, binding, element{};
     bool written{};
     u32 bytes{};
+    std::optional<i32> sampler_slot{};
     bool operator==(const Descriptor&) const = default;
 };
 

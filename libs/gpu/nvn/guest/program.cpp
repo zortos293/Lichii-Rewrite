@@ -124,19 +124,20 @@ std::optional<shader::TranslateRequest> ProgramStage::Request(shader::HostCaps c
 }
 
 Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 address, u64 serial, i32 count,
-                                u64 shaders) {
+                                u64 shaders, bool extended) {
     struct Data {
         u64 data, control;
     };
     if (count < 1 || count > 6 || !shaders) {
         return 0;
     }
-    const auto pairs = memory.ReadBytes({shaders, sizeof(Data) * static_cast<u64>(count)});
+    const auto stride = sizeof(Data) + (extended ? sizeof(u64) : 0);
+    const auto pairs = memory.ReadBytes({shaders, stride * static_cast<u64>(count)});
     if (pairs.empty()) {
         return std::unexpected(Error::InvalidMemory);
     }
     GuestProgram pending{{.serial = serial}};
-    for (std::size_t i = 0; i < pairs.size(); i += sizeof(Data)) {
+    for (std::size_t i = 0; i < pairs.size(); i += stride) {
         Data pair;
         std::memcpy(&pair, pairs.data() + i, sizeof(pair));
         if (!pair.data || !pair.control || pair.data % 256 || pair.control % 8) {

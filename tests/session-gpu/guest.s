@@ -15,7 +15,7 @@ entry:
     svc #0x4e56
     cbz x0, fail
     cmp w28, #7
-    b.eq setup
+    b.hs setup
     adr x1, other
     mov x2, #0
     adr x3, storage
@@ -130,8 +130,11 @@ setup:
     mov x0, x25
     mov x1, x21
     blr x16
+    cmp w28, #8
+    b.hs install_refill
     cmp w28, #4
     b.hs events
+record:
     adr x1, begin
     bl lookup
     mov x0, x25
@@ -144,7 +147,21 @@ setup:
     mov x3, #20
     mov x4, #4
     adr x5, payload
+    mov x15, #19
     blr x16
+    cmp w28, #8
+    b.lo close
+    cmp x0, x25
+    b.ne fail
+    cmp x15, #19
+    b.ne fail
+    adr x1, command_used
+    bl lookup
+    mov x0, x25
+    blr x16
+    cmp x0, #40
+    b.ne fail
+close:
     adr x1, end
     bl lookup
     mov x0, x25
@@ -164,6 +181,8 @@ setup:
     ldr w2, payload
     cmp w1, w2
     b.ne fail
+    cmp w28, #8
+    b.hs check_refills
     cmp w28, #2
     b.ne release
     svc #0x4e57
@@ -173,6 +192,90 @@ loop:
     mov x0, x22
     blr x16
     b loop
+install_refill:
+    adr x1, add_command
+    bl lookup
+    mov x0, x25
+    mov x1, x24
+    mov x2, #4096
+    mov x3, #32
+    blr x16
+    adr x1, add_control
+    bl lookup
+    mov x0, x25
+    adr x1, control
+    mov x2, #48
+    blr x16
+    adr x1, set_callback
+    bl lookup
+    mov x0, x25
+    adr x1, grow
+    blr x16
+    adr x1, set_data
+    bl lookup
+    mov x0, x25
+    adr x1, refills
+    blr x16
+    adr x1, get_callback
+    bl lookup
+    mov x0, x25
+    blr x16
+    adr x1, grow
+    cmp x0, x1
+    b.ne fail
+    adr x1, get_data
+    bl lookup
+    mov x0, x25
+    blr x16
+    adr x1, refills
+    cmp x0, x1
+    b.ne fail
+    b record
+grow:
+    cmp x0, x25
+    b.ne fail
+    adr x4, refills
+    cmp x3, x4
+    b.ne fail
+    ldr w4, [x3]
+    cmp x1, x4
+    b.ne fail
+    add w4, w4, #1
+    str w4, [x3]
+    cmp w28, #9
+    b.eq no_memory
+    stp x29, x30, [sp, #-16]!
+    cbnz x1, more_control
+    cmp x2, #512
+    b.ne fail
+    adr x1, add_command
+    bl lookup
+    mov x0, x25
+    mov x1, x24
+    mov x2, #8192
+    mov x3, #512
+    b add
+more_control:
+    cmp x2, #256
+    b.ne fail
+    adr x1, add_control
+    bl lookup
+    mov x0, x25
+    adr x1, control
+    add x1, x1, #48
+    mov x2, #256
+add:
+    blr x16
+    ldp x29, x30, [sp], #16
+    mov x0, #0
+    mov x15, #0
+no_memory:
+    ret
+check_refills:
+    ldr w0, refills
+    cmp w0, #2
+    b.ne fail
+    svc #7
 events:
     adr x1, event_defaults
     bl lookup
@@ -408,6 +511,13 @@ pool_storage: .asciz "nvnMemoryPoolBuilderSetStorage"
 pool_init: .asciz "nvnMemoryPoolInitialize"
 pool_address: .asciz "nvnMemoryPoolGetBufferAddress"
 command_init: .asciz "nvnCommandBufferInitialize"
+add_command: .asciz "nvnCommandBufferAddCommandMemory"
+add_control: .asciz "nvnCommandBufferAddControlMemory"
+set_callback: .asciz "nvnCommandBufferSetMemoryCallback"
+set_data: .asciz "nvnCommandBufferSetMemoryCallbackData"
+get_callback: .asciz "nvnCommandBufferGetMemoryCallback"
+get_data: .asciz "nvnCommandBufferGetMemoryCallbackData"
+command_used: .asciz "nvnCommandBufferGetCommandMemoryUsed"
 begin: .asciz "nvnCommandBufferBeginRecording"
 update: .asciz "nvnCommandBufferUpdateUniformBuffer"
 end: .asciz "nvnCommandBufferEndRecording"
@@ -439,5 +549,7 @@ pool: .zero 256
 commands: .zero 256
 event: .zero 64
 producer: .quad 0
+refills: .quad 0
+control: .zero 304
 .org 0x30000
 storage: .zero 0x10000

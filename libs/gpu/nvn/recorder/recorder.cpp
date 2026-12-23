@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <iterator>
 #include <limits>
+#include <utility>
 
 #include "gpu/nvn/api/bindings.hpp"
 
@@ -67,16 +68,25 @@ Cost Count(const EventCommand&) {
 Cost Count(const SetRenderTargets& targets) {
     return {targets.depth ? 328u : 96u};
 }
-Cost Count(const SetViewport&) {
-    return {36};
+Cost Count(DiscardTarget) {
+    return {4};
+}
+Cost Count(const SetViewport& viewport) {
+    return {viewport.plural ? 40u : 36u};
 }
 Cost Count(const SetScissor&) {
     return {12};
 }
-Cost Count(const ClearColorF&) {
-    return {48};
+Cost Count(const gpu::ClearColor& clear) {
+    return {std::holds_alternative<std::array<f32, 4>>(clear.value) ? 48u : 32u};
 }
-Cost Count(const SetCopyRowStride&) {
+Cost Count(const ClearTexture&) {
+    return {128};
+}
+Cost Count(const ClearBuffer&) {
+    return {32};
+}
+Cost Count(const SetCopyStride&) {
     return {24};
 }
 Cost Count(const CopyBuffers&) {
@@ -295,12 +305,29 @@ void Recorder::Charge(Window& window, std::vector<GuestRange>& ranges, u64 bytes
     window.used += bytes;
 }
 
-void Recorder::Ask(Buffer& buffer, Event event, u64 minimum) {
+void Recorder::Ask(Buffer& buffer, Event event, u64 required) {
     if (buffer.callback) {
+        const auto minimum = std::max<u64>(event == Event::Command ? 0x200 : 0x100, required);
+        const Request request{buffer.callback, buffer.address, buffer.data, event, minimum};
+        if (auto* guest = std::get_if<GuestRefill>(&refill_)) {
+            guest->request = request;
+            auto& work = buffer.open->refill;
+            if (!work) {
+                work = std::make_unique<RefillWork>();
+            }
+            return;
+        }
         refilling_ = buffer.address;
-        refill_({buffer.callback, buffer.address, buffer.data, event, minimum});
+        std::get<Refill>(refill_)(request);
         refilling_.reset();
     }
+}
+
+std::optional<Request> Recorder::TakeCallback() {
+    if (auto* guest = std::get_if<GuestRefill>(&refill_)) {
+        return std::exchange(guest->request, {});
+    }
+    return {};
 }
 
 void Recorder::Control(Buffer& buffer, u64 bytes, u64 need) {
@@ -309,12 +336,22 @@ void Recorder::Control(Buffer& buffer, u64 bytes, u64 need) {
         return;
     }
     const auto required = kLink + std::max(bytes, need);
-    if (window.callback && window.Free() < required) {
-        Ask(buffer, Event::Control, 0x100);
-        if (window.Free() < required) {
-            return;
-        }
+    auto& work = buffer.open->refill;
+    if (!work && window.callback && window.Free() < required) {
+        Ask(buffer, Event::Control, required);
     }
+    if (work) {
+        work->entries.emplace_back(ControlEntry{bytes, required});
+        return;
+    }
+    if (window.callback && window.Free() < required) {
+        return;
+    }
+    ChargeControl(buffer, bytes);
+}
+
+void Recorder::ChargeControl(Buffer& buffer, u64 bytes) {
+    auto& window = buffer.control;
     if (window.Free() >= bytes) {
         Charge(window, buffer.open->list.controls, bytes);
     } else {
@@ -333,6 +370,19 @@ void Recorder::Flush(Buffer& buffer) {
 
 Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
     auto& open = *buffer.open;
+    if (const auto* target = std::get_if<SetRenderTargets>(&command)) {
+        open.list.images.insert(target->color.value.storage.pool);
+        if (target->depth) {
+            open.list.images.insert(target->depth->value.storage.pool);
+        }
+    } else if (const auto* clear = std::get_if<ClearTexture>(&command)) {
+        open.list.images.insert(clear->image.value.image.storage.pool);
+    } else if (const auto* transfer = std::get_if<CopyBufferImage>(&command)) {
+        open.list.images.insert(transfer->image.value.image.storage.pool);
+    } else if (const auto* images = std::get_if<CopyImages>(&command)) {
+        open.list.images.insert(images->source.value.image.storage.pool);
+        open.list.images.insert(images->destination.value.image.storage.pool);
+    }
     const Cost cost = std::visit([](const auto& value) { return Count(value); }, command);
     if (!copy && cost.control) {
         Flush(buffer);
@@ -341,29 +391,44 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
     }
 
     auto& window = buffer.command;
-    if (cost.command > window.Free() && window.callback) {
-        Ask(buffer, Event::Command, std::max<u64>(0x200, cost.command));
+    if (!open.refill && cost.command > window.Free() && window.callback) {
+        Ask(buffer, Event::Command, cost.command);
     }
-    const bool counted = cost.command && cost.command <= window.Free();
+    if (open.refill) {
+        if (cost.command && (window.callback || cost.command <= window.Free())) {
+            open.pending = true;
+        }
+        open.refill->entries.emplace_back(std::move(command));
+        return 0;
+    }
+    return Store(buffer, std::move(command), cost.command);
+}
+
+Result Recorder::Store(Buffer& buffer, Command command, u64 size) {
+    auto& open = *buffer.open;
+    auto& window = buffer.command;
+    const bool counted = size && size <= window.Free();
     const u64 address = window.range.address + window.used;
     std::span<std::byte> bytes;
     if (counted) {
-        bytes = memory_.View({address, cost.command});
+        bytes = memory_.View({address, size});
         if (bytes.empty()) {
             return std::unexpected(Error::InvalidMemory);
         }
-        Charge(window, open.list.commands, cost.command);
-        open.pending = true;
+        Charge(window, open.list.commands, size);
+        if (!open.refill) {
+            open.pending = true;
+        }
     }
 
     if (!open.spilled && counted && address % 8 == 0) {
         const auto store = [&](Function function, auto value, std::span<const std::byte> data = {}) {
             std::ranges::fill(bytes, std::byte{});
-            const Header header{static_cast<u32>(function), static_cast<u32>(cost.command)};
+            const Header header{static_cast<u32>(function), static_cast<u32>(size)};
             std::memcpy(bytes.data(), &header, sizeof(header));
             std::memcpy(bytes.data() + sizeof(header), &value, sizeof(value));
             std::ranges::copy(data, bytes.data() + sizeof(header) + sizeof(value));
-            open.list.records.emplace_back(GuestRecord{function, {address, cost.command}});
+            open.list.records.emplace_back(GuestRecord{function, {address, size}});
             return Result{0};
         };
         if (auto* draw = std::get_if<DrawArrays>(&command)) {
@@ -390,17 +455,6 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
         }
     }
     open.spilled = true;
-    if (const auto* target = std::get_if<SetRenderTargets>(&command)) {
-        open.list.images.insert(target->color.value.storage.pool);
-        if (target->depth) {
-            open.list.images.insert(target->depth->value.storage.pool);
-        }
-    } else if (const auto* transfer = std::get_if<CopyBufferImage>(&command)) {
-        open.list.images.insert(transfer->image.value.image.storage.pool);
-    } else if (const auto* images = std::get_if<CopyImages>(&command)) {
-        open.list.images.insert(images->source.value.image.storage.pool);
-        open.list.images.insert(images->destination.value.image.storage.pool);
-    }
     open.list.records.emplace_back(std::move(command));
     return 0;
 }
@@ -408,6 +462,57 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
 Result Recorder::End(Buffer& buffer) {
     Flush(buffer);
     Control(buffer, 8);
+    if (auto& work = buffer.open->refill) {
+        work->closing = true;
+        return 0;
+    }
+    return Close(buffer);
+}
+
+Result Recorder::ResumeRecording(u64 address) {
+    const auto it = buffers_.find(address);
+    if (it == buffers_.end() || memory_.Read<u64>(address) != it->second.id) {
+        return std::unexpected(Error::InvalidObject);
+    }
+    auto& buffer = it->second;
+    if (!buffer.open || !buffer.open->refill || buffer.open->overwritten) {
+        return std::unexpected(Error::InvalidState);
+    }
+    auto& work = *buffer.open->refill;
+    const auto start = work.next;
+    for (; work.next < work.entries.size(); ++work.next) {
+        auto& entry = work.entries[work.next];
+        if (const auto* control = std::get_if<ControlEntry>(&entry)) {
+            if (buffer.control.callback && buffer.control.Free() < control->need) {
+                if (work.next == start) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                Ask(buffer, Event::Control, control->need);
+                return 0;
+            }
+            ChargeControl(buffer, control->bytes);
+        } else {
+            auto& command = std::get<Command>(entry);
+            const auto size = std::visit([](const auto& value) { return Count(value).command; }, command);
+            if (size > buffer.command.Free() && buffer.command.callback) {
+                if (work.next == start) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                Ask(buffer, Event::Command, size);
+                return 0;
+            }
+            if (auto result = Store(buffer, std::move(command), size); !result) {
+                return result;
+            }
+        }
+    }
+    const bool closing = work.closing;
+    buffer.open->refill.reset();
+    buffer.open->started = true;
+    return closing ? Close(buffer) : Result{0};
+}
+
+Result Recorder::Close(Buffer& buffer) {
     auto& open = *buffer.open;
     if (!open.list.records.empty() && open.list.commands.empty() && buffer.command.Free() >= 4) {
         buffer.command.used += 4;

@@ -26,16 +26,25 @@ struct SetRenderTargets {
     Pinned<ImageView> color;
     std::optional<Pinned<ImageView>> depth{};
 };
+enum class DiscardTarget { Color, DepthStencil };
 struct SetViewport {
-    Rect rect;
+    f32 x, y, width, height;
+    bool plural{};
 };
 struct SetScissor {
     Rect rect;
 };
-struct ClearColorF {
-    std::array<f32, 4> rgba;
+struct ClearTexture {
+    Pinned<ImageRegion> image;
+    gpu::ClearColor color;
 };
-struct SetCopyRowStride {
+struct ClearBuffer {
+    u64 address, size;
+    u32 word;
+};
+struct SetCopyStride {
+    enum class Kind { Row, Image };
+    Kind kind;
     u32 bytes;
 };
 struct CopyBuffers {
@@ -244,14 +253,16 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command = std::variant<
-    DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindCoverage, SetScratch,
-    BindTextures, DeferredBindings, BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets,
-    SetViewport, SetScissor, ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages,
-    DrawTexture, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
-    BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
-    BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart,
-    ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable, SetRenderCondition>;
+using Command =
+    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
+                 UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor,
+                 gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture,
+                 SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
+                 BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
+                 SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
+                 DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl,
+                 DrawFeedback, SetRenderEnable, SetRenderCondition, ClearTexture, ClearBuffer>;
 
 enum class Error {
     UnknownFunction,
@@ -283,18 +294,22 @@ struct SnapshotBudget {
     }
 };
 
-enum class Event { Command, Control };
+enum class Event : u32 { Command = 0, Control = 1 };
 struct Request {
     u64 callback, buffer, data;
     Event event;
     u64 minimum;
 };
 using Refill = std::function<void(Request)>;
+struct GuestRefill {
+    std::optional<Request> request;
+};
+using RefillHandler = std::variant<Refill, GuestRefill>;
 
 class Recorder {
 public:
-    explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {}, SyncResolver sync = {},
-                      EventResolver event = {}, DescriptorResolver descriptors = {},
+    explicit Recorder(Memory memory, RefillHandler refill = {}, ImageResolver image = {},
+                      SyncResolver sync = {}, EventResolver event = {}, DescriptorResolver descriptors = {},
                       ProgramResolver program = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
           sync_{std::move(sync)}, event_{std::move(event)}, descriptors_{std::move(descriptors)},
@@ -303,6 +318,8 @@ public:
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
     [[nodiscard]] std::expected<void, Error> InvokeA64(Function fn, Frame<u64>& frame);
+    [[nodiscard]] Result ResumeRecording(u64 address);
+    [[nodiscard]] std::optional<Request> TakeCallback();
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle) const;
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle,
                                                                       SnapshotBudget& remaining) const;
@@ -338,16 +355,25 @@ private:
         std::vector<GuestRange> commands, controls;
         std::unordered_set<PoolId> images;
     };
+    struct ControlEntry {
+        u64 bytes, need;
+    };
+    struct RefillWork {
+        std::vector<std::variant<ControlEntry, Command>> entries;
+        std::size_t next{};
+        bool closing{};
+    };
     struct Open {
         Recording list;
         bool started{}, pending{}, block{}, spilled{}, overwritten{};
+        std::unique_ptr<RefillWork> refill;
     };
     struct Buffer {
         u64 address, id, device;
         PoolId pool{};
         Window command{}, control{};
         u64 callback{}, data{};
-        u32 row_stride{};
+        u32 row_stride{}, image_stride{};
         std::optional<Open> open{};
     };
     struct Reservation {
@@ -367,16 +393,19 @@ private:
     void Retire(GuestRange range);
     void Retire(const Pool& pool);
     void Charge(Window& window, std::vector<GuestRange>& ranges, u64 bytes);
-    void Ask(Buffer& buffer, Event event, u64 minimum);
+    void Ask(Buffer& buffer, Event event, u64 required);
     void Control(Buffer& buffer, u64 bytes, u64 need = 0);
+    void ChargeControl(Buffer& buffer, u64 bytes);
     void Flush(Buffer& buffer);
     Result Append(Buffer& buffer, Command command, bool copy = false);
+    Result Store(Buffer& buffer, Command command, u64 size);
     Result End(Buffer& buffer);
+    Result Close(Buffer& buffer);
     Result Lists(Buffer& buffer, u64 address, i32 count, bool copy);
 
     Memory memory_;
     Pools pools_;
-    Refill refill_;
+    RefillHandler refill_;
     ImageResolver image_;
     SyncResolver sync_;
     EventResolver event_;
