@@ -60,6 +60,13 @@ struct Request {
         words[pos++] = 0;
         return *this;
     }
+    Request& Receive(u32 address, u32 size) {
+        const auto end = pos + (words[1] & 0x3ff);
+        words[1] |= 3 << 10;
+        words[end] = address;
+        words[end + 1] = size << 16;
+        return *this;
+    }
     u32 Start() const { return (pos + 3) & ~3u; }
     Request& Arg(u32 index, const auto& value) {
         std::memcpy(&words[Start() + 4 + index], &value, sizeof(value));

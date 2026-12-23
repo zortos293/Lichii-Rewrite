@@ -3,6 +3,9 @@
 // RunVi and judges from Amberlith 21c75b5ff574a4b7; synthetic HIPC, not an NRO boot.
 #include "os/service/vi/client.test.hpp"
 
+#include <limits>
+
+#include "os/kernel/kernel.results.hpp"
 #include "os/service/vi/register.hpp"
 #include "os/service/vi/vi.results.hpp"
 
@@ -32,7 +35,7 @@ TEST_CASE_METHOD(Vi, "Default window: open an applet layer, connect, present, di
     REQUIRE(binder > 0);
     REQUIRE(mem.Read<u64>(kOut + 40) == 0x76726470736964ULL);
     Send(app, Request(2101, 4).Arg(0, 2u).Arg(2, 1ULL));
-    REQUIRE(display->FindWindow(binder)->scaling_mode == 2);
+    REQUIRE(display->FindWindow(binder).value().scaling_mode == 2);
     for (i32 type : {0, 1}) {
         Send(relay, Request(1, 3).Arg(0, binder).Arg(1, 1).Arg(2, type));
     }
@@ -42,7 +45,17 @@ TEST_CASE_METHOD(Vi, "Default window: open an applet layer, connect, present, di
     std::memcpy(&parcel[6], u"android.gui.IGraphicBufferProducer", 70);
     parcel[25] = 2;
     REQUIRE(mem.Write(kIn, parcel));
-    Send(relay, Request(3, 3).Pointer(kIn, 108).Map(0, 0, true).Map(kOut, 0x400).Arg(0, binder).Arg(1, 10u));
+    auto connect = Request(3, 3)
+                       .Pointer(kIn, 108)
+                       .Map(0, 0, true)
+                       .Map(0, 0)
+                       .Receive(kOut, 0x400)
+                       .Arg(0, binder)
+                       .Arg(1, 10u);
+    REQUIRE(mem.Write(kIn + 4, 0xfffffff0u));
+    Send(relay, connect, kOperationFailed);
+    REQUIRE(mem.Write(kIn, parcel));
+    Send(relay, connect);
     const std::array<u32, 9> expected{20, 16, 0, 36, 1280, 720, 0, 0, 0};
     REQUIRE(mem.Read<std::array<u32, 9>>(kOut) == expected);
     auto presenting = GetEvent(manager, Request(2300, 2).Arg(0, 1ULL));
@@ -70,6 +83,59 @@ TEST_CASE_METHOD(Vi, "Default window: open an applet layer, connect, present, di
     REQUIRE(mem.Read<i32>(kOut + 24).value() != binder);
     REQUIRE_FALSE(display->Presented(binder));
     Send(app, Request(1020, 2));
+}
+
+TEST_CASE_METHOD(Vi, "VI reserves managed IDs, bounds layers and rejects stale and foreign binders") {
+    Send(app, Request(1011));
+    const auto first = Send(manager, Request(2010, 6).Arg(4, 81ULL))[8];
+    REQUIRE(first == 0x10000);
+    auto open = Request(2020, 20).Special(true).Map(kOut, 256).Arg(0, kDefault).Arg(16, first);
+    Send(app, open, kOperationFailed);
+    Send(app, open.Arg(18, 81ULL));
+    auto binder = process->Memory().Read<i32>(kOut + 24).value();
+    auto other = Object(Service("vi:u"), Request(0, 1));
+    auto foreign = Object(other, Request(100));
+    Send(foreign, Request(2, 2).Arg(0, binder).Arg(1, 15u), result::vi::kNotFound);
+    Send(relay, Request(1, 3).Arg(0, binder).Arg(1, -1), kOperationFailed);
+    Send(app, Request(2021, 2).Arg(0, first));
+    REQUIRE_FALSE(display->FindWindow(binder));
+    Send(app, open);
+    REQUIRE(process->Memory().Read<i32>(kOut + 24).value() != binder);
+    Send(manager, Request(2011, 2).Arg(0, first));
+    Send(app, open, kOperationFailed);
+    const auto stray = Request(2012, 4).Map(kOut, 0x3c);
+    for (int i = 0; i < 8; ++i) {
+        auto reply = Send(manager, stray);
+        REQUIRE(reply[8] > first);
+        REQUIRE(reply[10] == 0x3c);
+    }
+    Send(manager, stray, kOperationFailed);
+    Send(app, Request(2031, 2).Arg(0, first + 1));
+    auto last = Send(app, Request(2030, 4).Map(kOut, 0x3c))[8];
+    REQUIRE(last > first + 8);
+    auto last_binder = process->Memory().Read<i32>(kOut + 24).value();
+    REQUIRE(display->FindWindow(last_binder).value().layer_id == last);
+    process->Handles().Clear();
+    REQUIRE_FALSE(display->FindWindow(last_binder));
+}
+
+TEST_CASE_METHOD(Vi, "VI checks mapped outputs and rejects invalid sizes before publishing a layer") {
+    auto& mem = process->Memory();
+    REQUIRE(mem.Write(kOut, 0x11223344u));
+    REQUIRE(Send(app, Request(1000).Map(kOut, 0x5f))[8] == 0);
+    Send(app, Request(1000).Map(0x3ffff, 0x60), kSuccess, result::svc::kInvalidCurrentMemory);
+    Send(app, Request(2460, 4).Arg(0, std::numeric_limits<i64>::max()).Arg(2, 2LL), kOperationFailed);
+    Send(app, Request(2460, 4).Arg(0, 1280LL).Arg(2, -2LL), kOperationFailed);
+    Send(app, Request(1010, 16), kOperationFailed);
+    Send(app, Request(1011));
+    Send(app, Request(2030, 4).Map(kOut, 0x3b), kOperationFailed);
+    REQUIRE(mem.Read<u32>(kOut) == 0x11223344);
+    REQUIRE_FALSE(display->FindWindow(1));
+    Send(app, Request(2030, 4).Map(kOut, 0x3c));
+    REQUIRE(display->FindWindow(1).value().layer_id == 0x10000);
+    Send(app, Request(1020, 2));
+    REQUIRE_FALSE(display->FindWindow(1));
+    Send(app, Request(1020, 2), result::vi::kNotFound);
 }
 
 TEST_CASE_METHOD(Vi, "Amberlith vi: ListDisplays returns just Default") {
