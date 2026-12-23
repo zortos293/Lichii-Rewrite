@@ -18,7 +18,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endfunction()
   stream_shader(vert kVertex)
   stream_shader(frag kFragment)
-  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc
+  stream_shader(flat.frag kFlat)
+  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc stream.flat.frag.inc
     DEPS gpu/vk/renderer os/kernel/memory)
   target_include_directories(test-tests-renderer-vertex PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(tests/renderer/vertex PROPERTIES

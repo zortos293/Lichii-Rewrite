@@ -54,6 +54,7 @@ struct State {
     VkCullModeFlags cull{};
     VkFrontFace front{};
     bool discard{}, clamp{};
+    bool provoking_last{};
     float line_width{}, bias{}, bias_clamp{}, slope{};
     std::optional<VkCompareOp> depth_test;
     bool depth_write{};
@@ -62,6 +63,7 @@ struct State {
     auto operator<=>(const State&) const = default;
 };
 
+bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology topology);
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology);
 void CheckVertexInputs(std::span<const u32> words, std::span<const Input> inputs);
 void CheckFormats(const Device& device, const State& state);

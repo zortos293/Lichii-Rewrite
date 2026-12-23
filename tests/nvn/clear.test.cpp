@@ -1051,6 +1051,26 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports precise samples across dr
     CHECK(m.arena->Read<u64>(page) == 0);
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 raster discard suppresses samples until re-enabled") {
+    constexpr u64 address = kGpu + 0x6000;
+    constexpr u64 page = kStorage + 0x6000;
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
+    for (u64 i = 0; i < 3; ++i) {
+        m.Call("nvnCommandBufferSetRasterizerDiscard", {kCommand, i != 1});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        m.Call("nvnCommandBufferReportCounter", {kCommand, 1, address + 16 * i});
+    }
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(page) == 0);
+    CHECK(m.arena->Read<u64>(page + 16) == 24);
+    CHECK(m.arena->Read<u64>(page + 32) == 24);
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 rejects unknown counters and short report destinations") {
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Run(m.Lookup("nvnCommandBufferResetCounter"), {kCommand, 0});
@@ -1527,6 +1547,9 @@ TEST_CASE_METHOD(TextureDrawFixture, "Unsupported DrawTexture submissions do not
     }
     SECTION("The blit cannot bypass a scissor") {
         m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 0, 63, 64});
+    }
+    SECTION("The blit cannot bypass rasterizer discard") {
+        m.Call("nvnCommandBufferSetRasterizerDiscard", {kCommand, 1});
     }
     SECTION("An out-of-range coordinate cannot wrap") {
         REQUIRE(m.arena->Write(kDst, std::array{0.f, 0.f, 0x1p32f, 32.f}));

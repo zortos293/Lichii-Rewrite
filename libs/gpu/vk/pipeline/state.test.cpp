@@ -116,6 +116,36 @@ TEST_CASE("An explicit last provoking vertex cannot fall back to first") {
     CHECK_THROWS_AS(key(), Error);
 }
 
+TEST_CASE("Graphics keys track discard, clamp and the effective provoking vertex") {
+    auto caps = TestCaps();
+    caps.provoking.provokingVertexLast = VK_TRUE;
+    DrawState draw{};
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto first = key();
+    draw.raster.discard = true;
+    CHECK((key() != first));
+    draw.raster.discard = false;
+    draw.raster.depth_clamp = true;
+    CHECK_THROWS_AS(key(), Error);
+    caps.features.depthClamp = VK_TRUE;
+    CHECK((key() != first));
+    draw.raster.depth_clamp = false;
+    draw.raster.provoking_vertex = ProvokingVertex::Last;
+    const auto last = key();
+    CHECK((last != first));
+    draw.raster.provoking_vertex = ProvokingVertex::PreferLast;
+    CHECK((key() == last));
+    draw.feedback.emplace();
+    CHECK((key() == first));
+    draw.raster.provoking_vertex = ProvokingVertex::Last;
+    CHECK_THROWS_AS(key(), Error);
+    caps.provoking.transformFeedbackPreservesProvokingVertex = VK_TRUE;
+    CHECK((key() == last));
+    CHECK_THROWS_AS(Describe(caps, draw, Topology::TriangleFan), Error);
+    caps.feedback_preserves_fan = true;
+    CHECK(Describe(caps, draw, Topology::TriangleFan).provoking_last);
+}
+
 TEST_CASE("Byte indices require enabled support, not a different graphics pipeline") {
     auto caps = TestCaps();
     DrawState draw{};

@@ -19,6 +19,8 @@ struct Capabilities {
     VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_colors{};
     u32 max_custom_border_color_samplers{};
     VkPhysicalDeviceTransformFeedbackPropertiesEXT feedback{};
+    VkPhysicalDeviceProvokingVertexFeaturesEXT provoking{};
+    bool feedback_preserves_fan{};
 
     bool MeetsFloor() const;
     u32 FeedbackStride() const;

@@ -199,6 +199,15 @@ struct BindChannelMask {
 struct BindMultisample {
     bool alpha_to_coverage;
 };
+struct SetRasterizerDiscard {
+    bool enabled;
+};
+struct SetDepthClamp {
+    bool enabled;
+};
+struct SetProvokingVertex {
+    ProvokingVertex mode;
+};
 struct BindPolygon {
     PolygonMode polygon;
     Cull cull;
@@ -237,9 +246,10 @@ using Command =
                  UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
                  SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
                  EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
-                 BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
-                 BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-                 SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition>;
+                 SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, BindDepthStencil, BindAttributes,
+                 BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
+                 DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart, ResetSamples,
+                 Report, SetRenderEnable, SetRenderCondition>;
 
 enum class Error {
     UnknownFunction,

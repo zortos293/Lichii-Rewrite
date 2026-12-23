@@ -70,6 +70,7 @@ struct Trace final : Renderer {
     std::vector<Indirect> indirect;
     std::vector<std::optional<ImageView>> depths;
     std::vector<Topology> topologies;
+    std::vector<Raster> rasters;
     std::vector<std::optional<IndexBuffer>> indices;
     std::vector<DepthStencil> depth_states;
     std::vector<std::vector<Binding>> bindings;
@@ -93,6 +94,7 @@ struct Trace final : Renderer {
         }
         depths.push_back(state.depth);
         topologies.push_back(call.topology);
+        rasters.push_back(state.raster);
         indices.push_back(state.indices);
         depth_states.push_back(state.depth_stencil);
         bindings.emplace_back(state.bindings.resources.begin(), state.bindings.resources.end());
@@ -592,6 +594,48 @@ TEST_CASE("The queue preserves restart across submissions and snapshots changes 
     REQUIRE(f.renderer.indices[1]);
     CHECK(f.renderer.indices[0]->restart == 64);
     CHECK_FALSE(f.renderer.indices[1]->restart);
+}
+
+TEST_CASE("Raster switches survive list copies and failed submissions without changing earlier draws") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("SetRasterizerDiscard", 1);
+    f.Cmd("SetDepthClamp", 1);
+    f.Cmd("SetProvokingVertexMode", 0);
+    const auto switches = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Include(switches, true);
+    const auto copy = f.End();
+    f.Release(switches);
+    f.Send(kA, {copy}, {.graphics = kGraphics});
+    f.Cmd("BeginRecording");
+    f.Cmd("SetRasterizerDiscard", 0);
+    f.Cmd("SetDepthClamp", 0);
+    f.Cmd("SetProvokingVertexMode", 1);
+    f.Cmd("DrawElements", 4, 1, 3, kGpu + 4096);
+    REQUIRE_FALSE(f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics}));
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Cmd("SetRasterizerDiscard", 0);
+    f.Cmd("SetProvokingVertexMode", 1);
+    f.Cmd("DrawArraysIndirect", 4, kGpu);
+    f.Cmd("SetDepthClamp", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& draws = f.renderer.rasters;
+    REQUIRE(draws.size() == 4);
+    CHECK(draws[0].provoking_vertex == ProvokingVertex::PreferLast);
+    CHECK_FALSE(draws[0].discard);
+    CHECK_FALSE(draws[0].depth_clamp);
+    CHECK(draws[1].provoking_vertex == ProvokingVertex::First);
+    CHECK(draws[1].discard);
+    CHECK(draws[1].depth_clamp);
+    CHECK(draws[2].provoking_vertex == ProvokingVertex::Last);
+    CHECK_FALSE(draws[2].discard);
+    CHECK(draws[2].depth_clamp);
+    CHECK_FALSE(draws[3].depth_clamp);
 }
 
 TEST_CASE("Direct indexed replay rejects invalid index ranges before execution") {

@@ -293,6 +293,16 @@ Result Recorder::Execute(const Binding& args) {
                 return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
             }
             return Append(buffer, std::move(*state));
+        } else if constexpr (fn == CommandBufferSetRasterizerDiscard) {
+            return Append(buffer, SetRasterizerDiscard{args.on});
+        } else if constexpr (fn == CommandBufferSetDepthClamp) {
+            return Append(buffer, SetDepthClamp{args.on});
+        } else if constexpr (fn == CommandBufferSetProvokingVertexMode) {
+            if (args.mode != 0 && args.mode != 1) {
+                return Unsupported(fn);
+            }
+            return Append(
+                buffer, SetProvokingVertex{args.mode == 1 ? ProvokingVertex::Last : ProvokingVertex::First});
         } else if constexpr (fn == CommandBufferDrawTexture) {
             const auto destination = memory_.Read<std::array<f32, 4>>(args.dst.address);
             const auto source = memory_.Read<std::array<f32, 4>>(args.src.address);
@@ -643,6 +653,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindChannelMaskState{}, a64::CommandBufferBindChannelMaskState{});
     route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});
     route(a32::CommandBufferBindPolygonState{}, a64::CommandBufferBindPolygonState{});
+    route(a32::CommandBufferSetRasterizerDiscard{}, a64::CommandBufferSetRasterizerDiscard{});
+    route(a32::CommandBufferSetDepthClamp{}, a64::CommandBufferSetDepthClamp{});
+    route(a32::CommandBufferSetProvokingVertexMode{}, a64::CommandBufferSetProvokingVertexMode{});
     route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
     route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});

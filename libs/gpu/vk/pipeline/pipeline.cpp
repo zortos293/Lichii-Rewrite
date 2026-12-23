@@ -322,8 +322,9 @@ struct Pipelines::Cache {
         }
         if (key.fragment) {
             const std::array stages{StageInfo(*key.first), StageInfo(*key.fragment)};
+            const auto active = std::span{stages}.first(key.state.discard ? 1 : 2);
             result->pipeline =
-                pipeline::CreateGraphics(device, driver, result->layout, key.state, stages, report);
+                pipeline::CreateGraphics(device, driver, result->layout, key.state, active, report);
         } else {
             VkComputePipelineCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;

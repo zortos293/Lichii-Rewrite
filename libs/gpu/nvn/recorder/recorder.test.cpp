@@ -374,6 +374,39 @@ TEST_CASE("Counted draws with no capacity leave room for restart state") {
     CHECK_FALSE(std::get<SetPrimitiveRestart>(list->back()).index);
 }
 
+TEST_CASE("Raster switches charge separate command costs on both ABIs") {
+    const auto check = []<class Word>(Fixture<Word>& f) {
+        f.Init();
+        f.Cmd("BeginRecording");
+        f.Cmd("SetRasterizerDiscard", 1);
+        f.Counts(4, 16);
+        f.Cmd("SetDepthClamp", 1);
+        f.Counts(12, 16);
+        for (auto mode : {2u, ~0u}) {
+            const auto result =
+                f.recorder.Invoke("nvnCommandBufferSetProvokingVertexMode", Frame<Word>{{f.kBuffer, mode}});
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == Error::Unsupported);
+        }
+        f.Counts(12, 16);
+        f.Cmd("SetProvokingVertexMode", 0);
+        f.Counts(28, 16);
+        f.Cmd("SetProvokingVertexMode", 1);
+        f.Counts(44, 16);
+        const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+        REQUIRE(list);
+        REQUIRE(list->size() == 4);
+        CHECK(std::get<SetRasterizerDiscard>(list->at(0)).enabled);
+        CHECK(std::get<SetDepthClamp>(list->at(1)).enabled);
+        CHECK(std::get<SetProvokingVertex>(list->at(2)).mode == ProvokingVertex::First);
+        CHECK(std::get<SetProvokingVertex>(list->at(3)).mode == ProvokingVertex::Last);
+    };
+    Fixture<u32> a32;
+    Fixture<u64> a64;
+    check(a32);
+    check(a64);
+}
+
 TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 command bytes") {
     Fixture<u32> f;
     f.Init();

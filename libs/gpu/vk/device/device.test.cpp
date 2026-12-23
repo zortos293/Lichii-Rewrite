@@ -99,6 +99,32 @@ TEST_CASE("Only usable typed custom borders count towards the sampler limit") {
     CHECK_FALSE(caps.custom_border_colors.customBorderColorWithoutFormat);
 }
 
+TEST_CASE("Provoking vertex order for capture needs both enabled features") {
+    Capabilities caps;
+    caps.provoking.provokingVertexLast = VK_TRUE;
+    caps.provoking.transformFeedbackPreservesProvokingVertex = VK_TRUE;
+    auto& limits = caps.feedback;
+    limits.maxTransformFeedbackBuffers = limits.maxTransformFeedbackStreams = 1;
+    limits.maxTransformFeedbackBufferSize = limits.maxTransformFeedbackBufferDataStride = 16;
+    limits.maxTransformFeedbackStreamDataSize = limits.maxTransformFeedbackBufferDataSize = 16;
+    SECTION("No feedback support") {
+        limits.maxTransformFeedbackStreams = 0;
+        caps.Apply({});
+        CHECK(caps.provoking.provokingVertexLast);
+        CHECK_FALSE(caps.provoking.transformFeedbackPreservesProvokingVertex);
+    }
+    SECTION("No last vertex support") {
+        caps.provoking.provokingVertexLast = VK_FALSE;
+        caps.Apply({});
+        CHECK(caps.FeedbackStride() == 16);
+        CHECK_FALSE(caps.provoking.transformFeedbackPreservesProvokingVertex);
+    }
+    SECTION("Both features enabled") {
+        caps.Apply({});
+        CHECK(caps.provoking.transformFeedbackPreservesProvokingVertex);
+    }
+}
+
 TEST_CASE("One feedback stream respects the smallest buffer, stream and stride limits") {
     Capabilities caps;
     auto& limits = caps.feedback;

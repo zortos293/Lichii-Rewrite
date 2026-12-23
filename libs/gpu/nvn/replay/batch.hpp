@@ -18,7 +18,7 @@ struct QueueState {
     std::optional<u8> write_mask;
     BindCoverage coverage;
     std::optional<Pinned<BufferRange>> scratch;
-    Raster raster{};
+    Raster raster{.provoking_vertex = ProvokingVertex::PreferLast};
     DepthStencil depth_stencil{};
     std::vector<Attribute> attributes;
     std::vector<StreamLayout> streams;
