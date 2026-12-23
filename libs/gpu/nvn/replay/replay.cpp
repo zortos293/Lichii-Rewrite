@@ -3,11 +3,29 @@
 #include "gpu/nvn/replay/batch.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <deque>
 #include <limits>
 
 namespace lichii::gpu::nvn {
 namespace {
+
+using Push = std::array<u32, kGraphicsPushBytes / sizeof(u32)>;
+
+Push DrawPush(const DrawState& draw, bool near_zero) {
+    Push words{};
+    constexpr u32 one = std::bit_cast<u32>(1.0f);
+    words[1] = near_zero ? 0 : one;
+    words[11] = draw.colors.front()->image.extent.height;
+    words[12] = std::bit_cast<u32>(draw.raster.point_size);
+    std::ranges::fill(std::span{words}.subspan<14, 6>(), one);
+    const auto& view = draw.viewports.front();
+    words[20] = std::bit_cast<u32>(view.x);
+    words[21] = std::bit_cast<u32>(view.y);
+    words[22] = std::bit_cast<u32>(view.width);
+    words[23] = std::bit_cast<u32>(view.height);
+    return words;
+}
 
 void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     const auto submission = batch.submission;
@@ -45,7 +63,13 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     for (auto& command : batch.commands) {
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
             auto current = state(draw->state);
-            current.bindings = bindings(programs.graphics, draw->bindings);
+            Push push;
+            if (const auto& program = draw->graphics) {
+                push = DrawPush(current, program->near_zero);
+                current.bindings = {{program->key, program->hashes}, {}, std::as_bytes(std::span{push})};
+            } else {
+                current.bindings = bindings(programs.graphics, draw->bindings);
+            }
             current.indices = draw->indices;
             if (current.indices) {
                 refresh(current.indices->buffer);
@@ -54,7 +78,9 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             if (draw->state.color && draw->state.color->write_mask) {
                 resources.Written(draw->state.color->image.storage);
             }
-            written(programs.graphics, draw->bindings);
+            if (!draw->graphics) {
+                written(programs.graphics, draw->bindings);
+            }
         } else if (auto* dispatch = std::get_if<detail::Dispatch>(&command)) {
             renderer.Dispatch({submission, bindings(programs.compute, dispatch->bindings), dispatch->groups});
             written(programs.compute, dispatch->bindings);

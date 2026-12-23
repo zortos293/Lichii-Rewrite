@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Amberlith contributors
 // Copyright 2026 the ScarletNX contributors
-#include "gpu/nvn/guest/machine.test.hpp"
+#include "gpu/nvn/guest/graphics.test.hpp"
 
 #include <deque>
 #include <limits>
@@ -35,11 +35,6 @@ struct Trace final : Renderer, Mappings {
     u32 barriers{}, waits{}, signals{};
 
     Renderer& Get() { return *this; }
-    std::optional<shader::HostCaps> ShaderCaps(shader::Stage) const override { FAIL(); }
-    std::expected<void, std::string> RegisterGraphics(Program, const shader::Translated&,
-                                                      const shader::Translated&, u32) override {
-        FAIL();
-    }
     std::optional<Submission> NextCompletion() {
         if (issued.empty()) {
             return {};
@@ -71,11 +66,44 @@ struct Trace final : Renderer, Mappings {
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
     std::vector<BufferRange> draw_buffers;
+    std::map<ProgramKey, GraphicsPair> registered;
+    std::vector<ProgramKey> selected;
+    std::vector<std::array<u32, 32>> pushes;
+    bool reject_program{}, no_caps{};
+    std::optional<shader::HostCaps> ShaderCaps(shader::Stage stage) const override {
+        if (no_caps || (stage != shader::Stage::Vertex && stage != shader::Stage::Fragment)) {
+            return {};
+        }
+        return shader::HostCaps{};
+    }
+    std::expected<void, std::string> RegisterGraphics(Program program, const shader::Translated& vertex,
+                                                      const shader::Translated& fragment,
+                                                      u32 bytes) override {
+        REQUIRE_FALSE(vertex.spirv.empty());
+        REQUIRE_FALSE(fragment.spirv.empty());
+        REQUIRE(vertex.resources.empty());
+        REQUIRE(fragment.resources.empty());
+        REQUIRE(bytes == 128);
+        REQUIRE(program.shaders.size() == 2);
+        if (reject_program) {
+            return std::unexpected("unsupported program");
+        }
+        const GraphicsPair pair{program.shaders[0], program.shaders[1]};
+        REQUIRE(registered.emplace(program.key, pair).second);
+        return {};
+    }
     void Draw(const DrawState& state, const DrawCall&) override {
         REQUIRE(state.colors.size() == 1);
         REQUIRE(state.colors.front());
         REQUIRE(state.viewports.size() == 1);
         draws.emplace_back(state.colors[0]->image.storage, state.viewports[0]);
+        const auto& program = state.bindings.program;
+        if (const auto it = registered.find(program.key); it != registered.end()) {
+            REQUIRE(std::ranges::equal(it->second, program.shaders));
+            REQUIRE(state.bindings.push_constants.size() == 128);
+            selected.push_back(program.key);
+            std::memcpy(pushes.emplace_back().data(), state.bindings.push_constants.data(), 128);
+        }
         for (const auto& binding : state.bindings.resources) {
             draw_buffers.push_back(std::get<BufferRange>(binding.resource));
         }
@@ -470,6 +498,120 @@ TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.a
     }
     m.pins.reset();
     m.Call("nvnProgramFinalize", {program});
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>,
+                 "Graphics selection persists only on its queue and snapshots device modes") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 1});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 2});
+    const auto bind = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    Target(kFirst);
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 2, 1, 4, 3});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto draw = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(bind);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    m.trace.reject_program = true;
+    Submit(draw);
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.trace.registered.empty());
+    m.trace.reject_program = false;
+    Submit(draw);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnDeviceSetWindowOriginMode", {kDevice, 1});
+    m.Call("nvnDeviceSetDepthMode", {kDevice, 1});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, 0, 2});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE(m.error == Error::Unsupported);
+    Submit(draw);
+    REQUIRE_FALSE(m.error);
+    constexpr u64 other = kData + 0x6000;
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {other, kBuilder}) == 1);
+    Submit(draw, other);
+    REQUIRE(m.error == Error::Unsupported);
+    m.Drain();
+    REQUIRE(m.trace.registered.size() == 1);
+    REQUIRE(m.trace.selected.size() == 2);
+    CHECK(m.trace.selected[0] == m.trace.selected[1]);
+    REQUIRE(m.trace.completed.size() == 3);
+    CHECK(m.trace.completed.back().id == SubmissionId{3});
+    for (std::size_t i : {0u, 1u}) {
+        const auto& viewport = m.trace.draws[i].second;
+        CHECK(viewport.y == (i ? 6 : 0));
+        CHECK(viewport.height == (i ? -6 : 6));
+        REQUIRE(viewport.scissor);
+        CHECK(viewport.scissor->x == 2);
+        CHECK(viewport.scissor->y == 1);
+        CHECK(viewport.scissor->width == 4);
+        CHECK(viewport.scissor->height == 3);
+        constexpr u32 one = std::bit_cast<u32>(1.0f);
+        std::array<u32, 32> expected{};
+        expected[1] = i ? 0 : one;
+        expected[11] = 6;
+        expected[12] = one;
+        std::ranges::fill(std::span{expected}.subspan<14, 6>(), one);
+        expected[21] = std::bit_cast<u32>(viewport.y);
+        expected[22] = std::bit_cast<u32>(8.0f);
+        expected[23] = std::bit_cast<u32>(viewport.height);
+        CHECK(m.trace.pushes[i] == expected);
+    }
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>,
+                 "A64 program binds reject stale sources and unsupported stages before recording") {
+    const auto bind = m.Lookup("nvnCommandBufferBindProgram");
+    m.Run(bind, {kCommand, kProgram, 3});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (u64 mask : {0u, 4u, 32u, 0xffffffffu}) {
+        m.Run(bind, {kCommand, kProgram, mask});
+        CHECK(m.error == Error::Unsupported);
+    }
+    m.trace.no_caps = true;
+    m.Run(bind, {kCommand, kProgram, 3});
+    CHECK(m.error == Error::Unsupported);
+    m.trace.no_caps = false;
+    ++m.trace.generation;
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    REQUIRE(m.arena->Write(kReadStorage + 128, u64{}));
+    m.Run(bind, {kCommand, kProgram, 3});
+    CHECK(m.error == Error::InvalidState);
+    REQUIRE(m.arena->Write(kReadStorage + 128, kSchedule));
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kShaders, kBuilder}) == 1);
+    m.Run(bind, {kCommand, kProgram, 3});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Run(bind, {kCommand, kProgram, 3});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 128);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Unsupported fragment requirements never record the vertex prefix") {
+    SECTION("Driver bank zero") {
+        constexpr std::array fragment{kSchedule, u64{0x4c98078000170001}, kExit};
+        REQUIRE(m.arena->Write(kReadStorage + 512 + 128, fragment));
+    }
+    SECTION("Early fragment tests") {
+        REQUIRE(m.arena->Write(kControl + 0x1000 + 0x718, u32{1}));
+    }
+    SECTION("Subroutine linkage") {
+        REQUIRE(m.arena->Write(kControl + 0x1000 + 0x7c0, u32{1}));
+    }
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferBindProgram"), {kCommand, kProgram, 3});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    CHECK(m.trace.registered.empty());
 }
 
 TEST_CASE("Pool retirement invalidates open image records and rejects new stale targets") {

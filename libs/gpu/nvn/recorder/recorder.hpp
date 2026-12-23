@@ -98,6 +98,11 @@ struct ClearDepthStencil {
     bool depth_mask;
     i32 stencil, stencil_mask;
 };
+using GraphicsStages = std::array<std::optional<ShaderHash>, 2>;
+struct BindProgram {
+    u32 mask;
+    GraphicsStages stages{};
+};
 struct BindTexture {
     i32 stage, slot;
     u64 handle;
@@ -114,10 +119,10 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command =
-    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindTexture,
-                 BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand>;
+using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                             BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport,
+                             SetScissor, ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage,
+                             CopyImages, SyncCommand, EventCommand, BindProgram>;
 
 enum class Error {
     UnknownFunction,
@@ -133,6 +138,7 @@ using Result = std::expected<u64, Error>;
 using ImageResolver = std::function<std::expected<Pinned<ImageView>, Error>(u64 texture, u64 view)>;
 using SyncResolver = std::function<Sync*(u64 address)>;
 using EventResolver = std::function<const PoolEvent*(u64 address)>;
+using ProgramResolver = std::function<std::expected<BindProgram, Error>(u64 address, i32 stages)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;
@@ -158,9 +164,9 @@ using Refill = std::function<void(Request)>;
 class Recorder {
 public:
     explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {}, SyncResolver sync = {},
-                      EventResolver event = {})
+                      EventResolver event = {}, ProgramResolver program = {})
         : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)},
-          sync_{std::move(sync)}, event_{std::move(event)} {}
+          sync_{std::move(sync)}, event_{std::move(event)}, program_{std::move(program)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -234,6 +240,7 @@ private:
     ImageResolver image_;
     SyncResolver sync_;
     EventResolver event_;
+    ProgramResolver program_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;

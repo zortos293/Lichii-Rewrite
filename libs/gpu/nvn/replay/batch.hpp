@@ -8,6 +8,7 @@ using Lease = std::shared_ptr<const void>;
 using BoundResource = Pinned<std::variant<BufferRange, SampledImage>>;
 struct QueueState {
     std::map<Slot, std::variant<BoundResource, BindBuffer>> slots;
+    std::optional<GraphicsStages> stages;
     std::optional<Pinned<ImageView>> color;
     std::optional<Viewport> viewport;
     u32 row_stride{};
@@ -20,11 +21,18 @@ struct Rendering {
     Lease depth_owner, color_owner;
 };
 
+struct GraphicsSelection {
+    GraphicsPair hashes;
+    bool near_zero;
+    ProgramKey key{};
+};
+
 struct Draw {
     DrawCall call;
     std::optional<IndexBuffer> indices;
     std::vector<Binding> bindings;
     Rendering state;
+    std::optional<GraphicsSelection> graphics{};
 };
 
 struct Clear {

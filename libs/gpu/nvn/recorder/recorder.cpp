@@ -64,6 +64,9 @@ Cost Count(const CopyImages&) {
 Cost Count(const ClearDepthStencil&) {
     return {0};
 }
+Cost Count(const BindProgram&) {
+    return {128};
+}
 Cost Count(const BindTexture& bind) {
     return bind.stage == kCompute ? Cost{0, 0x10} : Cost{20};
 }

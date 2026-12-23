@@ -357,6 +357,12 @@ Result Recorder::Execute(const Binding& args) {
         } else if constexpr (fn == CommandBufferClearDepthStencil) {
             return Append(buffer,
                           ClearDepthStencil{args.depth, args.depth_mask, args.stencil, args.stencil_mask});
+        } else if constexpr (fn == CommandBufferBindProgram) {
+            const auto bind = program_(args.program.address, args.stages);
+            if (!bind) {
+                return bind.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(bind.error());
+            }
+            return Append(buffer, *bind);
         } else if constexpr (fn == CommandBufferBindTexture) {
             return Append(buffer, BindTexture{static_cast<i32>(args.stage), args.slot, args.handle});
         } else if constexpr (fn == CommandBufferBindUniformBuffer || fn == CommandBufferBindStorageBuffer) {
@@ -476,6 +482,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferCopyBufferToTexture{}, a64::CommandBufferCopyBufferToTexture{});
     route(a32::CommandBufferCopyTextureToTexture{}, a64::CommandBufferCopyTextureToTexture{});
     route(a32::CommandBufferClearDepthStencil{}, a64::CommandBufferClearDepthStencil{});
+    if (program_) {
+        route(a32::CommandBufferBindProgram{}, a64::CommandBufferBindProgram{});
+    }
     route(a32::CommandBufferBindTexture{}, a64::CommandBufferBindTexture{});
     route(a32::CommandBufferBindUniformBuffer{}, a64::CommandBufferBindUniformBuffer{});
     route(a32::CommandBufferBindStorageBuffer{}, a64::CommandBufferBindStorageBuffer{});

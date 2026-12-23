@@ -194,8 +194,9 @@ Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, 
                     return image;
                 },
                 [this](u64 address) { return FindSync(address); },
-                [this](u64 address) { return FindEvent(address); }},
-      resources_{mappings}, replay_{renderer, resources_}, display_(display) {}
+                [this](u64 address) { return FindEvent(address); },
+                [this](u64 address, i32 stages) { return BindGraphics(address, stages); }},
+      resources_{mappings}, replay_{renderer, resources_}, renderer_{renderer}, display_(display) {}
 
 u64 Guest::Address(Function fn) const {
     if (!code_base_ || code_base_ % 4 || code_base_ > std::numeric_limits<u64>::max() - Code().size_bytes()) {
@@ -271,6 +272,9 @@ const PoolEvent* Guest::FindEvent(u64 address) const {
 }
 
 Result Guest::Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs) {
+    inputs.register_graphics = [this](GraphicsPair pair) { return RegisterGraphics(pair); };
+    inputs.near_zero = device_.near_zero;
+    inputs.upper_left = device_.upper_left;
     const auto result = replay_.Submit(queue.id, recorder_, handles, inputs);
     if (!result) {
         switch (result.error()) {
