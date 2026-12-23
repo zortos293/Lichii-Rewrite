@@ -24,7 +24,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     lichii_cxx26_probes(linux-qt "--flags=-stdlib=libstdc++ -fuse-ld=lld")
   endif()
 elseif(WIN32)
-  lichii_cxx26_probes(windows --suffix=.exe --flags=-static "--emulator=${CMAKE_CROSSCOMPILING_EMULATOR}")
+  set(emulator "")
+  if(CMAKE_CROSSCOMPILING_EMULATOR)
+    set(emulator "--emulator=${CMAKE_CROSSCOMPILING_EMULATOR}")
+  endif()
+  lichii_cxx26_probes(windows --suffix=.exe --flags=-static ${emulator})
 elseif(ANDROID)
   lichii_cxx26_probes(android --build-only
     "--flags=--target=${CMAKE_CXX_COMPILER_TARGET} --sysroot=${CMAKE_SYSROOT} ${flags}"
