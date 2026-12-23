@@ -54,9 +54,17 @@ Target and copy records retain the selected surface and mapping lease, not point
 objects, arrays or rectangles. Finalizing an image pool retires recordings that reference its
 ID, even if their command bytes live in another pool. It also invalidates open recordings
 that captured that pool. Submissions already made keep their own leases through completion.
-Slot zero takes one RGBA8 UNORM target, optionally paired with a matching D32Float
+Slot zero takes one RGBA8 UNORM, UINT or SINT target, optionally paired with a matching D32Float
 target. Both must be single-sample 2D surfaces with disjoint storage. Rebinding color
-alone detaches depth. Color clears require a full channel mask.
+alone detaches depth. Float target clears require a full channel mask. Integer target
+clears and explicit texture clears take a nonempty four-bit mask. The recorder
+copies all four components with their original type. A texture clear also retains
+its own in-bounds rectangle and surface. It does not bind that surface for later draws.
+
+The [reference clear records](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1603-L1674)
+charge 48 bytes for a float target, 32 for an integer target or buffer fill and
+128 for a texture including its snapshot. A buffer fill requires a word-aligned
+address and a positive multiple of four bytes.
 
 The color-only bind costs 96 command bytes. The paired bind follows the
 [reference fallback](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1402-L1422):
@@ -76,8 +84,9 @@ The numbered viewport costs 40 bytes by the [reference fallback](https://github.
 still costs 36 bytes. Both forms update the same [queue state](../replay/README.md).
 
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
-resolve at submission. A successful row-stride setter updates that command buffer's
-getter and records a state change for replay. Zero means packed. The adapter rejects
+resolve at submission. Image-to-buffer copies also support integer RGBA8 readback.
+Each row or image stride setter updates its own getter on that command buffer and
+records a state change for replay. Zero means packed. The adapter rejects
 negative strides and values above the signed 32-bit getter limit.
 
 [`DrawTexture`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2418-L2428)
@@ -86,7 +95,7 @@ and two rectangles of four floats. Recording copies the destination pixel corner
 and source texel corners. [Replay](../replay/README.md#coverage) resolves the handle.
 
 Charges follow the reference's aligned records, not hardware measurements:
-24 bytes for a row-stride setter, 32 for buffer copies, 120 for transfers between
+24 bytes for either stride setter, 32 for buffer copies, 120 for transfers between
 a buffer and an image, and 200 for two images. Each image snapshot costs 40 bytes.
 
 Each recorded sync fence or wait costs 16 command bytes. The resolver checks the
@@ -108,6 +117,12 @@ queue, renderer, CPU callback bridge or direct guest driver command decoder runs
 the first floating-point argument register on both ABIs. Each consumes
 [12 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1764-L1803).
 The renderer checks device limits when a draw uses the size.
+
+`SetDepthRange` and `SetDepthRanges(0, 1, …)` record two floats by value. Either
+endpoint can be larger, but both must be in [0, 1]. Other slots and counts fail
+recording. `SetDepthBounds` takes an ordered interval when enabled.
+[Command costs](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1705-L1798)
+are 28 bytes for either range setter and 16 or 4 bytes to enable or disable bounds.
 
 `DrawElements` and `DrawElementsBaseVertex` take a 64-bit index address on both ABIs.
 The [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2371-L2380)

@@ -30,9 +30,24 @@ std::expected<void, Error> CheckSource(Memory memory, MappedResources& resources
     return {};
 }
 
-std::optional<Descriptor> Describe(const shader::Resource& resource, i32 stage) {
+std::optional<i32> HandleSlot(shader::ConstantLocation location) {
+    const auto offset = location.byte_offset;
+    if (location.bank != 2 || offset < kHandleOffset || offset >= kHandleBytes || offset % sizeof(u64)) {
+        return {};
+    }
+    return static_cast<i32>((offset - kHandleOffset) / sizeof(u64));
+}
+
+std::optional<Descriptor> LowerBinding(shader::Resource& resource, i32 stage) {
     if (resource.set != static_cast<u32>(stage)) {
         return {};
+    }
+    if (const auto* auxiliary = std::get_if<shader::Auxiliary>(&resource.source)) {
+        if (stage != 1 || *auxiliary != shader::Auxiliary::ResolutionScale) {
+            return {};
+        }
+        resource.source = shader::UniformBuffer{resource.binding, sizeof(kNativeResolutionScale), false};
+        return Descriptor{{ResourceKind::ResolutionScale, stage, 0}, resource.set, resource.binding};
     }
     if (const auto* uniform = std::get_if<shader::UniformBuffer>(&resource.source)) {
         if (uniform->storage_descriptor || !uniform->bytes) {
@@ -56,18 +71,26 @@ std::optional<Descriptor> Describe(const shader::Resource& resource, i32 stage) 
         }
         return {};
     }
-    const auto* texture = std::get_if<shader::Texture>(&resource.source);
-    if (!texture || !texture->bindless || texture->handle.bank != 2 || texture->dimension != 1 ||
-        texture->array || texture->multisample || texture->shadow || texture->count != 1 || texture->stride ||
-        !std::holds_alternative<std::monostate>(texture->sampler)) {
+    auto* texture = std::get_if<shader::Texture>(&resource.source);
+    if (!texture || !texture->bindless || texture->dimension != 1 || texture->array || texture->multisample ||
+        texture->shadow || texture->count != 1 || texture->stride) {
         return {};
     }
-    const auto offset = texture->handle.byte_offset;
-    if (offset < kHandleOffset || offset >= kHandleBytes || offset % sizeof(u64)) {
+    const auto slot = HandleSlot(texture->handle);
+    if (!slot) {
         return {};
     }
-    const auto slot = static_cast<i32>((offset - kHandleOffset) / sizeof(u64));
-    return Descriptor{{ResourceKind::Texture, stage, slot}, resource.set, resource.binding};
+    Descriptor descriptor{{ResourceKind::Texture, stage, *slot}, resource.set, resource.binding};
+    if (const auto* sampler = std::get_if<shader::ConstantLocation>(&texture->sampler)) {
+        descriptor.sampler_slot = HandleSlot(*sampler);
+        if (!descriptor.sampler_slot || descriptor.sampler_slot == slot) {
+            return {};
+        }
+        texture->sampler = std::monostate{};
+    } else if (!std::holds_alternative<std::monostate>(texture->sampler)) {
+        return {};
+    }
+    return descriptor;
 }
 
 ShaderHash Intern(std::unordered_map<ShaderHash, GraphicsModule>& modules, GraphicsModule module) {
@@ -120,8 +143,8 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
                 return std::unexpected(Error::Unsupported);
             }
             GraphicsModule module{std::move(*translated), {}};
-            for (const auto& resource : module.translated.resources) {
-                const auto descriptor = Describe(resource, static_cast<i32>(i));
+            for (auto& resource : module.translated.resources) {
+                const auto descriptor = LowerBinding(resource, static_cast<i32>(i));
                 if (!descriptor) {
                     return std::unexpected(Error::Unsupported);
                 }
@@ -130,6 +153,9 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
             stage.translated = Intern(modules_, std::move(module));
         }
         bind.stages[i] = stage.translated;
+        if (stage.feedback) {
+            bind.feedback_stride = stage.feedback->stride;
+        }
     }
     return bind;
 }

@@ -77,10 +77,16 @@ Cost Count(const SetViewport& viewport) {
 Cost Count(const SetScissor&) {
     return {12};
 }
-Cost Count(const ClearColorF&) {
-    return {48};
+Cost Count(const gpu::ClearColor& clear) {
+    return {std::holds_alternative<std::array<f32, 4>>(clear.value) ? 48u : 32u};
 }
-Cost Count(const SetCopyRowStride&) {
+Cost Count(const ClearTexture&) {
+    return {128};
+}
+Cost Count(const ClearBuffer&) {
+    return {32};
+}
+Cost Count(const SetCopyStride&) {
     return {24};
 }
 Cost Count(const CopyBuffers&) {
@@ -152,6 +158,12 @@ Cost Count(const BindMultisample&) {
 Cost Count(const BindPolygon&) {
     return {20};
 }
+Cost Count(const SetViewportDepthRange&) {
+    return {28};
+}
+Cost Count(const SetDepthBounds& command) {
+    return {command.bounds ? 16u : 4u};
+}
 Cost Count(const BindDepthStencil&) {
     return {8};
 }
@@ -163,6 +175,15 @@ Cost Count(const BindStreams& bind) {
 }
 Cost Count(const BindVertexBuffers& bind) {
     return {bind.single ? 24 : 16 + 16 * bind.ranges.size()};
+}
+Cost Count(const BindFeedback&) {
+    return {32};
+}
+Cost Count(const FeedbackControl&) {
+    return {24};
+}
+Cost Count(const DrawFeedback&) {
+    return {24};
 }
 Cost Count(const UpdateUniform& update) {
     return {36 + ((update.data.size() + 3) & ~u64{3})};
@@ -366,6 +387,8 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
         if (target->depth) {
             open.list.images.insert(target->depth->value.storage.pool);
         }
+    } else if (const auto* clear = std::get_if<ClearTexture>(&command)) {
+        open.list.images.insert(clear->image.value.image.storage.pool);
     } else if (const auto* transfer = std::get_if<CopyBufferImage>(&command)) {
         open.list.images.insert(transfer->image.value.image.storage.pool);
     } else if (const auto* images = std::get_if<CopyImages>(&command)) {

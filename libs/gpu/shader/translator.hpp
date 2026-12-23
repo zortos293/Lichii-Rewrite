@@ -53,6 +53,20 @@ struct FeedbackLayout {
     bool operator==(const FeedbackLayout&) const = default;
 };
 
+enum class ViewportAxis : u8 {
+    PositiveX,
+    NegativeX,
+    PositiveY,
+    NegativeY,
+    PositiveZ,
+    NegativeZ,
+    PositiveW,
+    NegativeW
+};
+using ViewportSwizzle = std::array<ViewportAxis, 4>;
+inline constexpr ViewportSwizzle kIdentitySwizzle{ViewportAxis::PositiveX, ViewportAxis::PositiveY,
+                                                  ViewportAxis::PositiveZ, ViewportAxis::PositiveW};
+
 struct PipelineFacts {
     std::array<u32, 3> local_size{1, 1, 1};
     u32 shared_bytes{};
@@ -63,6 +77,7 @@ struct PipelineFacts {
     u32 clip_mask{};
     std::array<StorageFormat, 8> storage_formats{};
     std::optional<FeedbackLayout> feedback{};
+    ViewportSwizzle viewport_swizzle = kIdentitySwizzle;
     bool operator==(const PipelineFacts&) const = default;
 };
 

@@ -71,6 +71,9 @@ constexpr std::array kStages{ST_VS, ST_TCS, ST_TES, ST_GS, ST_FS, ST_CS, ST_TS, 
 constexpr u32 kMaxwellHeader = 80;
 
 std::optional<Refusal> Validate(const TranslateRequest& request) {
+    if (request.facts.viewport_swizzle != kIdentitySwizzle) {
+        return Refusal{"viewport swizzle", 0, "position swizzling unavailable"};
+    }
     if (const auto& layout = request.facts.feedback) {
         if (request.stage != Stage::Vertex || request.isa != GuestIsa::Maxwell ||
             !request.caps.max_feedback_stride) {

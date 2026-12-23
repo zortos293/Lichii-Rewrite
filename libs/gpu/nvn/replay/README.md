@@ -124,6 +124,16 @@ Each direct RGBA8 draw keeps its own ordered hashes and registration key. No
 registration occurs for a bind alone. The owner registers a new pair through
 `Inputs.register_graphics` before the queue publishes the submission.
 
+Transform feedback uses one output range, bound singly or as a one-element list.
+Begin writes the vertex stride to the [control block](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/xfb.c#L29-L63)
+and resets four private byte counters. With a control address, pause and end
+publish the counters and resume reloads them. A temporary pause and resume
+with address zero keep the private counters. Only active direct draws get a capture target. Paused draws
+still rasterize. The queue retains the live counters across submissions and each
+batch pins the ranges it uses. `DrawTransformFeedback` reads the stride and first
+byte count after earlier writes land, then draws that many complete vertices
+from the currently bound streams. A zero byte count emits no draw.
+
 `Inputs.graphics_layout` supplies the descriptors for each selected stage.
 Guest uniforms retain their buffer ranges. Each draw owns the requested bytes of
 its [driver table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1220-L1234):
@@ -131,6 +141,19 @@ words 0 through 7 followed by the stage's 64-bit texture handles. The batch
 keeps this storage alive across moves and replay. The renderer consumes the
 byte span during `Draw`. Only slots selected by sampled-image descriptors
 require resolution against the queue's current texture and sampler pools.
+
+For a [two-word handle](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L1849-L1854),
+both slots must be bound in the same stage. The first must contain a texture
+ID tagged with bit 32 and the second only sampler bits 20–31. Replay combines
+the low words without changing the table. A tagged handle read alone uses the
+texture ID with sampler zero for the combined descriptor. A texel fetch does
+not use the sampler's filters or address modes.
+
+The renderer uses the guest image extent. When a fragment shader requests
+the [resolution scale uniform](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L5698-L5714),
+replay binds the constant vector `(1, 1, 1, 0)` at the translated binding.
+The two inverse scales and the scale itself are one even if the host window
+scales the presented image. The byte span points to static storage.
 
 The [default Maxwell push range](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L14283-L14335)
 is 128 bytes. Unused words are zero. For direct draws, word zero holds the base
@@ -163,6 +186,11 @@ nor later device mode changes alter this rule. Standalone replay fixtures defaul
 Depth operations require a depth attachment and stencil testing requires its stencil aspect.
 [Inactive operations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L12742-L12759)
 are omitted only from the prepared draw. The queue retains the full bind.
+
+The depth range changes only the viewport's two depth endpoints. Depth bounds
+persist independently of depth/stencil binds. A color-only draw ignores bounds
+without resetting them. With a depth target and bounds enabled, `DrawTexture`
+cannot use a blit because it would bypass the stored depth test.
 
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
@@ -201,7 +229,15 @@ Unsupported cases fail submission instead of dropping masks, clipping or filteri
 The [reference raster path](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17167-L17181)
 also handles fragment operations outside this subset.
 
-Replay applies recorded row strides in queue order, including nested lists.
+Target clears use the current scissor and require a matching float, signed or
+unsigned color type. [Explicit texture clears](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1412-L1468)
+issue the same renderer operation with a separate target and rectangle. Neither
+changes the queue's bindings. [Buffer clears](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_copy.c#L827-L846)
+resolve the full range at submission and stage repeated words against the upload
+budget. They issue as ordered buffer copies rather than attachment clears.
+
+Replay applies recorded row and image strides in queue order, including nested lists.
+Image stride is the spacing between slices. Only single-slice copies are supported.
 Each copy keeps the pitch active at that point. A rejected submission leaves the
 previous queue state intact. RGBA8 buffer ranges end at the last copied texel,
 not at the next row start. An undersized pitch, overlapping buffer copy or

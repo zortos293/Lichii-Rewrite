@@ -31,6 +31,7 @@ struct ProgramStage {
     bool early_tests, subroutines;
     std::array<u32, 20> header;
     std::vector<std::byte> code, constants, linkage;
+    std::optional<shader::FeedbackLayout> feedback{};
     std::optional<ShaderHash> translated{};
 
     [[nodiscard]] std::optional<shader::TranslateRequest> Request(shader::HostCaps caps,
@@ -47,7 +48,7 @@ struct GuestProgram {
     std::array<std::optional<ProgramStage>, 2> stages{};
 
     [[nodiscard]] Result SetShaders(Memory memory, MappedResources& resources, u64 address, u64 serial,
-                                    i32 count, u64 shaders);
+                                    i32 count, u64 shaders, bool extended);
     [[nodiscard]] bool Link(Memory memory, i32 count, u64 maps);
 };
 

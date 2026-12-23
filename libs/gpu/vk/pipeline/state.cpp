@@ -202,6 +202,9 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     VertexInput(state, draw, caps.properties.limits);
     Attachments(state, draw, caps);
     const auto& raster = draw.raster;
+    if (raster.provoking_vertex == ProvokingVertex::Last) {
+        Unsupported("last provoking vertex");
+    }
     const auto& limits = caps.properties.limits;
     const bool points = topology == Topology::Points;
     const bool lines = topology == Topology::Lines || topology == Topology::LineStrip;

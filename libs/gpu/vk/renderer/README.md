@@ -46,6 +46,13 @@ query. `Drain` reads the completed result into the issuing queue's total before 
 next draw reuses the slot. No query spans a render pass boundary. Devices without
 precise queries can draw but cannot supply sample counts.
 
+For transform feedback, registration reads the vertex entry point's Xfb mode,
+buffer and stride. A direct draw with a capture target requires enabled
+`VK_EXT_transform_feedback`, one output of at most 64 MiB and a separate
+four-byte cursor. The renderer stages both, enables capture only around the
+draw, then commits the result and the device's byte count after the fence.
+The same pipeline can draw with capture paused or off.
+
 Clock reads submit a timestamp on the graphics queue after prior work drains. The
 first reading sets the origin. Subsequent readings use differences modulo the queue's
 `timestampValidBits` and `timestampPeriod` in nanoseconds per tick. If the interval
@@ -101,6 +108,14 @@ Draws load both attachments from disjoint guest ranges. A full depth clear chang
 only D32Float, and a color clear changes only RGBA8. Both images stay alive until
 the draw fence signals. A draw with depth writes disabled can test against the
 uploaded depth without writing it back or advancing its storage generation.
+
+Devices with `depthBounds` use the native test. Otherwise a single-sample,
+read-only D32Float draw can use a private D32FloatS8Uint attachment. After prior
+writes land, the renderer unpacks the guest depth plane and sets a stencil byte
+to one for each stored depth inside the inclusive interval. It uploads both
+planes together. A read-only stencil comparison gates the ordinary depth test,
+color writes and precise sample counts. The guest layout stays D32Float.
+The fallback rejects depth writes, guest stencil tests and multisampling.
 
 Buffer uploads gather packed or pitched source rows into the destination's staging
 image before a Vulkan buffer-to-image copy. Readback copies the rectangle into packed

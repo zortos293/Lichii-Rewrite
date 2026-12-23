@@ -23,6 +23,24 @@ VkViewport Validate(const Viewport& v, const VkPhysicalDeviceLimits& limits) {
     return {v.x, v.y, v.width, v.height, v.min_depth, v.max_depth};
 }
 
+std::optional<std::array<f32, 2>> UseStencilBounds(DrawState& pipeline) {
+    auto& ds = pipeline.depth_stencil;
+    const auto bounds = ds.depth_bounds;
+    if (!bounds) {
+        return {};
+    }
+    const auto [low, high] = *bounds;
+    if (!pipeline.depth || pipeline.depth->format != Format::D32Float || pipeline.depth->samples != 1 ||
+        ds.depth_write || ds.stencil_test || !(0 <= low && low <= high && high <= 1)) {
+        throw Error{"depth bounds", VK_ERROR_FEATURE_NOT_PRESENT};
+    }
+    pipeline.depth->format = Format::D32FloatS8Uint;
+    ds.depth_bounds.reset();
+    ds.stencil_test = true;
+    ds.front = ds.back = StencilFace{.compare = Compare::Equal, .reference = 1, .write_mask = 0};
+    return bounds;
+}
+
 } // namespace
 
 std::optional<shader::HostCaps> VulkanRenderer::ShaderCaps(shader::Stage stage) const {
@@ -56,9 +74,12 @@ std::expected<void, std::string> VulkanRenderer::RegisterGraphics(Program progra
         return std::unexpected(
             std::format("fragment: {} ({})", fs.error().operation, int(fs.error().result)));
     }
-    programs_.emplace(
-        program.key,
-        Stages{*vs, *fs, push_bytes, {program.shaders.begin(), program.shaders.end()}, std::move(plan)});
+    programs_.emplace(program.key, Stages{*vs,
+                                          *fs,
+                                          push_bytes,
+                                          {program.shaders.begin(), program.shaders.end()},
+                                          std::move(plan),
+                                          FeedbackStride(vertex.spirv)});
     return {};
 }
 
@@ -106,9 +127,6 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
-        if (state.feedback) {
-            throw Error{"transform feedback", VK_ERROR_FEATURE_NOT_PRESENT};
-        }
         const auto* args = std::get_if<Direct>(&call.arguments);
         const auto* indirect = std::get_if<Indirect>(&call.arguments);
         if ((!args && !indirect) || (args && !state.indices && args->base_vertex) ||
@@ -134,8 +152,13 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             throw Error{"render area or scissor", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& stages = Lookup(state.bindings, true);
+        if (state.feedback && (!stages.feedback_stride || indirect)) {
+            throw Error{"transform feedback", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
         auto topology = call.topology;
         auto pipeline_state = state;
+        const auto stencil_bounds =
+            Caps().features.depthBounds ? std::nullopt : UseStencilBounds(pipeline_state);
         if (indirect && (topology == Topology::Quads || topology == Topology::TriangleStrip)) {
             if (pipeline_state.indices) {
                 pipeline_state.indices->restart.reset();
@@ -149,6 +172,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             throw pipeline.error();
         }
         BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        if (state.feedback) {
+            feedback_.emplace(*device_, *buffers_, state, stages.feedback_stride);
+        }
         if (args) {
             BindVertexStreams(*device_, *buffers_, commands_, state, *args);
         }
@@ -161,7 +187,8 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         if (state.depth) {
             depth_target_ = std::make_unique<Target>(*device_);
-            depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                  stencil_bounds);
             depth_target_->Upload(*buffers_, commands_);
         }
         target_->Upload(*buffers_, commands_);
@@ -178,6 +205,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         api.vkCmdSetViewport(commands_, 0, 1, &viewport);
         api.vkCmdSetScissor(commands_, 0, 1, &scissor);
         api.vkCmdSetBlendConstants(commands_, state.blend_constant.data());
+        if (feedback_) {
+            feedback_->Begin(commands_);
+        }
         if (indirect) {
             DrawIndirect(state, call.topology, *indirect);
         } else if (state.indices) {
@@ -186,11 +216,17 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         } else {
             api.vkCmdDraw(commands_, args->count, args->instances, args->first, args->first_instance);
         }
+        if (feedback_) {
+            feedback_->End(commands_);
+        }
         if (occlusion_) {
             api.vkCmdEndQuery(commands_, occlusion_, 0);
             sample_queue_ = state.submission.queue;
         }
         api.vkCmdEndRendering(commands_);
+        if (feedback_) {
+            feedback_->Readback(commands_);
+        }
         target_->Readback(commands_);
         if (depth_target_ && state.depth_stencil.depth_write) {
             depth_target_->Readback(commands_);

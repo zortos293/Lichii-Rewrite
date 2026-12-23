@@ -113,7 +113,27 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
             continue;
         }
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
+            if (const auto& source = draw->byte_count) {
+                renderer.WillRead({source->address, 8});
+                const auto words = source->memory.Read<std::array<u32, 2>>(source->address);
+                if (!words) {
+                    return false;
+                }
+                const auto [stride, bytes] = *words;
+                if (!stride || stride > 512 || stride % 4 || bytes % stride) {
+                    return false;
+                }
+                if (!bytes) {
+                    continue;
+                }
+                draw->call.arguments = Direct{bytes / stride};
+            }
             auto current = state(draw->state);
+            current.feedback = draw->feedback;
+            if (current.feedback) {
+                refresh(current.feedback->output);
+                refresh(current.feedback->counter);
+            }
             current.bindings = bindings(programs.graphics, draw->bindings);
             current.raster = draw->raster;
             current.depth_stencil = draw->depth_stencil;
@@ -146,6 +166,10 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
                 }
             }
             renderer.Draw(current, draw->call);
+            if (current.feedback) {
+                resources.Written(current.feedback->output);
+                resources.Written(current.feedback->counter);
+            }
             if (draw->state.color && draw->state.color->write_mask) {
                 resources.Written(draw->state.color->image.storage);
             }

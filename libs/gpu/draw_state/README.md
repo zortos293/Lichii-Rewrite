@@ -37,6 +37,15 @@ no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
 bias. `border_color` holds four floating-point components in RGBA order. It
 defaults to transparent black and applies to axes that use `ClampToBorder`.
 
+# Flat shading
+
+`Raster::provoking_vertex` selects which vertex supplies flat fragment inputs.
+The neutral default is `First`. `Last` requires last-vertex support. A renderer
+that cannot honor it must reject the draw. `PreferLast` selects the last vertex
+where available and permits the first otherwise. This keeps the
+[NVN default](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L231)
+distinct from an explicit request on a host without last-vertex support.
+
 # Vertex transform feedback
 
 `shader::HostCaps::max_feedback_stride` is the effective byte limit for one
@@ -53,3 +62,12 @@ the shader usable for ordinary draws, including draws during a pause.
 updates it with the actual number of bytes in the buffer after the draw.
 Replay retains both pins until completion. The renderer must reject a
 requested capture it cannot perform.
+
+# Viewport swizzle
+
+`shader::PipelineFacts::viewport_swizzle` selects the signed source of each
+clip-space position component, in X, Y, Z, W order. All four selectors read
+the original position. They can repeat. The default is `+X, +Y, +Z, +W`.
+The last stage before rasterization applies this mapping before clipping.
+It is independent of the enabled clip distances in `clip_mask`. Translators
+that cannot apply a requested mapping must refuse it.

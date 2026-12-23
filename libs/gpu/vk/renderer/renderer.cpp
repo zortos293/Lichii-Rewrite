@@ -107,6 +107,10 @@ void VulkanRenderer::Drain() {
               "wait for renderer");
         pending_ = false;
         quad_indices_.reset();
+        if (feedback_) {
+            feedback_->Commit(*buffers_);
+            feedback_.reset();
+        }
         if (sample_queue_) {
             samples_[*sample_queue_] += QueryResult(occlusion_);
             sample_queue_.reset();

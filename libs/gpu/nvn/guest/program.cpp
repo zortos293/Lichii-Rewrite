@@ -18,6 +18,35 @@ u32 Word(Bytes bytes, std::size_t offset) {
     return word;
 }
 
+std::optional<shader::FeedbackLayout> Feedback(Bytes control) {
+    const auto byte = [&](u32 offset) { return std::to_integer<u32>(control[offset]); };
+    const auto groups = byte(0x6e8);
+    const auto stride = byte(0x6dc) | (byte(0x6dd) << 8);
+    if (byte(0x6e4) || !groups || groups > 128 || !stride || stride > 512 || stride % 4) {
+        return {};
+    }
+    for (u32 i = 1; i < 4; ++i) {
+        if (byte(0x6e8 + i) || byte(0x6dc + 2 * i) || byte(0x6dd + 2 * i)) {
+            return {};
+        }
+    }
+    shader::FeedbackLayout layout{stride, {}};
+    for (u32 i = 0; i < groups; ++i) {
+        const auto location = byte(0xdc + i), first = byte(0x2dc + i), count = byte(0x4dc + i);
+        if ((location && (location < 32 || location >= 64)) || first >= 4 || !count || count > 4 - first) {
+            return {};
+        }
+        const auto base = location ? 32 + 4 * (location - 32) : 28;
+        for (u32 j = 0; j < count; ++j) {
+            layout.slots.push_back(static_cast<u8>(base + first + j));
+        }
+    }
+    if (layout.slots.size() * 4 != stride) {
+        return {};
+    }
+    return layout;
+}
+
 bool ValidLinkage(Bytes map, const ProgramStage& stage) {
     const auto field = [&](u32 at) { return Word(map, at); };
     const auto fits = [&](u32 offset, u64 count, u32 stride) {
@@ -81,6 +110,7 @@ std::optional<shader::TranslateRequest> ProgramStage::Request(shader::HostCaps c
         return {};
     }
     facts.code_address = code_address;
+    facts.feedback = feedback;
     shader::TranslateRequest request{shader::GuestIsa::Maxwell, stage, code, header, facts, caps};
     if (!constants.empty()) {
         request.read_constant = [this](u32 bank, u32 offset) -> std::optional<u32> {
@@ -94,19 +124,20 @@ std::optional<shader::TranslateRequest> ProgramStage::Request(shader::HostCaps c
 }
 
 Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 address, u64 serial, i32 count,
-                                u64 shaders) {
+                                u64 shaders, bool extended) {
     struct Data {
         u64 data, control;
     };
     if (count < 1 || count > 6 || !shaders) {
         return 0;
     }
-    const auto pairs = memory.ReadBytes({shaders, sizeof(Data) * static_cast<u64>(count)});
+    const auto stride = sizeof(Data) + (extended ? sizeof(u64) : 0);
+    const auto pairs = memory.ReadBytes({shaders, stride * static_cast<u64>(count)});
     if (pairs.empty()) {
         return std::unexpected(Error::InvalidMemory);
     }
     GuestProgram pending{{.serial = serial}};
-    for (std::size_t i = 0; i < pairs.size(); i += sizeof(Data)) {
+    for (std::size_t i = 0; i < pairs.size(); i += stride) {
         Data pair;
         std::memcpy(&pair, pairs.data() + i, sizeof(pair));
         if (!pair.data || !pair.control || pair.data % 256 || pair.control % 8) {
@@ -122,8 +153,7 @@ Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 a
             Word(control, 0xc) != 0x120 || Word(control, 0x10) != 0xb || index >= 6) {
             return 0;
         }
-        if (index >= stages.size() || (index == 0 && (control[0x6ec] != std::byte{} ||
-                                                      (Word(control, 0x74c) && Word(control, 0x758))))) {
+        if (index >= stages.size() || (index == 0 && Word(control, 0x74c) && Word(control, 0x758))) {
             return std::unexpected(Error::Unsupported);
         }
         const auto constants = Word(control, 0x700);
@@ -147,6 +177,12 @@ Result GuestProgram::SetShaders(Memory memory, MappedResources& resources, u64 a
             return std::unexpected(Error::InvalidMemory);
         }
         auto& stage = pending.stages[index].emplace();
+        if (index == 0 && control[0x6ec] != std::byte{}) {
+            stage.feedback = Feedback(control);
+            if (!stage.feedback) {
+                return std::unexpected(Error::Unsupported);
+            }
+        }
         std::memcpy(stage.header.data(), bytes.data() + entry, header_bytes);
         if ((stage.header.front() & 0x3fff) != (index == 0 ? 0x461u : 0x1462u)) {
             return 0;
