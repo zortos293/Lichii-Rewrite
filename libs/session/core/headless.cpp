@@ -1,5 +1,6 @@
 #include "session/core/headless.hpp"
 
+#include <charconv>
 #include <format>
 #include <fstream>
 
@@ -7,6 +8,16 @@ namespace lichii::session::headless {
 namespace {
 
 namespace fs = std::filesystem;
+constexpr std::string_view kRomFsPrefix = R"({"method":"session.romfs","path_hex":")";
+
+DebugRequest HexRequest(u32 id, std::string_view prefix, std::string_view bytes) {
+    std::string json{prefix};
+    for (const char byte : bytes) {
+        std::format_to(std::back_inserter(json), "{:02x}", static_cast<u8>(byte));
+    }
+    json += R"("})";
+    return {id, std::move(json)};
+}
 
 bool FreshRoot(const fs::path& root) {
     std::error_code error;
@@ -30,12 +41,36 @@ std::optional<DebugRequest> ReadMode(const fs::path& root) {
     if (!input.eof() || input.bad() || input.gcount() <= 0) {
         return {};
     }
-    std::string json{kModePrefix};
-    for (const char byte : std::string_view{mode.data(), static_cast<size_t>(input.gcount())}) {
-        std::format_to(std::back_inserter(json), "{:02x}", static_cast<u8>(byte));
+    return HexRequest(kCard, kModePrefix, {mode.data(), static_cast<size_t>(input.gcount())});
+}
+
+DebugRequest RomFsRequest(std::string_view path) {
+    return HexRequest(kRomFs, kRomFsPrefix, path);
+}
+
+std::optional<fs::path> RomFsPath(std::string_view json) {
+    constexpr std::string_view suffix = R"("})";
+    if (!json.starts_with(kRomFsPrefix) || !json.ends_with(suffix) ||
+        json.size() <= kRomFsPrefix.size() + suffix.size()) {
+        return {};
     }
-    json += R"("})";
-    return DebugRequest{kCard, std::move(json)};
+    json.remove_prefix(kRomFsPrefix.size());
+    json.remove_suffix(suffix.size());
+    if (json.size() % 2 || json.size() > 2 * 32768) {
+        return {};
+    }
+    std::u8string path;
+    while (!json.empty()) {
+        u8 byte{};
+        const auto* end = json.data() + 2;
+        const auto [next, error] = std::from_chars(json.data(), end, byte, 16);
+        if (error != std::errc{} || next != end || !byte) {
+            return {};
+        }
+        path.push_back(static_cast<char8_t>(byte));
+        json.remove_prefix(2);
+    }
+    return fs::path{path};
 }
 
 bool WriteReport(const fs::path& root, std::span<const u8> bytes) {
