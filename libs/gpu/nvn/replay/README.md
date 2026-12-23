@@ -36,8 +36,11 @@ snapshot cache hit. These are host work limits, not NVN memory charges.
   `Upload` copies bytes to an immutable, renderer-readable staging range. These calls may reserve
   storage but must not mutate guest destinations. Return no pin on failure. Each `owner` keeps
   the mapping, allocation and any sampler alive. Reuse of a guest address needs a new identity.
-- `Inputs` supplies the resolved programs, descriptor layouts and optional depth view for this
-  submission. A descriptor maps one NVN kind, stage and slot to a renderer set, binding and array
+- `Inputs` supplies the resolved programs, descriptor layouts, optional pinned depth view,
+  optional pinned color target at slot zero and optional viewport for this submission.
+  Set `Pipeline::push_bytes` to the size of the registered layout's push range, in whole
+  words up to 128 bytes. Submission checks `push_constants` against this range and copies
+  the values. A descriptor maps one NVN kind, stage and slot to a renderer set, binding and array
   element. Mark storage descriptors that shaders can write. Queue bindings persist until replaced
   or closed. Zero-sized buffer binds remove a slot. A missing required binding fails submission.
 - `Generation` queries the pinned range by pool identity, not by guest address. `Written` records
@@ -54,7 +57,9 @@ nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `A
 
 No guest queue, sync, event or window API is wired here. There is no guest CPU wait, event
 polling, present, texture copy, program switch, vertex layout, color target or general graphics
-state recording. Task and mesh stages are unsupported. The CPU/OS bridge must still build checked
+state recording. Submission inputs are not state-setting commands. The
+[Vulkan integration test](../../vk/renderer/README.md) exercises a subset of replay.
+Task and mesh stages are unsupported. The CPU/OS bridge must still build checked
 frames, route guest calls, supply mappings and return ABI results. See the
 [recorder notes](../recorder/README.md) and [GPU contracts](../../../../docs/adr/gpu-contracts.md).
 

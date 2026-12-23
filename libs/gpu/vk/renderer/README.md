@@ -1,0 +1,76 @@
+# Vulkan replay renderer
+
+`vk::VulkanRenderer` consumes the neutral `gpu::Renderer` calls. It owns one G1 device,
+one G6 buffer manager and one G7 pipeline cache. Create, use and destroy it on the same
+thread. Do not submit to that device elsewhere. Release the renderer before the window
+surface or guest arena goes away.
+
+## Compose a session
+
+1. Open the device on the native surface. Move it and the guest arena's single memory
+   tracker into `VulkanRenderer::Create`. Supply a checked, writable mapping callback
+   for `Map`. Keep its pin through the call. Route committed and aborted mapping edits
+   through the renderer's `MappingObserver` interface. Follow the
+   [memory rules](../../memory/README.md) for whole pages, exclusive access and CPU transitions.
+2. Map each fresh pool ID once. Outside CPU execution, call `WillWrite` **before**
+   a host write. Use `WillRead` before a CPU read. `Resolve` lands pending work and
+   returns the current generation for one checked pool range. Stop on `Failure()`.
+3. In the composition layer, specialize each shader with `Caps().ShaderCaps(stage)`.
+   Register only trusted G3 output. Give each new combination of specialized modules and
+   layout a fresh program key. Supply its complete push byte count, including gaps.
+   This path accepts up to 128 bytes in whole words. The caller owns the correspondence
+   between the declared range and shader code. G7 owns the imported modules.
+4. Supply the replay resource provider. Pin buffer ranges, upload storage and image
+   mappings through retirement, including while a queue is blocked. Return `Resolve`'s
+   current generation at execution. `Written` reports replay order, not completed
+   writeback. Do not invalidate the destination a second time.
+5. Submit handles to replay. `Pump()` issues ready work. Outside `Pump`, call
+   `NextCompletion()` until it returns an empty optional. For each returned submission,
+   call `Complete` on replay and check its result. Pump again to release dependent queues.
+   A blocked queue alone cannot make progress. Do not poll it in a loop.
+6. Call `Resize` with the drawable extent. To present, resolve the image again after
+   writeback. Pass its current view and crop to `Present`. Check `Failure()` and
+   `LastPresent()` for error, retry or suspension. There is one display per renderer.
+   `Device::PresentImage` borrows a same-device, blit-capable RGBA8 image in transfer
+   source layout and a checked in-bounds crop. It waits for the blit before returning.
+
+`Submit` does not wait for the GPU. `NextCompletion` can block. The renderer serializes
+operations through a reusable command buffer and fence. A later operation, mapping edit
+or host access can force earlier work to land first. Each image write goes through G4
+staging, Vulkan readback, fence wait, invalidation, conversion and a generation-checked
+G6 write. G6 handles buffer copies and their fences. A failed command stops the renderer.
+Do not retire failed work. Drain or stop the device before discarding replay's leases.
+
+## Scope and verification
+
+The supported paths are D32Float full depth clear, buffer copy, barriers, direct
+descriptor-free compute, and direct non-indexed graphics with one RGBA8 UNORM color
+target, one viewport and no vertex inputs or depth attachment. Images are single-sample
+2D views of the first mip and layer. Presentation uses a nearest blit to a FIFO UNORM
+swapchain. No general render-state recording, textures, descriptors, stencil, color
+clear, image-to-image copy, frame capture, guest window calls or production resource
+provider. This path stages each operation separately. It is not a performance baseline.
+
+After building the Linux preset, run with `vulkan-validationlayers` installed:
+
+```sh
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
+ctest --preset linux -R tests/renderer -V
+```
+
+The test supplies synthetic Switch 1 command frames, GPU addresses and a one-slot upload
+allocator. It uses a real memory arena, pins, recorder, replay, shader translator, pipeline
+cache and Vulkan queue on lavapipe. The synthetic Maxwell vertex program uses vertex ID
+bits to select the signs of X and Y. It emits `(-1,-1)`, `(1,-1)`, `(-1,1)` at Z = -1.
+The vertex push selects clipping or depth adjustment. The test overwrites that word after
+each submit, compares every pixel against a pixel-center triangle equation and scissor,
+then checks the Xvfb screen independently. The compute shader has no observable output;
+that test checks dispatch and retirement only.
+
+The synthetic instruction encodings and push layout use the pinned ScarletNX
+[Maxwell decoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm53.decode),
+[integer operations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sail/sm53_int.sail),
+[position fix](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/emit_io.c#L72-L120)
+and [push block declarations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L3090-L3111)
+as references. Copyright 2026 the ScarletNX contributors.

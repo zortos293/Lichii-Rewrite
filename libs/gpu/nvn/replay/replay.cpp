@@ -20,7 +20,7 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
                 refresh(std::get<SampledImage>(value.resource).image.storage);
             }
         }
-        return Bindings{{shaders.key, shaders.hashes}, values};
+        return Bindings{{shaders.key, shaders.hashes}, values, shaders.push_constants};
     };
     const auto written = [&](const detail::Shaders& shaders, const std::vector<Binding>& values) {
         for (auto index : shaders.writes) {
@@ -37,12 +37,22 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     for (auto& command : batch.commands) {
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
             auto current = state();
+            if (batch.color) {
+                refresh(batch.color->image.storage);
+                current.colors = {&batch.color, 1};
+            }
+            if (batch.viewport) {
+                current.viewports = {&*batch.viewport, 1};
+            }
             current.bindings = bindings(batch.graphics, draw->bindings);
             current.indices = draw->indices;
             if (current.indices) {
                 refresh(current.indices->buffer);
             }
             renderer.Draw(current, draw->call);
+            if (batch.color && batch.color->write_mask) {
+                resources.Written(batch.color->image.storage);
+            }
             written(batch.graphics, draw->bindings);
         } else if (auto* dispatch = std::get_if<detail::Dispatch>(&command)) {
             renderer.Dispatch({submission, bindings(batch.compute, dispatch->bindings), dispatch->groups});

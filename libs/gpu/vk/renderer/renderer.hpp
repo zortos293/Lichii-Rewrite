@@ -1,0 +1,107 @@
+#pragma once
+
+#include "base/assert.hpp"
+#include "gpu/renderer.hpp"
+#include "gpu/vk/buffer/buffers.hpp"
+#include "gpu/vk/pipeline/pipeline.hpp"
+
+#include <deque>
+#include <set>
+#include <thread>
+
+namespace lichii::gpu::vk {
+
+class Target;
+
+class VulkanRenderer final : public Renderer, public memory::MappingObserver {
+public:
+    using CheckedMapping = std::function<std::span<std::byte>(GuestRange)>;
+    static std::expected<std::unique_ptr<VulkanRenderer>, Error>
+    Create(std::unique_ptr<Device> device, std::unique_ptr<memory::Tracker> tracker, CheckedMapping mapping);
+    ~VulkanRenderer() override;
+    VulkanRenderer(const VulkanRenderer&) = delete;
+    VulkanRenderer& operator=(const VulkanRenderer&) = delete;
+
+    [[nodiscard]] std::expected<std::optional<Submission>, Error> NextCompletion();
+    [[nodiscard]] std::optional<BufferRange> Resolve(PoolId id, u64 offset, u64 size);
+    [[nodiscard]] const std::optional<Error>& Failure() const { return failure_; }
+    [[nodiscard]] std::optional<Presentation> LastPresent() const { return presented_; }
+    [[nodiscard]] const Capabilities& Caps() const { return device_->Caps(); }
+    [[nodiscard]] std::expected<void, Error> RegisterGraphics(Program program,
+                                                              const shader::Translated& vertex,
+                                                              const shader::Translated& fragment,
+                                                              u32 push_bytes);
+    [[nodiscard]] std::expected<void, Error>
+    RegisterCompute(Program program, const shader::Translated& compute, u32 push_bytes);
+    void Resize(VkExtent2D pixels);
+    void BeginChange(GuestRange range) override;
+    void EndChange(bool committed) override;
+    [[nodiscard]] bool BeginCpu();
+    void EndCpu();
+    [[nodiscard]] bool WillWrite(GuestRange range);
+
+    void Map(PoolId pool, GuestRange range) override;
+    void LandWrites(GuestRange range) override;
+    void WillRead(GuestRange range) override;
+    void Unmap(GuestRange range) override;
+    void Draw(const DrawState& state, const DrawCall& call) override;
+    void Dispatch(const DispatchState& state) override;
+    void Clear(const DrawState& state, const ClearCall& call) override;
+    void Copy(const CopyCall& call) override;
+    void Barrier(Submission submission, BarrierKind kind) override;
+    void Wait(Submission submission, SyncpointId point, u64 value) override;
+    void Signal(Submission submission, SyncpointId point, u64 value) override;
+    void Submit(Submission submission) override;
+    void Present(const PresentCall& call) override;
+    std::expected<Capture, std::string> CaptureFrame(CaptureKind kind) override;
+    void RejectShader(ShaderHash shader, bool reject) override;
+
+private:
+    VulkanRenderer(std::unique_ptr<Device> device, CheckedMapping mapping);
+    void CheckOwner() const { LICHII_ASSERT(owner_ == std::this_thread::get_id()); }
+    void Run(auto&& work) {
+        CheckOwner();
+        if (!failure_) {
+            try {
+                work();
+            } catch (const Error& error) {
+                failure_ = buffers_->Failure().value_or(error);
+                device_->Api().vkDeviceWaitIdle(device_->Handle());
+            }
+        }
+    }
+    void Drain();
+    void Begin();
+    void BeginTarget(const ImageView& view, VkImageUsageFlags usage);
+    void Send(VkCommandBuffer commands);
+    struct Stages {
+        const PipelineShader* first;
+        const PipelineShader* fragment;
+        u32 push_bytes;
+        std::vector<ShaderHash> hashes;
+    };
+    const Stages& Lookup(const Bindings& bindings, bool graphics) const;
+    void Bind(Pipeline pipeline, const Bindings& bindings, VkPipelineBindPoint point);
+
+    const std::thread::id owner_{std::this_thread::get_id()};
+    std::unique_ptr<Device> device_;
+    std::unique_ptr<Buffers> buffers_;
+    std::unique_ptr<Pipelines> pipelines_;
+    std::map<ProgramKey, Stages> programs_;
+    CheckedMapping mapping_;
+    VkCommandPool pool_{};
+    VkCommandBuffer commands_{};
+    VkFence fence_{};
+    bool pending_{};
+    std::unique_ptr<Target> target_;
+    std::map<SyncpointId, u64> signals_;
+    std::deque<Submission> issued_;
+    std::map<QueueId, SubmissionId> completed_;
+    std::optional<DisplayId> display_;
+    std::optional<Error> failure_;
+    std::optional<Presentation> presented_;
+    VkExtent2D pixels_{};
+    std::set<ShaderHash> rejected_;
+};
+
+} // namespace lichii::gpu::vk

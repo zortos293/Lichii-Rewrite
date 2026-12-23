@@ -163,6 +163,14 @@ std::optional<BufferRange> Buffers::Resolve(PoolId id, u64 offset, u64 size) {
     return tracker_->Resolve(id, offset, size);
 }
 
+std::span<const std::byte> Buffers::View(BufferRange range) {
+    return LandWrites() ? tracker_->View(range) : std::span<const std::byte>{};
+}
+
+bool Buffers::Write(BufferRange range, std::span<const std::byte> bytes) {
+    return LandWrites() && tracker_->Write(range, bytes);
+}
+
 bool Buffers::Copy(BufferRange source, BufferRange destination) try {
     if (!LandWrites() || source.size != destination.size || tracker_->View(destination).empty()) {
         return false;

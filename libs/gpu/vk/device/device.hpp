@@ -7,6 +7,7 @@
 
 #include <expected>
 #include <memory>
+#include <variant>
 
 namespace lichii::gpu::vk {
 
@@ -16,6 +17,11 @@ struct Error {
 };
 
 enum class Presentation : u8 { Presented, Suspended, Retry };
+
+struct PresentImageSource {
+    VkImage image;
+    VkRect2D crop;
+};
 
 class Device {
 public:
@@ -36,6 +42,8 @@ public:
     VkExtent2D Extent() const { return extent; }
 
     [[nodiscard]] std::expected<Presentation, Error> PresentClear(VkExtent2D pixels, VkClearColorValue color);
+    [[nodiscard]] std::expected<Presentation, Error> PresentImage(VkExtent2D pixels,
+                                                                  PresentImageSource source);
 
 private:
     Device() = default;
@@ -43,8 +51,9 @@ private:
     void CreateDevice();
     void ReleaseSwapchain();
     bool Rebuild(VkExtent2D pixels);
-    void Record(VkImage image, VkClearColorValue color);
-    Presentation Draw(VkExtent2D pixels, VkClearColorValue color);
+    using Source = std::variant<VkClearColorValue, PresentImageSource>;
+    void Record(VkImage image, const Source& source);
+    Presentation Draw(VkExtent2D pixels, const Source& source);
 
     VkInstance instance{};
     VolkInstanceTable loader{};
@@ -62,6 +71,7 @@ private:
     VkFence submitted{};
     VkSemaphore acquired{};
     VkSwapchainKHR chain{};
+    VkFormat format_{};
     VkExtent2D requested{}, extent{};
     std::vector<VkImage> images;
     std::vector<VkSemaphore> ready;

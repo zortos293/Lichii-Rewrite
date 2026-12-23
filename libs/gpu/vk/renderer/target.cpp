@@ -1,0 +1,169 @@
+#include "gpu/vk/renderer/target.hpp"
+
+#include "gpu/vk/device/check.hpp"
+#include "gpu/vk/image/format.hpp"
+
+namespace lichii::gpu::vk {
+namespace {
+
+VkDeviceMemory Allocate(Device& device, VkMemoryRequirements requirements, VkMemoryPropertyFlags flags) {
+    VkPhysicalDeviceMemoryProperties properties{};
+    device.Loader().vkGetPhysicalDeviceMemoryProperties(device.Physical(), &properties);
+    for (u32 i = 0; i < properties.memoryTypeCount; ++i) {
+        if ((requirements.memoryTypeBits & (1u << i)) &&
+            (properties.memoryTypes[i].propertyFlags & flags) == flags) {
+            VkMemoryAllocateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            info.allocationSize = requirements.size;
+            info.memoryTypeIndex = i;
+            return CreateHandle<VkDeviceMemory>("allocate target", device.Api().vkAllocateMemory,
+                                                device.Handle(), &info, nullptr);
+        }
+    }
+    throw Error{"target memory type", VK_ERROR_FEATURE_NOT_PRESENT};
+}
+
+} // namespace
+
+Target::~Target() {
+    const auto& api = device_.Api();
+    const auto handle = device_.Handle();
+    if (!bytes_.empty()) {
+        api.vkUnmapMemory(handle, mapped_.memory);
+    }
+    api.vkDestroyBuffer(handle, staging_, nullptr);
+    api.vkFreeMemory(handle, mapped_.memory, nullptr);
+    api.vkDestroyImageView(handle, view_, nullptr);
+    api.vkDestroyImage(handle, image_, nullptr);
+    api.vkFreeMemory(handle, memory_, nullptr);
+}
+
+void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage) {
+    const bool depth = image.format == Format::D32Float;
+    const auto plan = ImageTransfer::Plan(image);
+    if (!plan || (!depth && image.format != Format::Rgba8Unorm) || image.samples != 1 ||
+        image.extent.depth != 1 || image.base_layer || image.layers != 1 || image.base_mip ||
+        image.levels != 1) {
+        throw Error{"single-sample 2D target", VK_ERROR_FORMAT_NOT_SUPPORTED};
+    }
+    transfer_ = *plan;
+    if (buffers.View(image.storage).empty()) {
+        throw Error{"stale render target", VK_ERROR_UNKNOWN};
+    }
+    storage_ = *buffers.Resolve(image.storage.pool, image.storage.offset, plan->GuestBytes());
+    const auto& api = device_.Api();
+    const auto handle = device_.Handle();
+    VkImageCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    info.imageType = VK_IMAGE_TYPE_2D;
+    info.format = HostFormat(image.format);
+    info.extent = {image.extent.width, image.extent.height, 1};
+    info.mipLevels = info.arrayLayers = 1;
+    info.samples = VK_SAMPLE_COUNT_1_BIT;
+    info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | usage;
+    VkImageFormatProperties properties{};
+    Check(device_.Loader().vkGetPhysicalDeviceImageFormatProperties(
+              device_.Physical(), info.format, info.imageType, info.tiling, info.usage, 0, &properties),
+          "check target usage");
+    if (info.extent.width > properties.maxExtent.width || info.extent.height > properties.maxExtent.height) {
+        throw Error{"target size", VK_ERROR_FORMAT_NOT_SUPPORTED};
+    }
+    image_ = CreateHandle<VkImage>("create target", api.vkCreateImage, handle, &info, nullptr);
+    VkMemoryRequirements requirements{};
+    api.vkGetImageMemoryRequirements(handle, image_, &requirements);
+    memory_ = Allocate(device_, requirements, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    Check(api.vkBindImageMemory(handle, image_, memory_, 0), "bind target");
+    copy_.imageSubresource = {depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    copy_.imageExtent = info.extent;
+    if (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) {
+        VkImageViewCreateInfo view{};
+        view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view.image = image_;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = info.format;
+        view.subresourceRange = Range();
+        view_ =
+            CreateHandle<VkImageView>("create target view", api.vkCreateImageView, handle, &view, nullptr);
+    }
+    VkBufferCreateInfo buffer{};
+    buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    buffer.size = plan->StagingBytes();
+    buffer.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    staging_ = CreateHandle<VkBuffer>("create staging", api.vkCreateBuffer, handle, &buffer, nullptr);
+    api.vkGetBufferMemoryRequirements(handle, staging_, &requirements);
+    mapped_.sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE;
+    mapped_.memory = Allocate(device_, requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    mapped_.size = VK_WHOLE_SIZE;
+    Check(api.vkBindBufferMemory(handle, staging_, mapped_.memory, 0), "bind staging");
+    void* data{};
+    Check(api.vkMapMemory(handle, mapped_.memory, 0, VK_WHOLE_SIZE, 0, &data), "map staging");
+    bytes_ = {static_cast<std::byte*>(data), buffer.size};
+}
+
+void Target::Transition(VkCommandBuffer commands, VkImageLayout layout) {
+    VkImageMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+    barrier.srcStageMask = barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.oldLayout = layout_;
+    barrier.newLayout = layout;
+    barrier.image = image_;
+    barrier.subresourceRange = Range();
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.imageMemoryBarrierCount = 1;
+    dependency.pImageMemoryBarriers = &barrier;
+    VkMemoryBarrier2 staging{};
+    if (layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        staging.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        staging.srcStageMask = staging.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        staging.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        staging.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        dependency.memoryBarrierCount = 1;
+        dependency.pMemoryBarriers = &staging;
+    }
+    device_.Api().vkCmdPipelineBarrier2(commands, &dependency);
+    layout_ = layout;
+}
+
+void Target::Upload(Buffers& buffers, VkCommandBuffer commands) {
+    if (!transfer_->Upload(buffers.View(storage_), bytes_)) {
+        throw Error{"stage target", VK_ERROR_UNKNOWN};
+    }
+    Check(device_.Api().vkFlushMappedMemoryRanges(device_.Handle(), 1, &mapped_), "flush staging");
+    Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    device_.Api().vkCmdCopyBufferToImage(commands, staging_, image_, layout_, 1, &copy_);
+}
+
+void Target::Readback(VkCommandBuffer commands) {
+    Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    device_.Api().vkCmdCopyImageToBuffer(commands, image_, layout_, staging_, 1, &copy_);
+    VkMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    device_.Api().vkCmdPipelineBarrier2(commands, &dependency);
+    write_ = true;
+}
+
+void Target::Commit(Buffers& buffers) {
+    if (!write_) {
+        return;
+    }
+    Check(device_.Api().vkInvalidateMappedMemoryRanges(device_.Handle(), 1, &mapped_), "read target");
+    const auto original = buffers.View(storage_);
+    std::vector<std::byte> output(original.begin(), original.end());
+    if (!transfer_->Download(bytes_, output) || !buffers.Write(storage_, output)) {
+        throw Error{"land render target", VK_ERROR_UNKNOWN};
+    }
+}
+
+} // namespace lichii::gpu::vk

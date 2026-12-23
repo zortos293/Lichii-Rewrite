@@ -25,6 +25,7 @@ struct Upload {
 struct Shaders {
     ProgramKey key{};
     std::vector<ShaderHash> hashes;
+    std::vector<std::byte> push_constants;
     std::vector<std::size_t> writes;
 };
 
@@ -33,6 +34,8 @@ struct Batch {
     std::vector<Submission> waits;
     Shaders graphics, compute;
     std::optional<ImageView> depth;
+    std::optional<ColorTarget> color;
+    std::optional<Viewport> viewport;
     std::vector<std::variant<Draw, Dispatch, gpu::ClearDepthStencil, Upload, BarrierKind>> commands;
     std::vector<Lease> leases;
 };
