@@ -79,6 +79,13 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             Push push;
             if (const auto& program = draw->graphics) {
                 push = DrawPush(current, program->near_zero);
+                if (const auto* direct = std::get_if<Direct>(&draw->call.arguments);
+                    direct && direct->first_instance) {
+                    const auto caps = renderer.ShaderCaps(shader::Stage::Vertex);
+                    if (!caps || !caps->draw_parameters) {
+                        push[0] = direct->first_instance;
+                    }
+                }
                 current.bindings.program = {program->key, program->hashes};
                 current.bindings.push_constants = std::as_bytes(std::span{push});
             }

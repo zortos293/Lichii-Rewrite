@@ -63,6 +63,14 @@ struct DrawElementsBaseVertex {
     i32 primitive, index_type, count, base_vertex;
     u64 index_buffer;
 };
+struct DrawArraysInstanced {
+    DrawArrays draw;
+    i32 base_instance, instances;
+};
+struct DrawElementsInstanced {
+    DrawElementsBaseVertex draw;
+    i32 base_instance, instances;
+};
 struct DispatchCompute {
     i32 x, y, z;
 };
@@ -188,13 +196,14 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                             BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture,
-                             BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor,
-                             ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages,
-                             SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
-                             BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams,
-                             BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements>;
+using Command =
+    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
+                 UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
+                 BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
+                 BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
+                 DrawArraysInstanced, DrawElementsInstanced>;
 
 enum class Error {
     UnknownFunction,
