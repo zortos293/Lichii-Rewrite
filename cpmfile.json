@@ -5,6 +5,12 @@
     "hash": "91d24360f561e18ad194620300a32cf741ce026a34849cbd284b4e23cfa72ea50ed7a3fcc783e190751a16897623ae75bd52f492fcffc4865cf1c323a40432b5",
     "options": ["SDL_STATIC ON", "SDL_SHARED OFF", "SDL_TEST_LIBRARY OFF", "SDL_UNIX_CONSOLE_BUILD ON"]
   },
+  "opus": {
+    "url": "https://github.com/xiph/opus/archive/refs/tags/v1.6.1.tar.gz",
+    "version": "v1.6.1",
+    "hash": "b9a504f8576c977df57caee808412ab95e7424e9a64e3dd4045f05616c3ed58706bc3549195b61e25721e299547509d15206d246d96f1a307b82562b703b412c",
+    "options": ["BUILD_TESTING OFF", "OPUS_BUILD_TESTING OFF", "OPUS_BUILD_PROGRAMS OFF", "OPUS_DISABLE_INTRINSICS ON"]
+  },
   "nlohmann_json": {
     "repo": "nlohmann/json",
     "version": "v3.12.0",

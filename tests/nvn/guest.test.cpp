@@ -27,6 +27,7 @@ constexpr u64 kGpu = 0x100000000, kUpload = kData + 0x20000;
 struct Trace final : Renderer, Mappings {
     os::memory::Arena* arena{};
     bool keep_pins{true};
+    u64 pool_spacing{};
     bool unavailable{};
     std::weak_ptr<const void> staging;
     u64 generation{1};
@@ -69,7 +70,7 @@ struct Trace final : Renderer, Mappings {
         if (keep_pins && !owner->Access(storage.address, storage.size, P::ReadWrite)) {
             return {};
         }
-        return Pinned<u64>{kGpu, owner};
+        return Pinned<u64>{kGpu + (static_cast<u64>(pool.id) - 1) * pool_spacing, owner};
     }
     std::optional<Pinned<UploadSpace>> ReserveUpload(u64 size) override {
         if (!staging.expired() || size > arena->HostPage()) {
@@ -186,6 +187,10 @@ struct Machine final : cpu::Host, Memory::Mapping {
         regs.x[16] = address;
         std::ranges::copy(args, regs.x.begin());
         regs.v[0].low = std::bit_cast<u32>(depth);
+        return RunRegisters(regs);
+    }
+
+    u64 RunRegisters(cpu::Registers& regs) {
         returned = false;
         error.reset();
         thread->Run(regs);
@@ -216,6 +221,13 @@ struct Machine final : cpu::Host, Memory::Mapping {
     u64 Call(std::string_view name, std::array<u64, 8> args, f32 depth = 0) {
         const auto result = Run(Lookup(name), args, depth);
         REQUIRE_FALSE(error);
+        return result;
+    }
+
+    std::optional<Pinned<ImageView>> Image(u64 address) {
+        pins.emplace(*arena);
+        const auto result = guest.Image(address);
+        pins.reset();
         return result;
     }
 
@@ -287,10 +299,12 @@ TEST_CASE("An A64 lookup cannot route another SVC or invent a successful functio
     CHECK(m.Run(m.guest.Bootstrap(), {kName}) == kName);
     CHECK(m.error == Error::UnknownFunction);
     CHECK(m.Run(m.Lookup("nvnTextureBuilderSetDevice"), {kBuilder, kDevice}) == kBuilder);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(m.Lookup("nvnSamplerBuilderSetDevice"), {kBuilder, kDevice}) == kBuilder);
     CHECK(m.error == Error::Unsupported);
     const auto names = UnimplementedCalls();
     CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnMissingGuest"; }));
-    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnTextureBuilderSetDevice"; }));
+    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerBuilderSetDevice"; }));
 }
 
 TEST_CASE("Return bits follow the generated A64 signature") {
@@ -491,6 +505,273 @@ TEST_CASE("Handle arrays and object identities stay within one address space") {
     m.Drain();
     CHECK(m.trace.completed.size() == 1);
     CHECK(second.trace.completed.empty());
+}
+
+TEST_CASE("A64 texture builders preserve the device, round-trip fields and reset unused dimensions") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 b = kBuilder, out = kBuilder + 0x100;
+    m.Call("nvnTextureBuilderSetDevice", {b, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {b});
+    CHECK(m.Call("nvnTextureBuilderGetDevice", {b}) == kDevice);
+    CHECK(m.Call("nvnTextureBuilderGetTarget", {b}) == 1);
+    CHECK(m.Call("nvnTextureBuilderGetLevels", {b}) == 1);
+    m.Call("nvnTextureBuilderSetFlags", {b, 8});
+    m.Call("nvnTextureBuilderSetTarget", {b, 4});
+    m.Call("nvnTextureBuilderSetFormat", {b, 0x9a});
+    m.Call("nvnTextureBuilderSetWidth", {b, 48});
+    m.Call("nvnTextureBuilderSetHeight", {b, 24});
+    m.Call("nvnTextureBuilderSetDepth", {b, 5});
+    m.Call("nvnTextureBuilderSetLevels", {b, 3});
+    m.Call("nvnTextureBuilderSetSamples", {b, 4});
+    CHECK(m.Call("nvnTextureBuilderGetFlags", {b}) == 8);
+    CHECK(m.Call("nvnTextureBuilderGetTarget", {b}) == 4);
+    CHECK(m.Call("nvnTextureBuilderGetFormat", {b}) == 0x9a);
+    CHECK(m.Call("nvnTextureBuilderGetWidth", {b}) == 48);
+    CHECK(m.Call("nvnTextureBuilderGetHeight", {b}) == 24);
+    CHECK(m.Call("nvnTextureBuilderGetDepth", {b}) == 5);
+    CHECK(m.Call("nvnTextureBuilderGetLevels", {b}) == 3);
+    CHECK(m.Call("nvnTextureBuilderGetSamples", {b}) == 4);
+    m.Call("nvnTextureBuilderSetSize2D", {b, 40, 20});
+    CHECK(m.Call("nvnTextureBuilderGetDepth", {b}) == 1);
+    m.Call("nvnTextureBuilderSetSize3D", {b, 16, 16, 4});
+    CHECK(m.Call("nvnTextureBuilderGetDepth", {b}) == 4);
+    m.Call("nvnTextureBuilderSetSize1D", {b, 64});
+    CHECK(m.Call("nvnTextureBuilderGetHeight", {b}) == 1);
+    CHECK(m.Call("nvnTextureBuilderGetDepth", {b}) == 1);
+    m.Call("nvnTextureBuilderSetDefaults", {b});
+    m.Call("nvnTextureBuilderSetSwizzle", {b, 4, 0, 2, 1});
+    m.Call("nvnTextureBuilderSetDepthStencilMode", {b, 1});
+    m.Call("nvnTextureBuilderSetStride", {b, 0x240});
+    m.Call("nvnTextureBuilderSetGLTextureName", {b, 0x1234abcd});
+    m.Call("nvnTextureBuilderSetPackagedTextureData", {b, out});
+    const u64 layout = 0xf123;
+    std::memcpy(m.arena->Base() + out, &layout, sizeof(layout));
+    m.Call("nvnTextureBuilderSetPackagedTextureLayout", {b, out});
+    CHECK(m.Call("nvnTextureBuilderGetPackagedTextureLayout", {b, out}) == 1);
+    CHECK(m.arena->Read<u32>(out) == 0x123);
+    CHECK(m.Call("nvnTextureBuilderGetPackagedTextureData", {b}) == out);
+    CHECK(m.Call("nvnTextureBuilderGetGLTextureName", {b}) == 0x1234abcd);
+    CHECK(m.Call("nvnTextureBuilderGetDepthStencilMode", {b}) == 1);
+    CHECK(m.Call("nvnTextureBuilderGetStride", {b}) == 0x240);
+    m.Run(m.Lookup("nvnTextureBuilderGetSwizzle"), {b, out, out + 4, kStack, out + 12});
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(m.arena->Read<u32>(out) == 0x123);
+    m.Call("nvnTextureBuilderGetSwizzle", {b, out, out + 4, out + 8, out + 12});
+    CHECK(m.arena->Read<u32>(out) == 4);
+    CHECK(m.arena->Read<u32>(out + 4) == 0);
+    CHECK(m.arena->Read<u32>(out + 8) == 2);
+    CHECK(m.arena->Read<u32>(out + 12) == 1);
+    m.Call("nvnTextureBuilderSetDefaults", {b});
+    CHECK(m.Call("nvnTextureBuilderGetPackagedTextureLayout", {b, out}) == 0);
+    CHECK(m.Call("nvnTextureBuilderGetPackagedTextureData", {b}) == 0);
+    CHECK(m.Call("nvnTextureBuilderGetDevice", {b}) == kDevice);
+}
+
+TEST_CASE("A64 textures retain exact mapped ranges independently of builder, pool and guest address reuse") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 b = kBuilder, p = b + 0x100, pool = kData + 0xe000, storage = kData + 0x10000;
+    constexpr u64 texture = kData + 0xf000, twin = texture + 0x200, size = 0x10000;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {p});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {p, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {p, storage, size});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {p, 0x21});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, p}) == 1);
+    m.Call("nvnTextureBuilderSetDevice", {b, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {b});
+    m.Call("nvnTextureBuilderSetFormat", {b, 0x25});
+    m.Call("nvnTextureBuilderSetSize2D", {b, 64, 64});
+    m.Call("nvnTextureBuilderSetLevels", {b, 3});
+    CHECK(m.Call("nvnTextureBuilderGetStorageSize", {b}) == 21504);
+    CHECK(m.Call("nvnTextureBuilderGetStorageAlignment", {b}) == 512);
+    CHECK(m.Call("nvnTextureBuilderGetStorageClass", {b}) == 0x1fe);
+    CHECK(m.Call("nvnTextureBuilderGetRawStorageClass", {b}) == 2);
+    CHECK(m.Call("nvnTextureBuilderGetViewOffset", {b, 0}) == 0);
+    CHECK(m.Call("nvnTextureBuilderGetZCullStorageSize", {b}) == 0);
+    constexpr u64 tile = p + 0x100;
+    std::memset(m.arena->Base() + tile, 0xee, 16);
+    m.Call("nvnTextureBuilderGetSparseTileLayout", {b, tile});
+    CHECK(m.arena->Read<u64>(tile) == 0);
+    CHECK(m.arena->Read<u64>(tile + 8) == 0);
+    m.Call("nvnTextureBuilderSetStorage", {b, pool, 4096});
+    CHECK(m.Call("nvnTextureBuilderGetMemoryPool", {b}) == pool);
+    CHECK(m.Call("nvnTextureBuilderGetMemoryOffset", {b}) == 4096);
+    const auto initialize = m.Lookup("nvnTextureInitialize");
+
+    SECTION("Rejected initialization does not publish a handle or leave a pin") {
+        for (const auto offset : std::array<u64, 4>{~u64{0}, 1, size - 512, 0x7ffffffffffffe00}) {
+            m.Call("nvnTextureBuilderSetStorage", {b, pool, offset});
+            CHECK(m.Call("nvnTextureInitialize", {texture, b}) == 0);
+            CHECK_FALSE(m.Image(texture));
+        }
+        m.Call("nvnTextureBuilderSetStorage", {b, pool, 0});
+        m.trace.unavailable = true;
+        m.Run(initialize, {texture, b});
+        CHECK(m.error == Error::InvalidMemory);
+        m.trace.unavailable = false;
+        m.Run(initialize, {kStack - 4, b});
+        CHECK(m.error == Error::InvalidMemory);
+        m.Run(initialize, {texture, kStack - 8});
+        CHECK(m.error == Error::InvalidMemory);
+        m.Call("nvnTextureBuilderSetFormat", {b, 0x10025});
+        m.Run(initialize, {texture, b});
+        CHECK(m.error == Error::Unsupported);
+        CHECK_FALSE(m.Image(texture));
+        m.Call("nvnMemoryPoolFinalize", {pool});
+        CHECK(m.arena->Unmap(storage, size).Ok());
+    }
+    SECTION("Recreating a pool at the same address does not rebind a stale builder") {
+        m.Call("nvnMemoryPoolFinalize", {pool});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, p}) == 1);
+        m.Run(initialize, {texture, b});
+        CHECK(m.error == Error::InvalidObject);
+        m.Call("nvnTextureBuilderSetStorage", {b, pool, 4096});
+        REQUIRE(m.Call("nvnTextureInitialize", {texture, b}) == 1);
+        REQUIRE(m.Image(texture));
+        CHECK(m.Image(texture)->value.storage.pool == PoolId{2});
+    }
+    SECTION("Object identities and independent snapshots survive teardown in either order") {
+        REQUIRE(m.Call("nvnTextureInitialize", {texture, b}) == 1);
+        REQUIRE(m.Call("nvnTextureInitialize", {twin, b}) == 1);
+        CHECK(m.Call("nvnTextureCompare", {texture, twin}) == 1);
+        m.Run(initialize, {texture, b});
+        CHECK(m.error == Error::InvalidObject);
+        const auto old = m.arena->Read<u64>(texture);
+        REQUIRE(old);
+        m.Call("nvnTextureFinalize", {texture});
+        CHECK_FALSE(m.Image(texture));
+        m.Call("nvnTextureBuilderSetSize2D", {b, 16, 16});
+        m.Call("nvnTextureBuilderSetLevels", {b, 1});
+        m.Call("nvnTextureBuilderSetSwizzle", {b, 4, 3, 2, 1});
+        m.Call("nvnTextureBuilderSetStorage", {b, pool, 0});
+        REQUIRE(m.Call("nvnTextureInitialize", {texture, b}) == 1);
+        CHECK(m.Call("nvnTextureCompare", {texture, twin}) == 0);
+        const auto serial = m.arena->Read<u64>(texture);
+        REQUIRE(serial);
+        std::memcpy(m.arena->Base() + texture, &*old, sizeof(u64));
+        CHECK_FALSE(m.Image(texture));
+        std::memcpy(m.arena->Base() + texture, &*serial, sizeof(u64));
+        CHECK(m.Call("nvnTextureGetTextureAddress", {twin}) -
+                  m.Call("nvnTextureGetTextureAddress", {texture}) ==
+              4096);
+        CHECK(m.Call("nvnTextureGetStorageSize", {texture}) == 1024);
+        CHECK(m.Call("nvnTextureGetStorageClass", {texture}) == 0x1fe);
+        CHECK(m.Call("nvnTextureGetRawStorageClass", {texture}) == 2);
+        CHECK(m.Call("nvnTextureGetZCullStorageSize", {texture}) == 0);
+        CHECK(m.Call("nvnTextureGetDepthStencilMode", {texture}) == 0);
+        CHECK(m.Call("nvnTextureGetStride", {texture}) == 0);
+        CHECK(m.Call("nvnTextureGetViewOffset", {texture, 0}) == 0);
+        m.Call("nvnTextureGetSwizzle", {texture, tile, tile + 4, tile + 8, tile + 12});
+        CHECK(m.arena->Read<u32>(tile) == 4);
+        CHECK(m.arena->Read<u32>(tile + 4) == 3);
+        CHECK(m.arena->Read<u32>(tile + 8) == 2);
+        CHECK(m.arena->Read<u32>(tile + 12) == 1);
+        m.Call("nvnTextureGetSparseTileLayout", {texture, tile});
+        CHECK(m.arena->Read<u64>(tile) == 0);
+        CHECK(m.arena->Read<u64>(tile + 8) == 0);
+        CHECK(m.Call("nvnTextureGetWidth", {twin}) == 64);
+        CHECK(m.Call("nvnTextureGetHeight", {twin}) == 64);
+        CHECK(m.Call("nvnTextureGetDepth", {twin}) == 1);
+        CHECK(m.Call("nvnTextureGetSamples", {twin}) == 0);
+        CHECK(m.Call("nvnTextureGetFlags", {twin}) == 0);
+        CHECK(m.Call("nvnTextureGetFormat", {twin}) == 0x25);
+        CHECK(m.Call("nvnTextureGetTarget", {twin}) == 1);
+        CHECK(m.Call("nvnTextureGetLevels", {twin}) == 3);
+        CHECK(m.Call("nvnTextureGetMemoryPool", {twin}) == pool);
+        CHECK(m.Call("nvnTextureGetMemoryOffset", {twin}) == 4096);
+        m.Call("nvnTextureFinalize", {texture});
+        m.Call("nvnMemoryPoolFinalize", {pool});
+        CHECK_FALSE(m.guest.Storage().Buffer(kGpu, 4));
+        CHECK_FALSE(m.arena->Unmap(storage, size).Ok());
+        auto snapshot = m.Image(twin);
+        REQUIRE(snapshot);
+        CHECK(snapshot->value.storage == BufferRange{PoolId{1}, 4096, 21504, 1});
+        CHECK(snapshot->value.levels == 3);
+        m.Call("nvnTextureFinalize", {twin});
+        CHECK_FALSE(m.Image(twin));
+        CHECK_FALSE(m.arena->Unmap(storage, size).Ok());
+        snapshot.reset();
+        CHECK(m.arena->Unmap(storage, size).Ok());
+    }
+    SECTION("A depth target remains mapped through actual G5 queue retirement") {
+        m.Call("nvnTextureBuilderSetFormat", {b, 0x34});
+        m.Call("nvnTextureBuilderSetLevels", {b, 1});
+        m.Call("nvnTextureBuilderSetStorage", {b, pool, 0});
+        REQUIRE(m.Call("nvnTextureInitialize", {texture, b}) == 1);
+        m.inputs.depth = m.Image(texture);
+        REQUIRE(m.inputs.depth);
+        CHECK(m.Call("nvnTextureGetZCullStorageSize", {texture}) == 352);
+        CHECK(m.inputs.depth->value.format == Format::D32Float);
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 0.625f);
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        std::memcpy(m.arena->Base() + b, &list, sizeof(list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, b});
+        m.inputs = {};
+        m.Call("nvnTextureFinalize", {texture});
+        m.Call("nvnMemoryPoolFinalize", {pool});
+        REQUIRE((m.guest.Pump() == 1u));
+        CHECK(m.trace.depths == std::vector{0.625f});
+        CHECK_FALSE(m.arena->Unmap(storage, size).Ok());
+        m.Drain();
+        CHECK(m.arena->Unmap(storage, size).Ok());
+    }
+}
+
+TEST_CASE("Amberlith's compiled BringUp creates a pinned target before the first clear", "[.amberlith]") {
+    constexpr u64 image = 0x400000, heap = 0x100000;
+    constexpr u64 table_page = image + 0x186b000, table = table_page + 0x988;
+    constexpr u64 device = image + 0x186ca08, target = image + 0x1871da8;
+    constexpr u64 bootstrap = 0x1841c0, load = 0x185410, allocate = 0x1da960;
+    constexpr u64 bring_up = 0xeeff4, after_control = 0xef38c, clear_and_read = 0xe43e0;
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x3a2000);
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    Machine m;
+    REQUIRE(m.arena);
+    m.trace.pool_spacing = 0x10000;
+    const auto redirect = [&](u64 site, u64 destination) {
+        const u32 branch = 0x14000000 | static_cast<u32>(((destination - (image + site)) >> 2) & 0x3ffffff);
+        std::memcpy(code.data() + site, &branch, sizeof(branch));
+    };
+    redirect(bootstrap, m.guest.Bootstrap());
+    redirect(after_control, kCaller + 4);
+    constexpr std::array<u32, 3> bump_allocator{0xaa1a03e0, 0x8b01035a, 0xd65f03c0};
+    std::memcpy(code.data() + allocate, bump_allocator.data(), sizeof(bump_allocator));
+    REQUIRE(m.arena->Map(image, 0x400000, T::Code, P::ReadExecute, code).Ok());
+    REQUIRE(m.arena->Map(image + 0x1860000, 0x20000, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(m.arena->Map(image + 0x2870000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(m.arena->Map(heap, 0x20000, T::Normal, P::ReadWrite).Ok());
+    m.Start(cpu::CodeImage{image, 0x1fd000, {}});
+    REQUIRE(m.Run(image + load, {table, kName, 64}) == 1);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {device, kBuilder}) == 1);
+    m.calls.clear();
+    cpu::Registers regs{};
+    regs.pc = image + bring_up;
+    regs.sp = kStack - 0x1000;
+    regs.x[26] = heap;
+    regs.x[27] = table_page;
+    m.RunRegisters(regs);
+    REQUIRE_FALSE(m.error);
+    CHECK(regs.x[26] == heap + 0x1a000);
+    CHECK(std::ranges::count(m.calls, Function::MemoryPoolInitialize) == 3);
+    REQUIRE_FALSE(m.calls.empty());
+    CHECK(m.calls.back() == Function::CommandBufferAddControlMemory);
+    const auto view = m.Image(target);
+    REQUIRE(view);
+    CHECK(view->value ==
+          ImageView{{PoolId{3}, 0, 16384, 1}, Format::Rgba8Unorm, {64, 64}, BlockLinear{3, 0}});
+    CHECK(m.Call("nvnTextureGetTextureAddress", {target}) == kGpu + 0x20000);
+    m.calls.clear();
+    m.Run(image + clear_and_read, {image + 0x33da40, kName});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.calls == std::vector{Function::MemoryPoolMap, Function::CommandBufferBeginRecording,
+                                 Function::CommandBufferSetRenderTargets});
 }
 
 TEST_CASE("Amberlith's compiled NvnLoadProcs and Finish reach guest NVN", "[.amberlith]") {
