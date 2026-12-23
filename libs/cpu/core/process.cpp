@@ -7,10 +7,12 @@
 #include <map>
 #include <mutex>
 #include <shared_mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "base/assert.hpp"
+#include "cpu/aot/builder.hpp"
 #include "cpu/fault/fault.hpp"
 #include "cpu/snx/bridge.h"
 
@@ -128,6 +130,16 @@ struct Code {
     std::shared_ptr<Engine> Acquire() {
         const std::shared_lock lock(mutex);
         return current;
+    }
+
+    bool Publish(u64 expected, LxSnxModule* module) {
+        const std::scoped_lock lock(mutex);
+        if (expected != generation || !module)
+            return false;
+        modules.push_back(module);
+        if (lx_snx_module_cached(module))
+            ++cached;
+        return true;
     }
 
     bool Contains(u64 pc) const {
@@ -361,14 +373,12 @@ public:
         return code_->generation;
     }
 
-    bool Publish(u64 generation, LxSnxModule* module) override {
-        const std::scoped_lock lock(code_->mutex);
-        if (generation != code_->generation || !module)
-            return false;
-        code_->modules.push_back(module);
-        if (lx_snx_module_cached(module))
-            ++code_->cached;
-        return true;
+    bool Publish(u64 generation, LxSnxModule* module) override { return code_->Publish(generation, module); }
+
+    void StartBuilder(const ProcessConfig& config) {
+        builder_ = aot::Start(config, Generation(), [code = code_](u64 generation, LxSnxModule* module) {
+            return code->Publish(generation, module);
+        });
     }
 
     std::expected<void, std::string> CompileAhead() override {
@@ -396,12 +406,11 @@ public:
 
 private:
     std::shared_ptr<Code> code_;
+    std::jthread builder_;
 };
 
-} // namespace
-
-std::expected<std::unique_ptr<RecompiledProcess>, std::string>
-RecompiledProcess::Create(const ProcessConfig& config, u64 jit_budget) {
+std::expected<std::unique_ptr<ProcessImpl>, std::string> CreateProcess(const ProcessConfig& config,
+                                                                       u64 jit_budget) {
     const Arena& arena = config.arena;
     if (config.isa != Isa::A64)
         return std::unexpected("32-bit processes are not supported");
@@ -447,8 +456,18 @@ RecompiledProcess::Create(const ProcessConfig& config, u64 jit_budget) {
     return std::make_unique<ProcessImpl>(std::move(code));
 }
 
+} // namespace
+
+std::expected<std::unique_ptr<RecompiledProcess>, std::string>
+RecompiledProcess::Create(const ProcessConfig& config, u64 jit_budget) {
+    return CreateProcess(config, jit_budget);
+}
+
 std::expected<std::unique_ptr<Process>, std::string> Process::Create(const ProcessConfig& config) {
-    return RecompiledProcess::Create(config);
+    auto process = CreateProcess(config, RecompiledProcess::kJitBudget);
+    if (process)
+        (*process)->StartBuilder(config);
+    return process;
 }
 
 } // namespace lichii::cpu
