@@ -50,7 +50,11 @@
     },
     "PicoSHA2": {
       "headers": "^picosha2\\.h$",
-      "allowed": ["os/fs/container"]
+      "allowed": ["os/fs/container", "os/loader"]
+    },
+    "LZ4": {
+      "headers": "^lz4\\.h$",
+      "allowed": ["os/loader"]
     },
     "Zstandard": {
       "headers": "^zstd\\.h$",
