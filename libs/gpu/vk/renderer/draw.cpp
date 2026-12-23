@@ -165,8 +165,14 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             depth_target_->Upload(*buffers_, commands_);
         }
         target_->Upload(*buffers_, commands_);
-        target_->BeginColor(commands_, {{0, 0}, {width, height}}, nullptr, depth_target_.get());
         const auto& api = device_->Api();
+        if (occlusion_) {
+            api.vkCmdResetQueryPool(commands_, occlusion_, 0, 1);
+        }
+        target_->BeginColor(commands_, {{0, 0}, {width, height}}, nullptr, depth_target_.get());
+        if (occlusion_) {
+            api.vkCmdBeginQuery(commands_, occlusion_, 0, VK_QUERY_CONTROL_PRECISE_BIT);
+        }
         Bind(*pipeline, state.bindings, VK_PIPELINE_BIND_POINT_GRAPHICS);
         const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
         api.vkCmdSetViewport(commands_, 0, 1, &viewport);
@@ -179,6 +185,10 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
                                  args->first_instance);
         } else {
             api.vkCmdDraw(commands_, args->count, args->instances, args->first, args->first_instance);
+        }
+        if (occlusion_) {
+            api.vkCmdEndQuery(commands_, occlusion_, 0);
+            sample_queue_ = state.submission.queue;
         }
         api.vkCmdEndRendering(commands_);
         target_->Readback(commands_);

@@ -184,6 +184,28 @@ struct Fixture {
     }
 };
 
+TEST_CASE("A missing precise sample measurement stops the queue without signaling") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("ResetCounter", 1);
+    f.Cmd("Barrier", 0);
+    const auto submission = f.Send(kA, {f.End()});
+    CHECK(f.replay.Pump() == 0);
+    CHECK(f.replay.Failed());
+    CHECK(f.renderer.events.empty());
+    CHECK_FALSE(f.replay.Finished(submission));
+}
+
+TEST_CASE("Graphics timestamps round down without overflowing the intermediate product") {
+    CHECK(GraphicsTicks(624) == 383);
+    CHECK(GraphicsTicks(625) == 384);
+    CHECK(Nanoseconds(383) == 623);
+    CHECK(Nanoseconds(384) == 625);
+    constexpr u64 periods = u64{1} << 53;
+    CHECK(GraphicsTicks(periods * 625 + 624) == periods * 384 + 383);
+    CHECK(Nanoseconds(periods * 384 + 383) == periods * 625 + 623);
+}
+
 TEST_CASE("Recorded D32F follows its color slot until rebind and stays pinned through retirement") {
     constexpr ImageView color{{PoolId{7}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
     ImageView depth{{PoolId{8}, 0, 256, 0}, Format::D32Float, {8, 8}, Linear{32}};

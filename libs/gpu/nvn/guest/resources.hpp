@@ -39,6 +39,7 @@ public:
     [[nodiscard]] std::optional<Pinned<ShaderRange>> Shader(u64 address, u64 size);
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> IndexRange(u64 address) override;
+    [[nodiscard]] std::optional<ReportTarget> ReportAddress(BufferRange range) const override;
     [[nodiscard]] bool IsVirtual(u64 address, u64 size) const override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
     [[nodiscard]] bool Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value,

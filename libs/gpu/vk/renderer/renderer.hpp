@@ -5,6 +5,7 @@
 #include "gpu/vk/buffer/buffers.hpp"
 #include "gpu/vk/renderer/descriptors.hpp"
 
+#include <chrono>
 #include <deque>
 #include <set>
 #include <thread>
@@ -13,6 +14,19 @@ namespace lichii::gpu::vk {
 
 class Target;
 class HostBuffer;
+
+class TimestampClock {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+    TimestampClock(u32 valid_bits, f32 period);
+    [[nodiscard]] std::optional<u64> Read(u64 tick, Time submitted, Time completed);
+
+private:
+    u64 mask_;
+    double period_;
+    u64 elapsed_{}, last_tick_{};
+    std::optional<Time> last_submission_;
+};
 
 class VulkanRenderer final : public Renderer, public memory::MappingObserver {
 public:
@@ -55,6 +69,8 @@ public:
     void Signal(Submission submission, SyncpointId point, u64 value) override;
     void Submit(Submission submission) override;
     void Present(const PresentCall& call) override;
+    [[nodiscard]] std::optional<u64> SamplesPassed(QueueId queue) override;
+    [[nodiscard]] std::optional<u64> TimestampNanoseconds() override;
     std::expected<Capture, std::string> CaptureFrame(CaptureKind kind) override;
     void RejectShader(ShaderHash shader, bool reject) override;
 
@@ -76,6 +92,8 @@ private:
     void Begin();
     void BeginTarget(const ImageView& view, VkImageUsageFlags usage);
     void Send(VkCommandBuffer commands);
+    void CreateQueries();
+    u64 QueryResult(VkQueryPool pool);
     struct Stages {
         const PipelineShader* first;
         const PipelineShader* fragment;
@@ -99,6 +117,10 @@ private:
     VkCommandBuffer commands_{};
     VkFence fence_{};
     bool pending_{};
+    VkQueryPool occlusion_{}, timestamps_{};
+    std::optional<QueueId> sample_queue_;
+    std::map<QueueId, u64> samples_;
+    std::optional<TimestampClock> clock_;
     std::unique_ptr<Target> target_, depth_target_, copy_source_;
     std::unique_ptr<HostBuffer> quad_indices_;
     std::map<SyncpointId, u64> signals_;

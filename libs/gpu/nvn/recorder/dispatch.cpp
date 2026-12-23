@@ -316,6 +316,19 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, DispatchCompute{args.x, args.y, args.z});
         } else if constexpr (fn == CommandBufferBarrier) {
             return Append(buffer, Barrier{args.bits});
+        } else if constexpr (fn == CommandBufferResetCounter) {
+            if (static_cast<Counter>(args.type) != Counter::SamplesPassed) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, ResetSamples{});
+        } else if constexpr (fn == CommandBufferReportCounter) {
+            const auto type = static_cast<Counter>(args.type);
+            if (type != Counter::Timestamp && type != Counter::SamplesPassed) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, Report{args.address, type});
+        } else if constexpr (fn == CommandBufferReportValue) {
+            return Append(buffer, Report{args.address, args.value});
         } else if constexpr (fn == CommandBufferSignalEvent || fn == CommandBufferWaitEvent) {
             const auto mode = static_cast<u32>(args.mode);
             if (mode > 1) {
@@ -607,6 +620,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferSetPrimitiveRestart{}, a64::CommandBufferSetPrimitiveRestart{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
+    route(a32::CommandBufferResetCounter{}, a64::CommandBufferResetCounter{});
+    route(a32::CommandBufferReportCounter{}, a64::CommandBufferReportCounter{});
+    route(a32::CommandBufferReportValue{}, a64::CommandBufferReportValue{});
     route(a32::CommandBufferSignalEvent{}, a64::CommandBufferSignalEvent{});
     route(a32::CommandBufferWaitEvent{}, a64::CommandBufferWaitEvent{});
     route(a32::CommandBufferFenceSync{}, a64::CommandBufferFenceSync{});

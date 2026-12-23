@@ -46,6 +46,12 @@ Cost Count(const DispatchCompute&) {
 Cost Count(const Barrier&) {
     return {12};
 }
+Cost Count(const ResetSamples&) {
+    return {8};
+}
+Cost Count(const Report&) {
+    return {24};
+}
 Cost Count(const SyncCommand&) {
     return {16};
 }

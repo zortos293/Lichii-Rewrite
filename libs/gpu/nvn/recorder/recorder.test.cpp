@@ -64,6 +64,27 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
+    Fixture<> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Counts(0, 16);
+    f.Cmd("ResetCounter", 1);
+    f.Cmd("ReportCounter", 1, f.kData);
+    f.Cmd("ReportValue", 0xdeadbeef, f.kData + 16);
+    f.Counts(8 + 24 + 24, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 3);
+    CHECK(std::holds_alternative<ResetSamples>(records->front()));
+    const auto& counter = std::get<Report>((*records)[1]);
+    CHECK(counter.address == f.kData);
+    CHECK(std::get<Counter>(counter.source) == Counter::SamplesPassed);
+    const auto& value = std::get<Report>(records->back());
+    CHECK(value.address == f.kData + 16);
+    CHECK(std::get<u32>(value.source) == 0xdeadbeef);
+}
+
 TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
     Fixture<> f;
     f.Init();
