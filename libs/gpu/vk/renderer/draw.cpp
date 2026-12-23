@@ -1,8 +1,10 @@
 #include "gpu/vk/renderer/renderer.hpp"
 
 #include "gpu/vk/renderer/target.hpp"
+#include "gpu/vk/renderer/vertex.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 namespace lichii::gpu::vk {
@@ -10,10 +12,12 @@ namespace {
 
 VkViewport Validate(const Viewport& v, const VkPhysicalDeviceLimits& limits) {
     const auto& bounds = limits.viewportBoundsRange;
-    if (!(v.width > 0 && v.height > 0 && static_cast<double>(v.width) <= limits.maxViewportDimensions[0] &&
-          static_cast<double>(v.height) <= limits.maxViewportDimensions[1] && v.x >= bounds[0] &&
-          v.y >= bounds[0] && v.x + v.width <= bounds[1] && v.y + v.height <= bounds[1] && v.min_depth >= 0 &&
-          v.min_depth <= 1 && v.max_depth >= 0 && v.max_depth <= 1)) {
+    const auto end_y = static_cast<double>(v.y) + v.height;
+    if (!(v.width > 0 && v.height != 0 && static_cast<double>(v.width) <= limits.maxViewportDimensions[0] &&
+          std::abs(static_cast<double>(v.height)) <= limits.maxViewportDimensions[1] && v.x >= bounds[0] &&
+          static_cast<double>(v.x) + v.width <= bounds[1] && v.y >= bounds[0] && v.y <= bounds[1] &&
+          end_y >= bounds[0] && end_y <= bounds[1] && v.min_depth >= 0 && v.min_depth <= 1 &&
+          v.max_depth >= 0 && v.max_depth <= 1)) {
         throw Error{"viewport bounds", VK_ERROR_FEATURE_NOT_PRESENT};
     }
     return {v.x, v.y, v.width, v.height, v.min_depth, v.max_depth};
@@ -99,9 +103,9 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
         const auto* args = std::get_if<Direct>(&call.arguments);
-        if (!args || state.indices || args->base_vertex || !state.streams.empty() ||
-            !state.attributes.empty() || state.colors.size() != 1 || !state.colors[0] ||
-            state.viewports.size() != 1 || state.colors[0]->image.format != Format::Rgba8Unorm) {
+        if (!args || state.indices || args->base_vertex || state.colors.size() != 1 ||
+            !state.colors[0] || state.viewports.size() != 1 ||
+            state.colors[0]->image.format != Format::Rgba8Unorm) {
             throw Error{"direct single-color draw", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& image = state.colors[0]->image;
@@ -127,6 +131,7 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             throw pipeline.error();
         }
         BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        BindVertexStreams(*device_, *buffers_, commands_, state, *args);
         if (state.depth) {
             depth_target_ = std::make_unique<Target>(*device_);
             depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);

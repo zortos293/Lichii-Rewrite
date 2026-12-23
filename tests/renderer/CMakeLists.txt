@@ -8,4 +8,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(tests/renderer/replay PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 30)
+
+  find_program(glslang glslangValidator REQUIRED)
+  function(stream_shader stage name)
+    add_custom_command(OUTPUT "stream.${stage}.inc"
+      COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/stream.${stage}"
+        --vn "${name}" -o "stream.${stage}.inc"
+      DEPENDS "stream.${stage}" VERBATIM)
+  endfunction()
+  stream_shader(vert kVertex)
+  stream_shader(frag kFragment)
+  lichii_test(vertex SOURCES vertex.test.cpp stream.vert.inc stream.frag.inc
+    DEPS gpu/vk/renderer os/kernel/memory)
+  target_include_directories(test-tests-renderer-vertex PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(tests/renderer/vertex PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
+    FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD;VUID-" TIMEOUT 30)
 endif()

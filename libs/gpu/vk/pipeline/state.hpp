@@ -63,6 +63,7 @@ struct State {
 };
 
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology);
+void CheckVertexInputs(std::span<const u32> words, std::span<const Input> inputs);
 void CheckFormats(const Device& device, const State& state);
 VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelineLayout layout,
                           const State& state, std::span<const VkPipelineShaderStageCreateInfo> stages,

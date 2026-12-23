@@ -52,8 +52,8 @@ shaders, not every program. An empty descriptor list does not imply zero push by
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
 with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
 descriptor-free compute, and direct non-indexed graphics with one RGBA8 UNORM color
-target, an optional equal-sized D32Float attachment, one viewport and no vertex
-inputs. Rendering and blits use
+target, an optional equal-sized D32Float attachment, one signed viewport and
+optional vertex streams. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
 swapchain. No general render-state recording, sampled textures, descriptors, stencil,
 masked color clear, frame capture, guest window calls or production resource
@@ -72,6 +72,27 @@ the volume to Vulkan. Readback selects one slice with the image's Z offset.
 Equal-sized image rectangles use a nearest Vulkan blit with optional X and Y source
 reversal. Both images stay alive through completion. No scaling, filtered copies,
 mirrored uploads or X-mirrored readbacks.
+
+### Vertex streams and viewport
+
+Pass the prepared viewport directly: `(x, y + h, w, -h)` or `(x, y, w, h)`.
+Both Y endpoints must fit the device bounds. The renderer does not reflect the
+scissor, invert `raster.clockwise` or alter the depth range.
+
+Use current pool ranges for every binding. The renderer accepts one to four
+32-bit float components, with four-byte aligned fetch addresses and strides.
+An absent divisor selects vertex rate; divisor one selects instance rate. The
+last fetch, including first vertex or first instance, must fit the declared
+range. A zero stride repeats one element. The pipeline key includes the layout,
+not the pool, generation, buffer offset or viewport. The queue owner drains the
+previous fence before uploads and before retiring any pool.
+
+`tests/renderer/vertex` uses synthetic GLSL and a headless lavapipe device.
+It checks triangle coverage, scissor, winding, depth and attribute values in
+guest memory, including after changing a buffer range and rewriting its bytes.
+It does not run guest shaders or NVN commands.
+
+### Run the tests
 
 After building the Linux preset, run with `vulkan-validationlayers` installed:
 
