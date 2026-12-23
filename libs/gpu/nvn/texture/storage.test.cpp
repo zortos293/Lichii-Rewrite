@@ -49,6 +49,22 @@ TEST_CASE("Amberlith image shapes match ScarletNX storage and tile choices") {
     }
 }
 
+TEST_CASE("Packed D24S8 reserves a depth page without compressing the active texels") {
+    TextureBuilder builder{.format = 0x35, .width = 64, .height = 64};
+    const auto storage = DescribeTexture(builder);
+    REQUIRE(storage);
+    CHECK(storage->image.format == Format::D24UnormS8Uint);
+    CHECK(storage->image.storage.size == 65536);
+    CHECK(storage->alignment == 65536);
+    CHECK(storage->kind == 0x46);
+    CHECK(storage->zcull == 352);
+    const auto layout = image::DescribeMip(storage->image);
+    REQUIRE(layout);
+    CHECK(layout->guest_bytes == 16384);
+    builder.flags = TextureBuilder::kCompressible;
+    CHECK(DescribeTexture(builder).error() == Error::Unsupported);
+}
+
 TEST_CASE("Storage rejects bad extents, mip chains, pitch and unsupported layout features") {
     TextureBuilder b{.format = 0x25, .width = 19, .height = 5};
     b.flags = 0x10;

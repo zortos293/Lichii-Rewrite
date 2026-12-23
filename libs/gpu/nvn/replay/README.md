@@ -189,7 +189,7 @@ Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
 Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer
 receives the generation at issue. Direct [Vulkan draws](../../vk/renderer/draw.cpp) can use
-vertex buffers and a D32Float attachment alongside RGBA8.
+vertex buffers and a D32Float or D24S8 attachment alongside RGBA8.
 
 Instanced arrays and elements each issue one draw. Divisor one fetches entries
 `base_instance` through `base_instance + instances - 1`, independent of vertex

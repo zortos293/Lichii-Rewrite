@@ -54,7 +54,7 @@ Target and copy records retain the selected surface and mapping lease, not point
 objects, arrays or rectangles. Finalizing an image pool retires recordings that reference its
 ID, even if their command bytes live in another pool. It also invalidates open recordings
 that captured that pool. Submissions already made keep their own leases through completion.
-Slot zero takes one RGBA8 UNORM, UINT or SINT target, optionally paired with a matching D32Float
+Slot zero takes one RGBA8 UNORM, UINT or SINT target, optionally paired with a matching D32Float or D24S8
 target. Both must be single-sample 2D surfaces with disjoint storage. Rebinding color
 alone detaches depth. Float target clears require a full channel mask. Integer target
 clears and explicit texture clears take a nonempty four-bit mask. The recorder

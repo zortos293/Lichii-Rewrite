@@ -553,6 +553,60 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
     }
 }
 
+TEST_CASE("D24S8 clears and stencil-only draws preserve the other aspect and row padding") {
+    constexpr u64 depth_offset = kTarget + kHeight * kPitch;
+    Fixture f{[&](u64 address, u64) -> std::expected<nvn::Pinned<ImageView>, nvn::Error> {
+        return address == kTarget ? f.Image(Format::Rgba8Unorm)
+                                  : f.Image(Format::D24UnormS8Uint, depth_offset);
+    }};
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    const Program program{ProgramKey{1}, {}};
+    RegisterTriangle(*f.gpu, program, sizeof(push), 0.5f);
+    const auto submit = [&] {
+        const auto sent =
+            f.Send({.graphics = nvn::Pipeline{program, {}, std::as_bytes(std::span{push}), sizeof(push)}});
+        REQUIRE(f.replay->Pump() == 1);
+        f.Retire(sent);
+    };
+    const auto check = [&](u32 depth, u32 outside, u32 inside) {
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kPitch / 4; ++x) {
+                CAPTURE(x, y, depth);
+                const auto stencil = Red(x, y) ? inside : outside;
+                const auto word = x < kWidth ? (depth << 8) | stencil : 0u;
+                REQUIRE(f.arena->Read<u32>(kBase + depth_offset + y * kPitch + x * 4) == word);
+            }
+        }
+    };
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    REQUIRE(f.memory.Write(kData, kTarget));
+    f.Invoke("nvnCommandBufferSetRenderTargets", {{kCb, 1, kData, 0, depth_offset}});
+    f.Invoke("nvnCommandBufferSetViewport", {{kCb, 0, 0, kWidth, kHeight}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1, 0xab, 0xff}, {1.f}});
+    submit();
+    check(0xffffff, 0xab, 0xab);
+
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    constexpr u64 kReplace = 0x88888c44c | (2ull << 23) | (2ull << 35);
+    REQUIRE(f.memory.Write(kData, kReplace));
+    f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 2, 0, kWidth - 2, kHeight}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    submit();
+    check(0xffffff, 0xab, 0);
+
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 0, 0, kWidth, kHeight}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1}, {0.5f}});
+    submit();
+    check(0x800000, 0xab, 0);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 0, 0x2d, 0xff}});
+    submit();
+    check(0x800000, 0x2d, 0x2d);
+}
+
 TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
     constexpr u64 depth_offset = kTarget + kHeight * kPitch;
     Fixture f{[&](u64 address, u64 view) -> std::expected<nvn::Pinned<ImageView>, nvn::Error> {

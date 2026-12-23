@@ -29,9 +29,19 @@ Format PixelFormat(i32 format) {
         return Format::Bgra8Unorm;
     case 0x34:
         return Format::D32Float;
+    case 0x35:
+        return Format::D24UnormS8Uint;
     default:
         return Format::Undefined;
     }
+}
+
+bool Depth(Format format) {
+    return format == Format::D32Float || format == Format::D24UnormS8Uint;
+}
+
+bool Compatible(Format view, Format parent) {
+    return view == parent || (!Depth(view) && !Depth(parent) && view != Format::Undefined);
 }
 
 u8 Tile(u32 units) {
@@ -72,6 +82,7 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
     const auto format = PixelFormat(b.format);
     const auto block = BlockFor(format);
     if (!block || b.samples || b.gl_name ||
+        (format == Format::D24UnormS8Uint && (b.flags & (kCompressible | kLinear | kLinearTarget))) ||
         (b.flags & ~(kDisplay | kCompressible | kLinear | kLinearTarget | kMinimal))) {
         return std::unexpected(Error::Unsupported);
     }
@@ -124,7 +135,13 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
             layout.log2_block_depth = Tile(depth + depth / 2);
         }
         const bool compressed = b.flags & kCompressible;
-        kind = format == Format::D32Float ? (compressed ? 0x86 : 0x7b) : (compressed ? 0xdb : 0xfe);
+        if (format == Format::D24UnormS8Uint) {
+            kind = 0x46;
+        } else if (format == Format::D32Float) {
+            kind = compressed ? 0x86 : 0x7b;
+        } else {
+            kind = compressed ? 0xdb : 0xfe;
+        }
         if (kind != 0xfe) {
             alignment = 65536;
         }
@@ -145,7 +162,7 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
     }
     view.storage.size = bytes & ~(alignment - 1);
     const auto tiles = u64{(width + 31) / 32} * ((height + 31) / 32) * depth;
-    const auto zcull = format == Format::D32Float ? 0xe0 + 0x20 * tiles : 0;
+    const auto zcull = Depth(format) ? 0xe0 + 0x20 * tiles : 0;
     return TextureStorage{view, alignment, kind, zcull};
 }
 
@@ -190,8 +207,7 @@ std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view)
     }
     if (v->Has(TextureView::kFormat)) {
         const auto format = PixelFormat(v->format);
-        if (format == Format::Undefined ||
-            (format == Format::D32Float) != (image.format == Format::D32Float)) {
+        if (!Compatible(format, image.format)) {
             return std::unexpected(Error::Unsupported);
         }
         image.format = format;
@@ -234,8 +250,8 @@ std::expected<TextureDescriptor, Error> Textures::Descriptor(u64 address, u64 vi
     const auto format = v->Has(V::kFormat) ? PixelFormat(v->format) : parent.format;
     const auto swizzle = v->Has(V::kSwizzle) ? v->swizzle : b.swizzle;
     const auto word = FormatWord(format, swizzle);
-    if (!word || (format == Format::D32Float) != (parent.format == Format::D32Float) ||
-        (v->Has(V::kMode) && (v->set >> 6) != 0) || parent.levels > 16 ||
+    if (!word || !Compatible(format, parent.format) || (v->Has(V::kMode) && (v->set >> 6) != 0) ||
+        parent.levels > 16 ||
         (target != b.target && !(b.target == k2DArray && target == k2D && selection->layer_count == 1))) {
         return std::unexpected(Error::Unsupported);
     }
@@ -271,7 +287,7 @@ std::expected<TextureDescriptor, Error> Textures::Descriptor(u64 address, u64 vi
         tic[6] = 2u << 23 | 1u << 25;
     }
     TextureDescriptor descriptor{tic, {}};
-    if (!image && b.target == k2D && target == k2D && format == parent.format && format != Format::D32Float &&
+    if (!image && b.target == k2D && target == k2D && format == parent.format && !Depth(format) &&
         swizzle == TextureBuilder{}.swizzle && !selection->mip && high == last && !layer &&
         selection->layer_count == parent.layers) {
         descriptor.sampled = parent;

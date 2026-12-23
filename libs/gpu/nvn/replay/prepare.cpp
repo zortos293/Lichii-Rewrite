@@ -137,7 +137,9 @@ struct Builder {
                 const auto& [vertex, fragment] = *queue.stages;
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
                     state.color->image.format != Format::Rgba8Unorm ||
-                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport) {
+                    (state.depth && state.depth->format != Format::D32Float &&
+                     state.depth->format != Format::D24UnormS8Uint) ||
+                    !state.viewport) {
                     return std::unexpected(MissingResource);
                 }
                 if (inputs.upper_left) {

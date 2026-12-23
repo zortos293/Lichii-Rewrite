@@ -245,9 +245,12 @@ void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
             return;
         }
         const auto* depth = std::get_if<ClearDepthStencil>(&call.value);
-        if (!depth || !depth->depth || depth->stencil || !state.depth ||
-            state.depth->format != Format::D32Float || !(*depth->depth >= 0 && *depth->depth <= 1)) {
-            throw Error{"full D32Float depth clear", VK_ERROR_FEATURE_NOT_PRESENT};
+        const bool packed = state.depth && state.depth->format == Format::D24UnormS8Uint;
+        if (!depth || !state.depth || (!packed && state.depth->format != Format::D32Float) ||
+            (!depth->depth && !depth->stencil) ||
+            (depth->depth && !(*depth->depth >= 0 && *depth->depth <= 1)) ||
+            (depth->stencil && (!packed || (depth->stencil_mask & 0xff) != 0xff))) {
+            throw Error{"full depth or stencil clear", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         if (call.region) {
             const auto [x, y, width, height] = *call.region;
@@ -257,9 +260,13 @@ void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
             }
         }
         BeginTarget(*state.depth, 0);
+        auto range = target_->Range();
+        if (packed && (!depth->depth || !depth->stencil)) {
+            target_->Upload(*buffers_, commands_);
+            range.aspectMask = depth->depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
         target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        const VkClearDepthStencilValue value{*depth->depth, 0};
-        const auto range = target_->Range();
+        const VkClearDepthStencilValue value{depth->depth.value_or(0), depth->stencil.value_or(0)};
         device_->Api().vkCmdClearDepthStencilImage(commands_, target_->Image(),
                                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
         target_->Readback(commands_);

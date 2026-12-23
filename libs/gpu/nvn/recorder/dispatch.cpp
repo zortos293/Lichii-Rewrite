@@ -56,8 +56,9 @@ std::expected<Pinned<ImageView>, Error> Surface(Function fn, const ImageResolver
         format == Format::Rgba8Unorm &&
         (fn == Function::CommandBufferSetRenderTargets || fn == Function::CommandBufferCopyTextureToBuffer) &&
         (value.format == Format::Rgba8Uint || value.format == Format::Rgba8Sint);
-    if ((!integer_color && value.format != format) || value.samples != 1 || value.levels != 1 ||
-        value.base_layer || value.base_mip ||
+    const bool packed_depth = format == Format::D32Float && value.format == Format::D24UnormS8Uint;
+    if ((!integer_color && !packed_depth && value.format != format) || value.samples != 1 ||
+        value.levels != 1 || value.base_layer || value.base_mip ||
         (!buffer_copy && (value.extent.depth != 1 || value.layers != 1))) {
         return Unsupported(fn);
     }
