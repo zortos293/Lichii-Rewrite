@@ -942,6 +942,123 @@ TEST_CASE("Window rotation and pins follow completed queue markers, not guest ob
     }
 }
 
+TEST_CASE("An A64 window builder keeps three named textures without needing a display") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr std::array named{kFirst, kSecond, kSecond + 0x200};
+    REQUIRE(m.arena->Write(kList, named));
+    m.Call("nvnWindowBuilderSetDefaults", {kBuilder});
+    m.Call("nvnWindowBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnWindowBuilderSetNativeWindow", {kBuilder, Screen::kNative});
+    m.Call("nvnWindowBuilderSetTextures", {kBuilder, named.size(), kList});
+    m.Call("nvnWindowBuilderSetPresentInterval", {kBuilder, 2});
+    m.Call("nvnWindowBuilderSetNumActiveTextures", {kBuilder, 2});
+    CHECK(m.Call("nvnWindowBuilderGetDevice", {kBuilder}) == kDevice);
+    CHECK(m.Call("nvnWindowBuilderGetNativeWindow", {kBuilder}) == Screen::kNative);
+    CHECK(m.Call("nvnWindowBuilderGetNumTextures", {kBuilder}) == named.size());
+    for (u32 i = 0; i < named.size(); ++i) {
+        CHECK(m.Call("nvnWindowBuilderGetTexture", {kBuilder, i}) == named[i]);
+    }
+    CHECK(m.Call("nvnWindowBuilderGetPresentInterval", {kBuilder}) == 2);
+    CHECK(m.Call("nvnWindowBuilderGetNumActiveTextures", {kBuilder}) == 2);
+}
+
+TEST_CASE("A64 window changes affect future acquisitions and presentations only") {
+    Screen screen;
+    Machine m{&screen};
+    CreateTargets(m);
+    BuildWindow(m, kDevice, {kFirst, kSecond});
+    REQUIRE(m.Call("nvnWindowInitialize", {kWindow, kBuilder}) == 1);
+    CHECK(m.Call("nvnWindowGetNativeWindow", {kWindow}) == Screen::kNative);
+    CHECK(m.Call("nvnWindowGetNumTextures", {kWindow}) == 2);
+    const auto crop = [&] {
+        m.Call("nvnWindowGetCrop", {kWindow, kList});
+        return m.arena->Read<std::array<i32, 4>>(kList);
+    };
+    CHECK(crop() == std::array{0, 0, 0, 0});
+    for (u32 i : {0u, 1u}) {
+        REQUIRE(m.Call("nvnQueueAcquireTexture", {kQueue, kWindow, kIndex}) == 0);
+        REQUIRE(m.arena->Read<u32>(kIndex) == i);
+        m.Call("nvnQueuePresentTexture", {kQueue, kWindow, i});
+    }
+    REQUIRE(screen.shown.size() == 2);
+    CHECK(screen.shown.back().interval == 1);
+    CHECK(screen.shown.back().crop.width == 8);
+    CHECK(screen.shown.back().crop.height == 6);
+    SECTION("Shrinking the rotation does not revoke a previously acquired slot") {
+        for (u32 i : {0u, 1u}) {
+            REQUIRE(m.Call("nvnQueueAcquireTexture", {kQueue, kWindow, kIndex}) == 0);
+            REQUIRE(m.arena->Read<u32>(kIndex) == i);
+        }
+        m.Call("nvnWindowSetNumActiveTextures", {kWindow, 1});
+        m.Call("nvnQueuePresentTexture", {kQueue, kWindow, 1});
+        m.Run(m.Lookup("nvnQueueAcquireTexture"), {kQueue, kWindow, kIndex});
+        CHECK(m.error == Error::InvalidState);
+        m.Call("nvnQueuePresentTexture", {kQueue, kWindow, 0});
+        m.Call("nvnWindowSetNumActiveTextures", {kWindow, 0});
+        CHECK(m.Call("nvnWindowGetNumActiveTextures", {kWindow}) == 2);
+        return;
+    }
+    m.Call("nvnWindowSetNumActiveTextures", {kWindow, 1});
+    CHECK(m.Call("nvnWindowGetNumActiveTextures", {kWindow}) == 1);
+    m.Call("nvnWindowSetNumActiveTextures", {kWindow, 2});
+    CHECK(m.Call("nvnWindowGetNumActiveTextures", {kWindow}) == 2);
+    m.Call("nvnWindowSetPresentInterval", {kWindow, 2});
+    CHECK(m.Call("nvnWindowGetPresentInterval", {kWindow}) == 2);
+    m.Call("nvnWindowSetCrop", {kWindow, 2, 1, 4, 3});
+    CHECK(crop() == std::array{2, 1, 4, 3});
+    SECTION("Invalid rectangles and intervals preserve the last settings") {
+        for (const auto args : std::array<std::array<u64, 8>, 5>{{{kWindow, ~u64{}, 0, 1, 1},
+                                                                  {kWindow, 0, 0, 0, 1},
+                                                                  {kWindow, 7, 0, 2, 1},
+                                                                  {kWindow, 0, 4, 1, 3},
+                                                                  {kWindow, 0x7fffffff, 0, 0x7fffffff, 1}}}) {
+            m.Run(m.Lookup("nvnWindowSetCrop"), args);
+            REQUIRE(m.error);
+        }
+        m.Run(m.Lookup("nvnWindowGetCrop"), {kWindow, kStack - 4});
+        CHECK(m.error == Error::InvalidMemory);
+        CHECK(crop() == std::array{2, 1, 4, 3});
+        m.Run(m.Lookup("nvnWindowSetPresentInterval"), {kWindow, 0});
+        CHECK(m.error == Error::Unsupported);
+        CHECK(m.Call("nvnWindowGetPresentInterval", {kWindow}) == 2);
+        return;
+    }
+    REQUIRE(m.Call("nvnQueueAcquireTexture", {kQueue, kWindow, kIndex}) == 0);
+    REQUIRE(m.arena->Read<u32>(kIndex) == 0);
+    Frame<u64> frame{{kQueue, kWindow, 0}};
+    m.pins.emplace(*m.arena);
+    auto result = m.guest.Invoke(Function::QueuePresentTexture, frame);
+    m.pins.reset();
+    REQUIRE(result);
+    REQUIRE(*result);
+    m.Call("nvnWindowSetPresentInterval", {kWindow, 1});
+    CHECK(m.Call("nvnWindowGetPresentInterval", {kWindow}) == 1);
+    m.Call("nvnWindowSetCrop", {kWindow, 0, 0, 8, 6});
+    CHECK(crop() == std::array{0, 0, 8, 6});
+    CHECK(screen.shown.size() == 2);
+    m.Drain();
+    REQUIRE(m.guest.Resume(**result, frame, false));
+    REQUIRE(screen.shown.size() == 3);
+    const auto& shown = screen.shown.back();
+    CHECK(shown.interval == 2);
+    CHECK(shown.crop.x == 2);
+    CHECK(shown.crop.y == 1);
+    CHECK(shown.crop.width == 4);
+    CHECK(shown.crop.height == 3);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    REQUIRE(m.Call("nvnWindowAcquireTexture", {kWindow, kSync, kIndex}) == 0);
+    REQUIRE(m.arena->Read<u32>(kIndex) == 1);
+    REQUIRE(m.Call("nvnSyncWait", {kSync, 10'000'000'000}) == 0);
+    m.Call("nvnQueuePresentTexture", {kQueue, kWindow, 1});
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(screen.shown.size() == 4);
+    CHECK(screen.shown.back().interval == 1);
+    CHECK(screen.shown.back().crop.width == 8);
+    CHECK(screen.shown.back().crop.height == 6);
+}
+
 TEST_CASE("Amberlith's compiled Acquire rotates a supplied window", "[.amberlith]") {
     constexpr u64 image = 0x400000, acquire = image + 0xe4320;
     constexpr u64 window = image + 0x186b7e8, device = image + 0x186ca08, target = image + 0x1871da8;
