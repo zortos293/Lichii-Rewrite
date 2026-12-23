@@ -199,7 +199,7 @@ Result Guest::SamplerCall(const Binding& args) {
             }
             samplers_.erase(args.s.address);
             return 0;
-        } else if constexpr (fn == SamplerGetDebugID) {
+        } else if constexpr (fn == SamplerGetDebugID || fn == SamplerSetDebugLabel) {
             return 0;
         } else {
             return Query(memory_, args, sampler->state);
@@ -284,6 +284,8 @@ Outcome Guest::InvokeSampler(Function fn, Frame<u64>& frame) {
         return route(a64::SamplerFinalize{});
     case SamplerGetDebugID:
         return route(a64::SamplerGetDebugID{});
+    case SamplerSetDebugLabel:
+        return route(a64::SamplerSetDebugLabel{});
     case SamplerGetMinMagFilter:
         return route(a64::SamplerGetMinMagFilter{});
     case SamplerGetWrapMode:

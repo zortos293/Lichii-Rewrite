@@ -393,8 +393,43 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         if (!memory_.Write(args.out.address, *value)) {
             return std::unexpected(Error::InvalidMemory);
         }
-    } else if constexpr (fn == DeviceApplyDeferredFinalizes || fn == DeviceSetIntermediateShaderCache) {
+    } else if constexpr (fn == SetExternalDebuggerEnabledNVX) {
+        return {};
+    } else if constexpr (fn == DeviceApplyDeferredFinalizes || fn == DeviceSetIntermediateShaderCache ||
+                         fn == DeviceInstallDebugCallback || fn == DeviceWalkDebugDatabase ||
+                         fn == DeviceIsExternalDebuggerAttached || fn == DeviceGenerateDebugDomainId) {
         if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if constexpr (fn == DeviceIsExternalDebuggerAttached) {
+            return give(0);
+        } else if constexpr (fn == DeviceGenerateDebugDomainId) {
+            return give(next_debug_domain_++);
+        }
+    } else if constexpr (fn == DeviceSetAutomaticCheckpointsByDebugGroup ||
+                         fn == DeviceSetAutomaticCheckpointsEnable ||
+                         fn == DeviceSetAutomaticCheckpointsMask ||
+                         fn == DeviceSetAutomaticCheckpointsSamplingInterval ||
+                         fn == DeviceSetCheckpointCallStacksEnable ||
+                         fn == DeviceSetCheckpointMaxCallStacksDepth) {
+        if (!Device(args.d.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        return give(1);
+    } else if constexpr (fn == DeviceSetDebugLabel) {
+        if (!Device(args.o.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+    } else if constexpr (fn == QueueSetDebugLabel) {
+        if (!FindQueue(args.o.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+    } else if constexpr (fn == ProgramSetDebugLabel) {
+        if (!FindProgram(args.o.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+    } else if constexpr (fn == SyncSetDebugLabel) {
+        if (!FindSync(args.o.address)) {
             return std::unexpected(Error::InvalidObject);
         }
     } else if constexpr (fn == DeviceGetWindowOriginMode || fn == DeviceGetDepthMode ||
@@ -704,7 +739,8 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         }
     } else if constexpr (fn == BufferFinalize || fn == BufferGetMemoryPool || fn == BufferGetMemoryOffset ||
                          fn == BufferGetSize || fn == BufferGetAddress || fn == BufferMap ||
-                         fn == BufferFlushMappedRange || fn == BufferInvalidateMappedRange) {
+                         fn == BufferFlushMappedRange || fn == BufferInvalidateMappedRange ||
+                         fn == BufferGetDebugID || fn == BufferSetDebugLabel) {
         const auto it = buffers_.find(args.buf.address);
         if (it == buffers_.end() || memory_.Read<u64>(args.buf.address) != it->second.serial) {
             return std::unexpected(Error::InvalidObject);
@@ -721,7 +757,9 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             if (!pool || pool->id != range.pool || !Device(pool->description.device)) {
                 return std::unexpected(Error::InvalidObject);
             }
-            if constexpr (fn == BufferGetMemoryPool) {
+            if constexpr (fn == BufferGetDebugID || fn == BufferSetDebugLabel) {
+                return give(0);
+            } else if constexpr (fn == BufferGetMemoryPool) {
                 return give(buffer.pool);
             } else if constexpr (fn == BufferGetMemoryOffset) {
                 return give(range.offset);
@@ -1009,6 +1047,36 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::DeviceInitialize{});
     case DeviceGetInteger:
         return route(a64::DeviceGetInteger{});
+    case SetExternalDebuggerEnabledNVX:
+        return route(a64::SetExternalDebuggerEnabledNVX{});
+    case DeviceIsExternalDebuggerAttached:
+        return route(a64::DeviceIsExternalDebuggerAttached{});
+    case DeviceInstallDebugCallback:
+        return route(a64::DeviceInstallDebugCallback{});
+    case DeviceWalkDebugDatabase:
+        return route(a64::DeviceWalkDebugDatabase{});
+    case DeviceGenerateDebugDomainId:
+        return route(a64::DeviceGenerateDebugDomainId{});
+    case DeviceSetAutomaticCheckpointsByDebugGroup:
+        return route(a64::DeviceSetAutomaticCheckpointsByDebugGroup{});
+    case DeviceSetAutomaticCheckpointsEnable:
+        return route(a64::DeviceSetAutomaticCheckpointsEnable{});
+    case DeviceSetAutomaticCheckpointsMask:
+        return route(a64::DeviceSetAutomaticCheckpointsMask{});
+    case DeviceSetAutomaticCheckpointsSamplingInterval:
+        return route(a64::DeviceSetAutomaticCheckpointsSamplingInterval{});
+    case DeviceSetCheckpointCallStacksEnable:
+        return route(a64::DeviceSetCheckpointCallStacksEnable{});
+    case DeviceSetCheckpointMaxCallStacksDepth:
+        return route(a64::DeviceSetCheckpointMaxCallStacksDepth{});
+    case DeviceSetDebugLabel:
+        return route(a64::DeviceSetDebugLabel{});
+    case QueueSetDebugLabel:
+        return route(a64::QueueSetDebugLabel{});
+    case ProgramSetDebugLabel:
+        return route(a64::ProgramSetDebugLabel{});
+    case SyncSetDebugLabel:
+        return route(a64::SyncSetDebugLabel{});
     case DeviceApplyDeferredFinalizes:
         return route(a64::DeviceApplyDeferredFinalizes{});
     case DeviceSetIntermediateShaderCache:
@@ -1081,6 +1149,10 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::BufferGetSize{});
     case BufferGetAddress:
         return route(a64::BufferGetAddress{});
+    case BufferGetDebugID:
+        return route(a64::BufferGetDebugID{});
+    case BufferSetDebugLabel:
+        return route(a64::BufferSetDebugLabel{});
     case BufferMap:
         return route(a64::BufferMap{});
     case BufferFlushMappedRange:

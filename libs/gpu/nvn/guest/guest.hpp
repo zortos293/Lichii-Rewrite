@@ -113,6 +113,7 @@ private:
     MappedResources resources_;
     Textures textures_{memory_, api55_minor_};
     Replay replay_;
+    u32 next_debug_domain_{};
     DeviceState device_{};
     u32 device_generation_{1};
     u64 next_program_{1};
