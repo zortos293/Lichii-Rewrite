@@ -34,9 +34,10 @@ relative to the texture, not the pool. They check the whole requested range. Wit
 the offset is zero. For a two-layer, three-level 64×64 RGBA8 array the offsets within a layer
 are 0, 16,384 and 20,480 bytes. The next layer starts at 24,576, not 21,504.
 
-The recorder uses `Textures::Surface` to snapshot the first mip of a single selected layer.
-It rebases the extent and exact mapped byte range for the renderer and retains the original
-pool lease. A null view starts at level zero. A 2D view can select one 2D array layer.
+`Textures::Surface` selects the first mip in the view, rebases its extent and storage
+and retains the original pool lease. A null view starts at level zero. A 2D view can
+select one 2D array layer. Buffer copies use the region's Z offset relative to that
+selection. Each command copies one layer or volume slice.
 The current color paths require an effective RGBA8 UNORM format. They do not sample
 through the view's swizzle, select stencil, or render multiple layers or volume slices.
 
@@ -52,7 +53,25 @@ Supported storage is single-sample RGBA8, BGRA8 and D32F, block-linear 1D, 2D, 2
 3D, or pitched 2D. Display is a storage flag, not presentation. Builder queries can round-trip
 other state, including a GL name and packaged data pointer. Initialization refuses GL imports,
 packaged data uploads, compression metadata, stencil mode and sparse or multisampled images.
-No `NvRmSurface` or CPU texel copy path is implemented here.
+
+`TextureGetNvRmSurfaceNVX` writes the 0x58-byte level-zero description for RGBA8 and
+BGRA8, including pitch, GOB height, pool offset and the API 55 color code. The size is
+for one plane, not the entire mip chain. These guest-backed pools have no registered
+nvmap handle, so that field is zero. This does not enable a video decoder import.
+
+## CPU texels
+
+`WriteTexels` and `ReadTexels` transfer raw bytes in storage format. Their strided
+variants take byte distances between rows and between slices. Zero selects tightly
+packed rows or a slice of `row stride × height` bytes. The last row needs no trailing
+padding. A copy leaves padding and texels outside the region intact. Array layers use
+the parent layer stride. Volume slices interleave by block depth.
+
+The adapter checks the live pool identity, view, bounds, strides, non-overlap and
+guest permissions before copying. Flush and invalidate validate the region and take
+writable and readable pins respectively. In the session these call `WillWrite` and
+`WillRead`, which land pending GPU writes. The CPU and Vulkan use the same guest
+allocation and GOB offsets. Finish queued GPU work before reading its results.
 
 ## Texture descriptors
 
@@ -70,6 +89,12 @@ before writing the slot. The texture and its original backing pool must both
 be live. None of these choices change the renderer's `ImageView`.
 
 ## Evidence and sources
+
+- [Amberlith texture cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1983-L2379)
+  exercise the queries and transfers. The [Vulkan tests](../../../../tests/nvn/clear.test.cpp)
+  also check untouched neighbors and the physical layout of layer and slice 2.
+- [ScarletNX surface fields](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L1348-L1410)
+  and [texel span rules](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_copy.c#L1111-L1136).
 
 - The synthetic pool tests compare all eight words to the pinned ScarletNX
   [TIC encoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic.c#L157-L245)

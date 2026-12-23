@@ -1,5 +1,5 @@
 lichii_library(
-  SOURCES storage.cpp texture.cpp
+  SOURCES storage.cpp texels.cpp texture.cpp
   DEPS gpu/image gpu/nvn/api gpu/nvn/replay
 )
 

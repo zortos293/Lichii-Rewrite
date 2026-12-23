@@ -25,9 +25,19 @@ std::span<std::byte> Memory::Access(GuestRange range, bool writable) const {
     return bytes.subspan(range.address - base, range.size);
 }
 
+std::optional<u64> Pool::GpuAddress(u64 next) const {
+    const u64 padding = Virtual() ? (-next & (kPage - 1)) : 0;
+    const auto remaining = std::numeric_limits<u64>::max() - next;
+    if (!next || !description.storage.size || padding > remaining ||
+        description.storage.size > remaining - padding) {
+        return {};
+    }
+    return next + padding;
+}
+
 std::optional<GuestRange> Pool::Slice(i64 offset, u64 size) const {
     const auto storage = description.storage;
-    if (offset < 0 || size > storage.size || static_cast<u64>(offset) > storage.size - size) {
+    if (Virtual() || offset < 0 || size > storage.size || static_cast<u64>(offset) > storage.size - size) {
         return {};
     }
     return GuestRange{storage.address + static_cast<u64>(offset), size};
@@ -35,7 +45,27 @@ std::optional<GuestRange> Pool::Slice(i64 offset, u64 size) const {
 
 bool Pools::Initialize(u64 address, const PoolBuilder& builder) {
     const Pool pool{PoolId{next_}, builder};
-    if (pools_.contains(address) || memory_.View(builder.storage).empty() || !memory_.Write(address, pool)) {
+    if (pools_.contains(address) || !builder.storage.size) {
+        return false;
+    }
+    if (pool.Virtual()) {
+        constexpr auto flags = Pool::kVirtual | Pool::kCpuNoAccess;
+        if (builder.storage.address || builder.storage.size % Pool::kPage ||
+            (builder.flags != (flags | Pool::kGpuCached) && builder.flags != (flags | Pool::kGpuUncached))) {
+            return false;
+        }
+    } else {
+        constexpr auto flags = Pool::kPhysical | Pool::kGpuNoAccess;
+        if (pool.Physical() && (builder.storage.size % Pool::kPage || builder.storage.address % 4096 ||
+                                (builder.flags != (flags | Pool::kCpuCached) &&
+                                 builder.flags != (flags | Pool::kCpuUncached)))) {
+            return false;
+        }
+        if (memory_.View(builder.storage).empty()) {
+            return false;
+        }
+    }
+    if (!memory_.Write(address, pool)) {
         return false;
     }
     pools_.emplace(address, pool);

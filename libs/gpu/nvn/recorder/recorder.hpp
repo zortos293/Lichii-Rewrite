@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -191,6 +192,7 @@ private:
     struct Recording {
         std::vector<std::variant<GuestRecord, Command>> records;
         std::vector<GuestRange> commands, controls;
+        std::unordered_set<PoolId> images;
     };
     struct Open {
         Recording list;
@@ -217,6 +219,7 @@ private:
     Result AddControl(Buffer& buffer, GuestRange range);
     bool Release(Handle handle);
     void Retire(GuestRange range);
+    void Retire(const Pool& pool);
     void Charge(Window& window, std::vector<GuestRange>& ranges, u64 bytes);
     void Ask(Buffer& buffer, Event event, u64 minimum);
     void Control(Buffer& buffer, u64 bytes, u64 need = 0);

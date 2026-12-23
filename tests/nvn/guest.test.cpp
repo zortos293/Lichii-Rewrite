@@ -65,11 +65,15 @@ struct Trace final : Renderer, Mappings {
     void WillRead(GuestRange) override { FAIL(); }
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
+    std::vector<BufferRange> draw_buffers;
     void Draw(const DrawState& state, const DrawCall&) override {
         REQUIRE(state.colors.size() == 1);
         REQUIRE(state.colors.front());
         REQUIRE(state.viewports.size() == 1);
         draws.emplace_back(state.colors[0]->image.storage, state.viewports[0]);
+        for (const auto& binding : state.bindings.resources) {
+            draw_buffers.push_back(std::get<BufferRange>(binding.resource));
+        }
     }
     void Dispatch(const DispatchState&) override { FAIL(); }
     void Copy(const CopyCall& call) override {
@@ -91,6 +95,9 @@ struct Trace final : Renderer, Mappings {
     std::optional<Pinned<u64>> MapPool(const Pool& pool) override {
         auto owner = std::make_shared<os::memory::Pins>(*arena);
         const auto storage = pool.description.storage;
+        if (!storage.address) {
+            return Pinned<u64>{kGpu + (static_cast<u64>(pool.id) - 1) * pool_spacing, {}};
+        }
         if (keep_pins && !owner->Access(storage.address, storage.size, P::ReadWrite)) {
             return {};
         }
@@ -458,6 +465,167 @@ TEST_CASE("Amberlith constructs the two stages of its first scene program", "[.a
     }
     m.pins.reset();
     m.Call("nvnProgramFinalize", {program});
+}
+
+TEST_CASE("Pool retirement invalidates open image records and rejects new stale targets") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, kPool, 0, 0});
+    std::memcpy(m.arena->Base() + kBuilder, &kFirst, sizeof(kFirst));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(m.Lookup("nvnCommandBufferEndRecording"), {kCommand});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("Shader lookup requires a live shader pool and pins only the resolved backing") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    auto& resources = m.guest.Storage();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    for (auto flags : {0x22u, 0x4au}) {
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+        CHECK_FALSE(resources.Shader(kGpu, 4));
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+    }
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x62});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    CHECK_FALSE(resources.Shader(kGpu - 1, 1));
+    CHECK_FALSE(resources.Shader(kGpu, 0));
+    CHECK_FALSE(resources.Shader(kGpu + 0xfffc, 5));
+    CHECK_FALSE(resources.Shader(kGpu + 4, ~u64{}));
+    m.trace.unavailable = true;
+    CHECK_FALSE(resources.Shader(kGpu, 1));
+    m.trace.unavailable = false;
+    m.trace.generation = 7;
+    auto code = resources.Shader(kGpu + 0xfffc, 4);
+    REQUIRE(code);
+    CHECK(code->value.pool.description.storage.address == kStorage);
+    CHECK(code->value.range == BufferRange{code->value.pool.id, 0xfffc, 4, 7});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(resources.Shader(kGpu, 4));
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    auto replacement = resources.Shader(kGpu, 4);
+    REQUIRE(replacement);
+    CHECK(replacement->value.pool.id != code->value.pool.id);
+    CHECK(replacement->value.pool.description.storage.address == kReadStorage);
+    code.reset();
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("Virtual buffer pages resolve checked physical slices in request order") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 page = 0x10000, physical = kFirst, virt = kSecond;
+    m.trace.pool_spacing = 4 * page;
+    const auto pool = [&](u64 object, u64 storage, u64 size, u64 flags) {
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, storage, size});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        return m.Call("nvnMemoryPoolInitialize", {object, kBuilder});
+    };
+    CHECK(pool(virt, 0, page, 0x21) == 0);
+    CHECK(pool(virt, kStorage, page, 0x221) == 0);
+    CHECK(pool(virt, 0, page - 1, 0x221) == 0);
+    CHECK(pool(virt, 0, page, 0x222) == 0);
+    CHECK(pool(virt, 0, page, 0x321) == 0);
+    CHECK(pool(physical, kStorage, page, 0x122) == 0);
+    REQUIRE(pool(physical, kStorage, 2 * page, 0x10a) == 1);
+    REQUIRE(pool(virt, 0, 3 * page, 0x221) == 1);
+    m.Call("nvnDeviceGetInteger", {kDevice, 0x3a, kBuilder});
+    CHECK(m.arena->Read<u32>(kBuilder) == page);
+    CHECK(m.Call("nvnMemoryPoolMap", {physical}) == kStorage);
+    CHECK(m.Call("nvnMemoryPoolMap", {virt}) == 0);
+    CHECK(m.Call("nvnMemoryPoolGetSize", {virt}) == 3 * page);
+    const auto base = m.Call("nvnMemoryPoolGetBufferAddress", {virt});
+    REQUIRE(base % page == 0);
+    auto& resources = m.guest.Storage();
+    CHECK_FALSE(resources.Buffer(base, 1));
+    CHECK_FALSE(resources.Buffer(kGpu, 1));
+    constexpr auto map = "nvnMemoryPoolMapVirtual";
+    using Request = std::array<u64, 5>;
+    const auto apply = [&](Request request) {
+        std::memcpy(m.arena->Base() + kBuilder, request.data(), sizeof(request));
+        return m.Call(map, {virt, 1, kBuilder});
+    };
+    for (auto request :
+         {Request{physical, 1, 0, page}, Request{physical, 0, 1, page}, Request{physical, 0, 0, page + 1},
+          Request{physical, 0, 0, 0}, Request{physical, 0, 0, ~u64{}}, Request{physical, 2 * page, 0, page},
+          Request{physical, 0, 3 * page, page}, Request{physical, -page, 0, page},
+          Request{physical, 0, -page, page}, Request{virt, 0, 0, page}}) {
+        CHECK(apply(request) == 0);
+        CHECK_FALSE(resources.Buffer(base, 1));
+    }
+    m.Run(m.Lookup(map), {virt, 1, kStack - 32});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup(map), {virt, ~u64{}, kBuilder});
+    CHECK(m.error == Error::LimitExceeded);
+    m.Run(m.Lookup(map), {physical, 1, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    const Request tiled{physical, 0, 0, page, 0x1fe};
+    std::memcpy(m.arena->Base() + kBuilder, tiled.data(), sizeof(tiled));
+    m.Run(m.Lookup(map), {virt, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    CHECK_FALSE(resources.Buffer(base, 1));
+    const std::array requests{Request{physical, 0, page, 2 * page}, Request{physical, 0, 3 * page, page}};
+    std::memcpy(m.arena->Base() + kBuilder, requests.data(), sizeof(requests));
+    CHECK(m.Call(map, {virt, 2, kBuilder}) == 0);
+    REQUIRE(resources.Buffer(base + page, 2 * page));
+    CHECK_FALSE(resources.Buffer(base + page - 1, 2));
+    CHECK_FALSE(resources.Buffer(base + 3 * page - 1, 2));
+    REQUIRE(apply({physical, page, 0, page}) == 1);
+    const auto alias = resources.Buffer(base + 256, 1024);
+    REQUIRE(alias);
+    CHECK(alias->value == BufferRange{PoolId{1}, page + 256, 1024, 1});
+    CHECK_FALSE(resources.Shader(base, 4));
+    CHECK_FALSE(resources.Buffer(base + page - 1, 2));
+    REQUIRE(apply({0, 0, page, page}) == 1);
+    CHECK_FALSE(resources.Buffer(base + page, 1));
+    REQUIRE(resources.Buffer(base + 2 * page, page));
+    CHECK(resources.Buffer(base + 2 * page, page)->value.offset == page);
+    REQUIRE(apply({physical, 0, page, page}) == 1);
+    CHECK(resources.Buffer(base + page, 2 * page));
+    m.Call("nvnMemoryPoolFinalize", {physical});
+    CHECK_FALSE(resources.Buffer(base, 1));
+    CHECK(apply({physical, 0, 0, page}) == 0);
+    REQUIRE(pool(physical, kStorage, 2 * page, 0x10a) == 1);
+    CHECK_FALSE(resources.Buffer(base, 1));
+    REQUIRE(apply({physical, 0, 0, page}) == 1);
+    REQUIRE(resources.Buffer(base, 1));
+    CHECK(resources.Buffer(base, 1)->value.pool != alias->value.pool);
+    constexpr auto other = 0x100000;
+    REQUIRE(m.arena->Map(other, 3 * page, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(pool(kPool, other, 3 * page, 0x10c) == 1);
+    REQUIRE(apply({kPool, 0, 0, 3 * page}) == 1);
+    REQUIRE(apply({physical, 0, page, page}) == 1);
+    REQUIRE(resources.Buffer(base, page));
+    REQUIRE(resources.Buffer(base + page, page));
+    REQUIRE(resources.Buffer(base + 2 * page, page));
+    CHECK(resources.Buffer(base, page)->value.offset == 0);
+    CHECK(resources.Buffer(base + page, page)->value.offset == 0);
+    CHECK(resources.Buffer(base + 2 * page, page)->value.offset == 2 * page);
+    CHECK_FALSE(resources.Buffer(base, 3 * page));
+    REQUIRE(apply({kPool, page, page, page}) == 1);
+    REQUIRE(resources.Buffer(base, 3 * page));
+    m.Call("nvnMemoryPoolFinalize", {virt});
+    CHECK_FALSE(resources.Buffer(base, 1));
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK(m.arena->Unmap(other, 3 * page).Ok());
 }
 
 constexpr u64 kEvent = kSync + 0x100;
@@ -2686,6 +2854,120 @@ TEST_CASE("A64 image regions use the selected mip's extent and effective format"
     CHECK(m.Image(kSecond)->value.levels == 3);
 }
 
+TEST_CASE("A64 NvRm surfaces describe the first level, not the entire allocation") {
+    Machine m;
+    CreateTargets(m);
+    constexpr auto out = kBuilder + 0x100;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 16, 16});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 3});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    std::memset(m.arena->Base() + out, 0xee, 0x60);
+    m.Call("nvnTextureGetNvRmSurfaceNVX", {kSecond, 0, out});
+    constexpr std::array<u32, 22> words{16,   16, 0x00532120, 2, 3, 64,         0,   4096,
+                                        0xfe, 1,  0,          0, 0, 0x80000000, 1024};
+    CHECK(m.arena->Read<std::array<u32, 22>>(out) == words);
+    CHECK(m.arena->Read<u64>(out + 0x58) == 0xeeeeeeeeeeeeeeee);
+    const auto get = m.Lookup("nvnTextureGetNvRmSurfaceNVX");
+    m.Run(get, {kSecond, 0, kStack - 0x50});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(get, {kSecond, 0, out});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE("A64 API 55.15 reports pitched BGRA8 storage and writes bytes without channel conversion") {
+    Machine m{nullptr, 15};
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x10});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x9a});
+    m.Call("nvnTextureBuilderSetStride", {kBuilder, 64});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    constexpr auto out = kBuilder + 128;
+    m.Call("nvnTextureGetNvRmSurfaceNVX", {kSecond, 0, out});
+    CHECK(m.arena->Read<u64>(out + 8) == 0x201a22120);
+    CHECK(m.arena->Read<u32>(out + 16) == 1);
+    CHECK(m.arena->Read<u32>(out + 20) == 64);
+    CHECK(m.arena->Read<u64>(out + 56) == 384);
+    REQUIRE(m.arena->Write(out, std::array<i32, 6>{7, 4, 0, 1, 2, 1}));
+    REQUIRE(m.arena->Write(kReadStorage, u64{0x1020304050607080}));
+    m.Call("nvnTextureWriteTexels", {kSecond, 0, out, kReadStorage});
+    CHECK(m.arena->Read<u32>(kStorage + 4096 + 284) == 0x50607080);
+    CHECK(m.arena->Read<u32>(kStorage + 4096 + 288) == 0);
+    CHECK(m.arena->Read<u32>(kStorage + 4096 + 348) == 0x10203040);
+}
+
+TEST_CASE("A64 strided texels use the selected mip, layer stride and only the addressed bytes") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetSize3D", {kBuilder, 32, 32, 3});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 2});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    constexpr auto view = kBuilder + 128, region = view + 16;
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetLevels", {view, 1, 1});
+    m.Call("nvnTextureViewSetLayers", {view, 1, 2});
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{3, 7, 0, 6, 2, 2}));
+    constexpr auto src = kReadStorage, dst = kStack - 172;
+    auto* bytes = m.arena->Base();
+    std::memset(bytes + kStorage, 0xcd, 0x5000);
+    std::memset(bytes + dst, 0xa5, 172);
+    for (u32 i = 0; i < 156; ++i) {
+        bytes[src + i] = static_cast<u8>(i);
+    }
+    m.Call("nvnTextureWriteTexelsStrided", {kFirst, view, region, src, 32, 100});
+    m.Call("nvnTextureFlushTexels", {kFirst, view, region});
+    m.Call("nvnTextureInvalidateTexels", {kFirst, view, region});
+    m.Call("nvnTextureReadTexelsStrided", {kFirst, view, region, dst, 40, 108});
+    for (u32 i = 0; i < 172; ++i) {
+        const auto y = i % 108 / 40, x = i % 108 % 40;
+        CHECK(bytes[dst + i] == (y < 2 && x < 24 ? i / 108 * 100 + y * 32 + x : 0xa5));
+    }
+    for (u32 layer = 0; layer < 3; ++layer) {
+        const auto base = kStorage + layer * 6144 + 4096;
+        CHECK(bytes[base + 12 + 208] == (layer ? (layer - 1) * 100 : 0xcd));
+        CHECK(bytes[base + 512 + 12] == (layer ? (layer - 1) * 100 + 32 : 0xcd));
+        CHECK(bytes[base + 512 + 11] == 0xcd);
+        CHECK(bytes[base - 1] == 0xcd);
+    }
+}
+
+TEST_CASE("A64 texel transfers reject invalid ranges before copying any bytes") {
+    Machine m;
+    CreateTargets(m);
+    constexpr auto region = kBuilder + 128;
+    const auto write = m.Lookup("nvnTextureWriteTexelsStrided");
+    const auto read = m.Lookup("nvnTextureReadTexels");
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    std::memset(m.arena->Base() + kStorage, 0xc5, 512);
+    for (const u64 stride : std::array<u64, 3>{31, ~u64{}, 1ull << 62}) {
+        m.Run(write, {kFirst, 0, region, kReadStorage, stride});
+        CHECK(m.error == Error::InvalidState);
+    }
+    m.Run(write, {kFirst, 0, region, kStack - 191});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(read, {kFirst, 0, region, kCode});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(read, {kFirst, 0, region, kStorage + 4});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(region, std::array<i32, 6>{0, 0, 1, 8, 6, 1}));
+    m.Run(write, {kFirst, 0, region, kReadStorage});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureFlushTexels"), {kFirst, 0, region});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureInvalidateTexels"), {kFirst, 0, kStack - 20});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(read, {kFirst, 0, region, kReadStorage});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(std::ranges::all_of(std::span{m.arena->Base() + kStorage, 512}, [](u8 b) { return b == 0xc5; }));
+}
+
 TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments before recording") {
     Machine m;
     CreateTargets(m);
@@ -2822,6 +3104,85 @@ TEST_CASE("A64 copy commands refuse invalid images, flags, overlap and unmapped 
     m.Drain();
     CHECK(m.trace.copies.empty());
     CHECK(m.trace.signals == 0);
+}
+
+TEST_CASE("Persistent buffer bindings follow virtual pages only on subsequent submissions") {
+    Machine m;
+    constexpr u64 page = 0x10000, a = kPool + 0x200, b = a + 0x200, virt = b + 0x200;
+    constexpr u64 other = 0x100000;
+    m.trace.pool_spacing = page;
+    CreateTargets(m);
+    const auto pool = [&](u64 object, u64 data, u64 flags) {
+        m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+        m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, data, page});
+        m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, flags});
+        REQUIRE(m.Call("nvnMemoryPoolInitialize", {object, kBuilder}) == 1);
+    };
+    const auto map = [&](u64 physical) {
+        const std::array<u64, 5> request{physical, 0, 0, page, 0};
+        std::memcpy(m.arena->Base() + kBuilder, request.data(), sizeof(request));
+        REQUIRE(m.Call("nvnMemoryPoolMapVirtual", {virt, 1, kBuilder}) == 1);
+    };
+    constexpr std::array layout{Descriptor{{ResourceKind::Uniform, 0, 1}, 0, 1},
+                                Descriptor{{ResourceKind::Storage, 0, 2}, 0, 2}};
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}, layout};
+    const auto draw = [&](u64 address = 0) {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        if (address) {
+            std::memcpy(m.arena->Base() + kBuilder, &kFirst, sizeof(kFirst));
+            m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+            m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+            m.Call("nvnCommandBufferBindUniformBuffer", {kCommand, 0, 1, address + 256, 32});
+            m.Call("nvnCommandBufferBindStorageBuffer", {kCommand, 0, 2, address + 512, 16});
+        }
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+        m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    };
+    SECTION("Remap and unmap do not redirect already submitted draws") {
+        REQUIRE(m.arena->Map(other, page, T::Normal, P::ReadWrite).Ok());
+        pool(a, kReadStorage, 0x10a);
+        pool(b, other, 0x10a);
+        pool(virt, 0, 0x221);
+        map(a);
+        draw(m.Call("nvnMemoryPoolGetBufferAddress", {virt}));
+        REQUIRE_FALSE(m.error);
+        map(b);
+        draw();
+        REQUIRE_FALSE(m.error);
+        map(0);
+        draw();
+        CHECK(m.error == Error::Unsupported);
+        m.Call("nvnMemoryPoolFinalize", {a});
+        m.Call("nvnMemoryPoolFinalize", {b});
+        CHECK_FALSE(m.arena->Unmap(kReadStorage, page).Ok());
+        CHECK_FALSE(m.arena->Unmap(other, page).Ok());
+        m.Drain();
+        CHECK(m.trace.draw_buffers == std::vector<BufferRange>{{PoolId{2}, 256, 32, 1},
+                                                               {PoolId{2}, 512, 16, 1},
+                                                               {PoolId{3}, 256, 32, 1},
+                                                               {PoolId{3}, 512, 16, 1}});
+        CHECK(m.arena->Unmap(kReadStorage, page).Ok());
+        CHECK(m.arena->Unmap(other, page).Ok());
+    }
+    SECTION("Direct bindings retain their queue lease until close") {
+        pool(a, kReadStorage, 0x22);
+        draw(m.Call("nvnMemoryPoolGetBufferAddress", {a}));
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        m.Call("nvnMemoryPoolFinalize", {a});
+        draw();
+        REQUIRE_FALSE(m.error);
+        m.Drain();
+        REQUIRE(m.trace.draw_buffers.size() == 4);
+        CHECK(m.trace.draw_buffers[0] == m.trace.draw_buffers[2]);
+        CHECK(m.trace.draw_buffers[1] == m.trace.draw_buffers[3]);
+        CHECK_FALSE(m.arena->Unmap(kReadStorage, page).Ok());
+        m.Call("nvnQueueFinalize", {kQueue});
+        CHECK(m.arena->Unmap(kReadStorage, page).Ok());
+    }
 }
 
 TEST_CASE("Recorded draw state persists per queue and a rejected list cannot replace it") {

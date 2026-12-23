@@ -24,11 +24,6 @@ struct CopyRegion {
 };
 static_assert(sizeof(CopyRegion) == 24);
 
-bool SingleColor(const ImageView& view) {
-    return view.format == Format::Rgba8Unorm && view.samples == 1 && view.extent.depth == 1 &&
-           view.layers == 1 && view.levels == 1 && !view.base_layer && !view.base_mip;
-}
-
 constexpr i32 kMirrorX = 4, kMirrorY = 8;
 
 std::unexpected<Error> Unsupported(Function fn) {
@@ -48,7 +43,11 @@ std::expected<Pinned<ImageView>, Error> Color(Function fn, const ImageResolver& 
     if (!image->owner) {
         return std::unexpected(Error::InvalidObject);
     }
-    if (!SingleColor(image->value)) {
+    const auto& value = image->value;
+    const bool buffer_copy =
+        fn == Function::CommandBufferCopyBufferToTexture || fn == Function::CommandBufferCopyTextureToBuffer;
+    if (value.format != Format::Rgba8Unorm || value.samples != 1 || value.levels != 1 || value.base_layer ||
+        value.base_mip || (!buffer_copy && (value.extent.depth != 1 || value.layers != 1))) {
         return Unsupported(fn);
     }
     return image;
@@ -65,13 +64,27 @@ Region(Function fn, const Memory& memory, const ImageResolver& resolve, u64 text
         return std::unexpected(Error::InvalidMemory);
     }
     const auto [x, y, z, width, height, depth] = *region;
-    const auto extent = image->value.extent;
-    if (z || depth != 1 || x < 0 || y < 0 || width <= 0 || height <= 0 || i64{x} + width > extent.width ||
-        i64{y} + height > extent.height) {
+    auto& value = image->value;
+    const auto extent = value.extent;
+    if (z < 0 || depth != 1 || x < 0 || y < 0 || width <= 0 || height <= 0 || i64{x} + width > extent.width ||
+        i64{y} + height > extent.height ||
+        static_cast<u32>(z) >= (value.layers > 1 ? value.layers : extent.depth)) {
         return Unsupported(fn);
     }
+    auto slice = static_cast<u32>(z);
+    if (value.layers > 1) {
+        if (extent.depth != 1 || !value.layer_stride || !value.storage.size ||
+            value.layer_stride > (value.storage.size - 1) / (value.layers - 1)) {
+            return Unsupported(fn);
+        }
+        value.storage.offset += slice * value.layer_stride;
+        value.storage.size -= (value.layers - 1) * value.layer_stride;
+        value.layers = 1;
+        value.layer_stride = 0;
+        slice = 0;
+    }
     const Rect rect{x, y, static_cast<u32>(width), static_cast<u32>(height)};
-    return Pinned<ImageRegion>{{image->value, rect}, std::move(image->owner)};
+    return Pinned<ImageRegion>{{value, rect, slice}, std::move(image->owner)};
 }
 
 } // namespace
@@ -134,14 +147,7 @@ Result Recorder::Execute(const Binding& args) {
         if (!pool) {
             return std::unexpected(Error::InvalidObject);
         }
-        const auto range = pool->description.storage;
-        Retire(range);
-        for (auto& [_, buffer] : buffers_) {
-            if (buffer.pool == pool->id) {
-                buffer.command = {{}, 0, buffer.command.callback};
-                buffer.pool = {};
-            }
-        }
+        Retire(*pool);
     } else if constexpr (fn == DeviceFinalizeCommandHandle) {
         if (!Release(Handle{args.handle})) {
             return std::unexpected(Error::InvalidHandle);

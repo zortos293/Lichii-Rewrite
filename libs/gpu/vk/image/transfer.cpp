@@ -14,16 +14,6 @@
 #include <type_traits>
 
 namespace lichii::gpu::vk {
-namespace {
-
-// A GOB contains 64 bytes by 8 rows. T239 swaps address bits 5 and 6.
-constexpr u64 GobRun(u64 x, u64 y, GobOrder order) {
-    const bool native = order == GobOrder::Ampere;
-    return ((x & 32) << 3) | ((y & 4) << 5) | ((y & 1) << 4) | ((x & 16) << (native ? 2 : 1)) |
-           ((y & 2) << (native ? 4 : 5));
-}
-
-} // namespace
 
 std::expected<ImageTransfer, TransferError> ImageTransfer::Plan(const ImageView& view, u32 mip, u32 layer) {
     using enum TransferError;
@@ -106,16 +96,11 @@ std::expected<void, TransferError> ImageTransfer::Copy(std::span<Guest> storage,
         for (u64 y = 0; y < rows; ++y) {
             const auto packed = (z * rows + y) * row_bytes;
             if (!block_height) {
-                run((z * rows + y) * pitch, packed, row_bytes);
+                run(ByteOffset(0, y, z), packed, row_bytes);
                 continue;
             }
-            const auto slab = z / block_depth * block_depth * padded_rows * pitch;
-            const auto block_row = y / (8 * block_height) * (8 * block_height) * pitch * block_depth;
-            const auto gob = ((z % block_depth) * block_height + y / 8 % block_height) * 512;
             for (u64 x = 0; x < row_bytes; x += 16) {
-                const auto column = x / 64 * 512 * block_height * block_depth;
-                run(slab + block_row + column + gob + GobRun(x, y, order), packed + x,
-                    std::min<u64>(16, row_bytes - x));
+                run(ByteOffset(x, y, z), packed + x, std::min<u64>(16, row_bytes - x));
             }
         }
     }

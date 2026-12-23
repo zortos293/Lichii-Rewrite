@@ -227,19 +227,25 @@ private:
 
     std::optional<nvn::Pinned<u64>> MapPool(const nvn::Pool& pool) override {
         const auto range = pool.description.storage;
+        const auto address = pool.GpuAddress(next_va_);
+        if (!address) {
+            return {};
+        }
+        if (pool.Virtual()) {
+            next_va_ = *address + range.size;
+            return nvn::Pinned<u64>{*address, {}};
+        }
         const auto info = arena_.Query(range.address);
         if ((info.type != MemoryType::CodeData &&
              !(info.type == MemoryType::Normal &&
                arena_.Regions().heap.Contains({range.address, range.size}))) ||
-            info.attribute || range.size > info.size - (range.address - info.address) ||
-            range.size > std::numeric_limits<u64>::max() - next_va_) {
+            info.attribute || range.size > info.size - (range.address - info.address)) {
             return {};
         }
         auto lease = std::make_shared<Lease>(arena_, *renderer_, range);
         Map(pool.id, *lease);
-        const auto address = next_va_;
-        next_va_ += range.size;
-        return nvn::Pinned<u64>{address, std::move(lease)};
+        next_va_ = *address + range.size;
+        return nvn::Pinned<u64>{*address, std::move(lease)};
     }
 
     std::optional<nvn::Pinned<nvn::UploadSpace>> ReserveUpload(u64 size) override {
