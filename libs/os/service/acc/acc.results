@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module account 124
+15 NoNotifications Eden
+20 InvalidUserId Switchbrew
+22 InvalidApplication Switchbrew
+32 InvalidArrayLength Switchbrew
+100 UserNotExist Switchbrew
+5113 MembershipRequired Switchbrew
+5249 UnderMaintenance Switchbrew

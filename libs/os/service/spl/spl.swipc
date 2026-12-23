@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# csrng, spl
+interface nn::spl::detail::IRandomInterface is csrng {
+    [0] GenerateRandomBytes(buffer<u8, 6> data);
+}
+# spl:mig is nn::spl::detail::ICryptoInterface on the console, with the same ids
+interface nn::spl::detail::IGeneralInterface is spl:, spl:mig {
+    @stub [0] GetConfig(u32 config_item) -> u64 value;
+    [7] GenerateRandomBytes(buffer<u8, 0xa> data);
+}

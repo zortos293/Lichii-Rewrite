@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# lm
+@fallback(quiet_ok)
+interface nn::lm::ILogService is lm {
+    [0] OpenLogger(pid) -> object<nn::lm::ILogger> logger;
+}
+@fallback(quiet_ok)
+interface nn::lm::ILogger {
+    [0] Log(buffer<u8, 0x21> message);
+}

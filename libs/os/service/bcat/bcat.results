@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module bcat 122
+2 NotFound Switchbrew

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module svc 1
+33 NotImplemented Switchbrew
+101 InvalidSize Switchbrew
+102 InvalidAddress Switchbrew
+103 OutOfResource Ryubing
+104 OutOfMemory Switchbrew
+105 OutOfHandles Switchbrew
+106 InvalidCurrentMemory Switchbrew
+108 InvalidNewMemoryPermission Switchbrew
+110 InvalidMemoryRegion Switchbrew
+112 InvalidPriority Switchbrew
+113 InvalidCoreId Switchbrew
+114 InvalidHandle Switchbrew
+115 InvalidPointer Switchbrew
+116 InvalidCombination Switchbrew
+117 TimedOut Switchbrew
+118 Cancelled Switchbrew
+119 OutOfRange Switchbrew
+120 InvalidEnumValue Switchbrew
+121 NotFound Switchbrew
+122 Busy Switchbrew
+123 SessionClosed Switchbrew
+125 InvalidState Switchbrew
+132 LimitReached Switchbrew
+260 MessageTooLarge Switchbrew
+
+module sf 10
+1 NotSupported Ryubing
+202 InvalidCmifHeaderSize Switchbrew
+211 InvalidCmifInHeader Switchbrew
+221 UnknownMethodId Switchbrew
+235 InvalidInObjectCount Switchbrew
+261 TargetObjectNotFound Ryubing
+
+module sf_hipc 11
+200 OutOfDomains Ryubing
+420 InvalidCmifRequest Ryubing
+491 TargetNotDomain Switchbrew
+492 DomainObjectNotFound Ryubing

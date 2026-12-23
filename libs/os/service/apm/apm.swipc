@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# apm
+type nn::apm::PerformanceMode = i32;
+type nn::apm::PerformanceConfiguration = u32;
+
+# apm:p is nn::apm::IManagerPrivileged on the console, with the same command 0
+interface nn::apm::IManager is apm, apm:p, apm:am {
+    [0] OpenSession() -> object<nn::apm::ISession> session;
+    [1] GetPerformanceMode() -> nn::apm::PerformanceMode mode;
+    @stub [6] IsCpuOverclockEnabled() -> b8 enabled;
+}
+@fallback(quiet_ok)
+interface nn::apm::ISession {
+    [0] SetPerformanceConfiguration(nn::apm::PerformanceMode mode, nn::apm::PerformanceConfiguration config);
+    [1] GetPerformanceConfiguration(nn::apm::PerformanceMode mode) -> nn::apm::PerformanceConfiguration config;
+}

@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# aoc:u: the add-on content in system/archives
+type nn::ec::srv::detail::PurchasedProductInfo = bytes<0x80, 8>;
+
+interface nn::aocsrv::detail::IAddOnContentManager is aoc:u {
+    [0] CountAddOnContentByApplicationId(nn::ncm::ApplicationId application_id) -> i32 count;
+    [1] ListAddOnContentByApplicationId(i32 offset, i32 count, nn::ncm::ApplicationId application_id,
+                                        array<i32, 6> indices) -> i32 out_count;
+    [2] CountAddOnContent(pid) -> i32 count;
+    [3] ListAddOnContent(i32 offset, i32 count, pid, array<i32, 6> indices) -> i32 out_count;
+    [4] GetAddOnContentBaseIdByApplicationId(nn::ncm::ApplicationId application_id) -> u64 base_id;
+    [5] GetAddOnContentBaseId(pid) -> u64 base_id;
+    [6] PrepareAddOnContentByApplicationId(i32 index, nn::ncm::ApplicationId application_id);
+    [7] PrepareAddOnContent(i32 index, pid);
+    [8] GetAddOnContentListChangedEvent() -> handle<copy, event> event;
+    # 9 and 11 to 50: answered with nothing (as Eden does), declared as the SDK's client sends them
+    @stub [9] GetAddOnContentLostErrorCode(array<i32, 5> indices, pid) -> bytes<8, 4> error_code;
+    [10] GetAddOnContentListChangedEventWithProcessId(pid) -> handle<copy, event> event;
+    @stub [11] NotifyMountAddOnContent(nn::ncm::DataId data_id, pid);
+    @stub [12] NotifyUnmountAddOnContent(nn::ncm::DataId data_id, pid);
+    @stub [13] IsAddOnContentMountedForDebug(nn::ncm::DataId data_id, pid) -> b8 mounted;
+    @stub [50] CheckAddOnContentMountStatus(pid);
+    [100] CreateEcPurchasedEventManager() -> object<nn::ec::IPurchaseEventManager> manager;
+    [101] CreatePermanentEcPurchasedEventManager(pid) -> object<nn::ec::IPurchaseEventManager> manager;
+    [110] CreateContentsServiceManager() -> object<nn::ec::IContentsServiceManager> manager;
+    @stub [200] SetRequiredAddOnContentsOnContentsAvailabilityTransition(array<i32, 5> indices, pid);
+}
+# a token from the network, which an offline console can't get
+interface nn::ec::IContentsServiceManager {
+    [0] RequestContentsAuthorizationToken(bytes<0x41> nonce, pid, buffer<u8, 5> data)
+        -> (handle<copy, event> event, object<nn::ec::detail::IAsyncData> async);
+}
+# never made: the token request that gives it fails offline. The SDK's commands are 0 GetSize, 1 Get and 2 Cancel
+interface nn::ec::detail::IAsyncData {
+}
+interface nn::ec::IPurchaseEventManager {
+    @stub [0] SetDefaultDeliveryTarget(array<i32, 5> indices, pid);
+    @stub [1] SetDeliveryTarget(u64 unknown, array<i32, 5> indices);
+    [2] GetPurchasedEventReadableHandle() -> handle<copy, event> event;
+    [3] PopPurchasedProductInfo() -> nn::ec::srv::detail::PurchasedProductInfo info;
+    [4] PopPurchasedProductInfoWithUid(nn::account::Uid uid) -> nn::ec::srv::detail::PurchasedProductInfo info;
+}

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# friend
+type nn::friends::detail::ipc::SizedFriendFilter = bytes<0x10, 8>;
+type nn::friends::detail::ipc::SizedNotificationInfo = bytes<0x10, 8>;
+type nn::friends::detail::FriendImpl = bytes<0x200>;
+type nn::friends::PlayHistoryRegistrationKey = bytes<0x40>;
+
+interface nn::friends::detail::ipc::IServiceCreator is friend:u, friend:v, friend:a {
+    [0] CreateFriendService() -> object<nn::friends::detail::ipc::IFriendService> service;
+    [1] CreateNotificationService(nn::account::Uid uid)
+        -> object<nn::friends::detail::ipc::INotificationService> service;
+    [2] CreateDaemonSuspendSessionService()
+        -> object<nn::friends::detail::ipc::IDaemonSuspendSessionService> service;
+}
+# no friends, and no network to fetch any
+interface nn::friends::detail::ipc::IFriendService {
+    [0] GetCompletionEvent() -> handle<copy, event> event;
+    @stub [10100] GetFriendListIds(i32 offset, nn::account::Uid uid, nn::friends::detail::ipc::SizedFriendFilter filter,
+                                   pid, array<nn::account::NetworkServiceAccountId, 0xa> ids) -> i32 count;
+    @stub [10101] GetFriendList(i32 offset, nn::account::Uid uid, nn::friends::detail::ipc::SizedFriendFilter filter,
+                                pid, array<nn::friends::detail::FriendImpl, 6> friends) -> i32 count;
+    @stub [10102] UpdateFriendInfo(nn::account::Uid uid, pid, array<nn::account::NetworkServiceAccountId, 9> ids,
+                                   array<nn::friends::detail::FriendImpl, 6> friends);
+    # nobody is a friend, and the list of none is always there to read
+    [10120] CheckFriendListAvailability(nn::account::Uid uid) -> b8 available;
+    # nobody blocked: a count of 0, and the list as the game sent it
+    @stub [10400] GetBlockedUserListIds(i32 offset, nn::account::Uid uid,
+                                        array<nn::account::NetworkServiceAccountId, 0xa> ids) -> i32 count;
+    # the user playing online, or no longer: no friend server to tell
+    @stub [10600] DeclareOpenOnlinePlaySession(nn::account::Uid uid);
+    @stub [10601] DeclareCloseOnlinePlaySession(nn::account::Uid uid);
+    # the key another console adds a play history with, which only the friend server makes: zeros, with no network
+    [10700] GetPlayHistoryRegistrationKey(b8 include_local, nn::account::Uid uid,
+                                          buffer<nn::friends::PlayHistoryRegistrationKey, 0x1a> key);
+}
+interface nn::friends::detail::ipc::INotificationService {
+    [0] GetEvent() -> handle<copy, event> event;
+    [2] Pop() -> nn::friends::detail::ipc::SizedNotificationInfo info;
+}
+interface nn::friends::detail::ipc::IDaemonSuspendSessionService {
+}

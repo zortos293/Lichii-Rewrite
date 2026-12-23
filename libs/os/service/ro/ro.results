@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module ro 22
+2 OutOfAddressSpace Switchbrew
+3 NroAlreadyLoaded Switchbrew
+4 InvalidNroImage Switchbrew
+6 InvalidNrrImage Switchbrew
+7 TooManyNro Ryubing
+8 MaxRegistration Switchbrew
+9 NotAuthorized Switchbrew
+10 InvalidNrrKind Ryubing
+1023 InternalError Ryubing
+1025 InvalidAddress Switchbrew
+1026 InvalidSize Switchbrew
+1027 InvalidMemoryState ScarletNX
+1028 NotLoaded Switchbrew
+1029 NotRegistered Switchbrew
+1030 InvalidSession Switchbrew
+1031 InvalidProcess Switchbrew

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# GameChat, which an Ounce game's SDK starts at boot (Switchbrew's Switch 2: Chat services). No chat runs: what else a
+# game asks of these answers as an undeclared command does
+@fallback(stub_ok)
+interface nn::chat::IUserService is chat:u {
+    [0] OpenUserShim() -> object<nn::chat::IUserShimScopedObject> shim;
+}
+@fallback(stub_ok)
+interface nn::chat::IUserShimScopedObject {
+    # the event official software's IsChatting uses
+    [1] GetChattingEvent() -> handle<copy, event> event;
+}

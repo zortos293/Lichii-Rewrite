@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# mm:u
+type nn::mmnv::Module = u32;
+type nn::mmnv::Priority = u32;
+type nn::mmnv::Setting = u32;
+
+# multimedia clock requests. The old forms name the module instead of a request id
+interface nn::mmnv::IRequest is mm:u {
+    [0] InitializeOld(nn::mmnv::Module module, nn::mmnv::Priority priority, u32 event_clear_mode);
+    [1] FinalizeOld(nn::mmnv::Module module);
+    [2] SetAndWaitOld(nn::mmnv::Module module, nn::mmnv::Setting min, nn::mmnv::Setting max);
+    [3] GetOld(nn::mmnv::Module module) -> nn::mmnv::Setting current;
+    [4] Initialize(nn::mmnv::Module module, nn::mmnv::Priority priority, u32 event_clear_mode) -> u32 request_id;
+    [5] Finalize(u32 request_id);
+    [6] SetAndWait(u32 request_id, nn::mmnv::Setting min, nn::mmnv::Setting max);
+    [7] Get(u32 request_id) -> nn::mmnv::Setting current;
+}
