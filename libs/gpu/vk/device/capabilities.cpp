@@ -9,7 +9,22 @@ bool Capabilities::MeetsFloor() const {
            v13.dynamicRendering && v13.synchronization2;
 }
 
+u32 Capabilities::FeedbackStride() const {
+    if (!feedback.maxTransformFeedbackBuffers || !feedback.maxTransformFeedbackStreams) {
+        return 0;
+    }
+    const auto limit = std::min<u64>(
+        {feedback.maxTransformFeedbackBufferDataStride, feedback.maxTransformFeedbackBufferDataSize,
+         feedback.maxTransformFeedbackStreamDataSize, feedback.maxTransformFeedbackBufferSize});
+    return static_cast<u32>(limit) & ~3u;
+}
+
 void Capabilities::Apply(const Quirks& quirks) {
+    if (quirks.Applies(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME) ||
+        quirks.Applies("VK_EXT_transform_feedback.transformFeedback") ||
+        quirks.Applies("transformFeedback")) {
+        feedback = {};
+    }
     if (quirks.Applies(VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME) ||
         quirks.Applies(VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME) || quirks.Applies("indexTypeUint8") ||
         quirks.Applies("VK_KHR_index_type_uint8.indexTypeUint8") ||
@@ -42,6 +57,9 @@ void Capabilities::Apply(const Quirks& quirks) {
 
 shader::HostCaps Capabilities::ShaderCaps(VkShaderStageFlagBits stage) const {
     shader::HostCaps caps;
+    if (stage == VK_SHADER_STAGE_VERTEX_BIT) {
+        caps.max_feedback_stride = FeedbackStride();
+    }
     if (subgroup.subgroupSupportedStages & stage) {
         const auto ops = subgroup.subgroupSupportedOperations;
         constexpr VkSubgroupFeatureFlags warp = VK_SUBGROUP_FEATURE_BALLOT_BIT |

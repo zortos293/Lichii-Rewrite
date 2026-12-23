@@ -100,6 +100,13 @@ struct DrawIndirect {
 struct SetPrimitiveRestart {
     std::optional<u32> index;
 };
+struct SetRenderEnable {
+    bool enabled;
+};
+struct SetRenderCondition {
+    u64 address;
+    bool equal;
+};
 struct DispatchCompute {
     i32 x, y, z;
 };
@@ -239,7 +246,8 @@ using Command =
                  EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
                  BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
                  BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-                 SetPrimitiveRestart, ResetSamples, Report, ClearTexture, ClearBuffer>;
+                 SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition,
+                 ClearTexture, ClearBuffer>;
 
 enum class Error {
     UnknownFunction,

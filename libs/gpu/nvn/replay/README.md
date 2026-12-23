@@ -63,7 +63,22 @@ read the report in the same list. Missing measurements stop replay before it sig
 The device getter and reports use the same ordered GPU clock. Both truncate to
 [384 ticks per 625 nanoseconds](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L399-L440).
 The conversion getter reads the timestamp half of the supplied report, not the current
-clock. Other counter types and conditional rendering remain unsupported.
+clock. Other counter types remain unsupported.
+
+## Render enable
+
+Each queue starts enabled. `SetRenderEnable` sets that queue's state directly.
+`SetRenderEnableConditional` records a GPU address and a comparison, not a result.
+The [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1784-L1791)
+are 4 command bytes for a direct enable and 16 for a condition.
+
+Submission pins the two 64-bit counts at offsets 0 and 16. Replay reads them
+after earlier copies and reports, ignoring the timestamps.
+[Mode 0 tests equality and mode 1 tests inequality](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/maxwell/engines.c#L253-L269).
+The decision holds across submissions until another enable command executes.
+While disabled, the queue [skips draws, clears and DrawTexture](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/renderer.c#L208-L219).
+Ordinary copies, dispatches, barriers and reports still execute. This path reads
+the counts through guest memory and can wait for GPU writeback.
 
 ## Supply resources
 

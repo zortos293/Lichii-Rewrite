@@ -40,6 +40,12 @@ Cost Count(const DrawIndirect& draw) {
 Cost Count(const SetPrimitiveRestart& restart) {
     return {restart.index ? 12u : 4u};
 }
+Cost Count(const SetRenderEnable&) {
+    return {4};
+}
+Cost Count(const SetRenderCondition&) {
+    return {16};
+}
 Cost Count(const DispatchCompute&) {
     return {40, 0x10};
 }

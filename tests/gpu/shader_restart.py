@@ -52,3 +52,6 @@ with tempfile.TemporaryDirectory() as work:
     receipt.write_bytes(trusted)
     run(root, 2)
     run(root, 0)
+
+    run(root, 4, "[.feedback]")
+    run(root, 0, "[.feedback]")

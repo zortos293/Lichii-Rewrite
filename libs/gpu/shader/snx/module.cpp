@@ -31,6 +31,7 @@ enum class Op : u16 {
 };
 constexpr u32 kBinding = 33;
 constexpr u32 kDescriptorSet = 34;
+constexpr u32 kXfbBuffer = 36;
 constexpr u32 kStorageBuffer = 12;
 constexpr u32 kReadWithoutFormat = 55;
 constexpr u32 kWriteWithoutFormat = 56;
@@ -104,19 +105,22 @@ void OrderWarpAccesses(std::vector<u32>& module) {
     module = std::move(output);
 }
 
-DescriptorMap Descriptors(std::span<const u32> module) {
-    DescriptorMap result;
+ModuleInterface Reflect(std::span<const u32> module) {
+    ModuleInterface result;
+    auto& descriptors = result.descriptors;
     for (auto words = module.subspan(5); !words.empty(); words = words.subspan(words[0] >> 16)) {
         const auto op = static_cast<Op>(words[0]);
         if (op == Op::Function) {
             break;
         }
         if (op == Op::Decorate && words[2] == kBinding) {
-            result[words[1]].binding = words[3];
+            descriptors[words[1]].binding = words[3];
         } else if (op == Op::Decorate && words[2] == kDescriptorSet) {
-            result[words[1]].set = words[3];
-        } else if (op == Op::Variable && words[3] == kStorageBuffer && result.contains(words[2])) {
-            result[words[2]].storage_buffer = true;
+            descriptors[words[1]].set = words[3];
+        } else if (op == Op::Decorate && words[2] == kXfbBuffer) {
+            ++result.captured;
+        } else if (op == Op::Variable && words[3] == kStorageBuffer && descriptors.contains(words[2])) {
+            descriptors[words[2]].storage_buffer = true;
         }
     }
     return result;

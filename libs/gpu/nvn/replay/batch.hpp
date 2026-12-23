@@ -56,6 +56,19 @@ struct Clear {
     Rendering state;
 };
 
+struct TextureDraw {
+    CopyCall blit;
+};
+
+struct CompareReports {
+    struct Count {
+        BufferRange range;
+        ReportTarget target;
+    };
+    std::array<Count, 2> counts;
+    bool equal;
+};
+
 struct Dispatch {
     Workgroups groups;
     std::vector<Binding> bindings;
@@ -94,7 +107,8 @@ struct Batch {
     Submission submission;
     std::vector<Submission> waits;
     std::shared_ptr<Programs> programs;
-    std::vector<std::variant<Draw, Dispatch, Clear, CopyCall, BarrierKind, ResetSamples, WriteReport>>
+    std::vector<std::variant<Draw, Dispatch, Clear, TextureDraw, CopyCall, BarrierKind, ResetSamples,
+                             WriteReport, SetRenderEnable, CompareReports>>
         commands;
     std::vector<Lease> leases;
     std::optional<EventWait> event_wait;

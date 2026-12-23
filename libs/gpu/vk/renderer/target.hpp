@@ -44,9 +44,9 @@ public:
     void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
                 std::optional<BufferRows> source = {});
     void Transition(VkCommandBuffer commands, VkImageLayout layout);
-    void BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear = nullptr,
+    void BeginColor(VkCommandBuffer commands, VkRect2D area, const VkClearColorValue* clear = nullptr,
                     Target* depth = nullptr);
-    void Readback(VkCommandBuffer commands);
+    void Readback(VkCommandBuffer commands, u8 color_mask = 0xf);
     void Readback(VkCommandBuffer commands, Rect region, BufferRows destination);
     void Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, bool mirror_x, bool mirror_y);
     void Commit(Buffers& buffers);
@@ -69,7 +69,7 @@ private:
     VkDeviceMemory memory_{};
     HostBuffer staging_{device_};
     std::optional<BufferRows> destination_;
-    bool write_{};
+    u8 write_mask_{};
 };
 
 } // namespace lichii::gpu::vk
