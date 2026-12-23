@@ -94,8 +94,10 @@ State Sample(SDL_Gamepad* pad, Kind kind) {
     auto& hand = state.hands[kind == Kind::Right];
     hand.battery = Power(pad);
     Motion motion{state.at};
-    const bool accel = SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, motion.acceleration.data(), 3);
-    const bool gyro = SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, motion.gyro.data(), 3);
+    const bool accel = SDL_GamepadSensorEnabled(pad, SDL_SENSOR_ACCEL) &&
+                       SDL_GetGamepadSensorData(pad, SDL_SENSOR_ACCEL, motion.acceleration.data(), 3);
+    const bool gyro = SDL_GamepadSensorEnabled(pad, SDL_SENSOR_GYRO) &&
+                      SDL_GetGamepadSensorData(pad, SDL_SENSOR_GYRO, motion.gyro.data(), 3);
     const auto finite = [](f32 x) { return std::isfinite(x); };
     if ((accel || gyro) && std::ranges::all_of(motion.acceleration, finite) &&
         std::ranges::all_of(motion.gyro, finite)) {
@@ -182,6 +184,7 @@ struct Sdl::Impl {
         Output last{};
         Time refresh{};
     };
+    explicit Impl(Hub& target) : hub{target} {}
     Hub& hub;
     std::map<SDL_JoystickID, Slot> slots;
 
@@ -237,15 +240,19 @@ Sdl::Sdl(Hub& hub) {
         Log(LogLevel::Error, "input", "SDL initialization: {}", SDL_GetError());
         return;
     }
-    impl_ = std::make_unique<Impl>(hub, std::map<SDL_JoystickID, Impl::Slot>{});
+    impl_ = std::make_unique<Impl>(hub);
     Pump();
 }
 
 Sdl::~Sdl() {
     if (impl_) {
         for (auto& [instance, slot] : impl_->slots) {
+            if (!slot.last.rumble[0].Silent() || !slot.last.rumble[1].Silent()) {
+                SDL_RumbleGamepad(slot.handle.get(), 0, 0, 0);
+            }
             impl_->hub.Detach(slot.id);
         }
+        impl_->hub.ReleaseDesktop(Clock::now());
         impl_.reset();
         SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
     }

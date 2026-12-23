@@ -117,3 +117,51 @@ TEST_CASE("SDL keyboard and pointer presses clear on focus loss") {
     driver.Pump();
     CHECK(hub.Read(Id::Desktop)->buttons == 0);
 }
+
+TEST_CASE("A second controller replays recorded SDL button edges independently of the first") {
+    Hub hub;
+    Sdl driver{hub};
+    REQUIRE(driver.Ready());
+    SDL_VirtualJoystickDesc desc{};
+    desc.version = sizeof(desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.name = "P8 replay";
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    const auto first = SDL_AttachVirtualJoystick(&desc);
+    const auto second = SDL_AttachVirtualJoystick(&desc);
+    REQUIRE(first != 0);
+    REQUIRE(second != 0);
+    driver.Pump();
+    std::vector<Id> ids;
+    for (const auto& device : hub.Devices()) {
+        if (device.name == desc.name) {
+            ids.push_back(device.id);
+        }
+    }
+    REQUIRE(ids.size() == 2);
+    std::vector<SDL_GamepadButtonEvent> edges;
+    for (const bool down : {true, false, true}) {
+        REQUIRE(SDL_SetJoystickVirtualButton(SDL_GetJoystickFromID(first), SDL_GAMEPAD_BUTTON_SOUTH, down));
+        SDL_PumpEvents();
+        SDL_Event event{};
+        while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_GAMEPAD_BUTTON_DOWN,
+                              SDL_EVENT_GAMEPAD_BUTTON_UP) == 1) {
+            if (event.gbutton.which == first) {
+                edges.push_back(event.gbutton);
+            }
+        }
+        driver.Pump();
+        CHECK(hub.Read(ids[0])->Pressed(Button::B) == down);
+        CHECK_FALSE(hub.Read(ids[1])->Pressed(Button::B));
+    }
+    REQUIRE(edges.size() == 3);
+    REQUIRE(SDL_DetachVirtualJoystick(first));
+    for (const auto& edge : edges) {
+        REQUIRE(SDL_SetJoystickVirtualButton(SDL_GetJoystickFromID(second), edge.button, edge.down));
+        driver.Pump();
+        CHECK_FALSE(hub.Read(ids[0]));
+        CHECK(hub.Read(ids[1])->Pressed(Button::B) == edge.down);
+    }
+    REQUIRE(SDL_DetachVirtualJoystick(second));
+    driver.Pump();
+}
