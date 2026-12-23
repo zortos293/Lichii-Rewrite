@@ -13,6 +13,7 @@
 #include "session/core/card.hpp"
 #include "session/core/fake.hpp"
 #include "session/core/guest.hpp"
+#include "session/core/input.hpp"
 #include "session/desktop.hpp"
 #include "settings/store.hpp"
 
@@ -51,9 +52,12 @@ struct DesktopBoot {
 
 class Session {
 public:
+    explicit Session(LxHost host) : host_{host}, pulse_{}, worker_{[this] { Run(); }} {}
     Session(LxHost host, Pulse pulse) : host_{host}, pulse_{pulse} {}
 
-    ~Session() {
+    ~Session() { Close(); }
+
+    void Close() {
         std::lock_guard lock{mutex_};
         closing_ = true;
         StopGame();
@@ -82,9 +86,6 @@ private:
     bool Apply(Boot& boot) {
         if (state_ != SessionState::Idle) {
             return false;
-        }
-        if (desktop_) {
-            desktop_->Prepare(card_ != nullptr);
         }
         boot_ = std::move(boot);
         Transition(SessionState::Loading);
@@ -189,7 +190,13 @@ private:
             os::service::InstallFamilies(*services);
         }
         if (desktop_) {
+            if (boot) {
+                desktop_->Prepare(card_ != nullptr);
+            }
             desktop_->audio.Start(*services);
+            if (!card_) {
+                controllers_.emplace(*services);
+            }
         }
         if (!boot) {
             return guest_->Restart(std::move(services));
@@ -197,7 +204,8 @@ private:
         return guest_->Start(*boot, std::move(services), desktop_ ? desktop_->options : GuestOptions{});
     }
 
-    void Run() {
+public:
+    void Run() noexcept {
         auto pulse = Clock::now() + 100ms;
         auto frame = Clock::now();
         bool completed = false;
@@ -244,10 +252,13 @@ private:
                     }
                 }
             } else if (state_ == SessionState::Stopping) {
-                if (guest_ && !completed) {
+                if (guest_) {
                     lock.unlock();
-                    guest_->Stop();
-                    guest_->Join();
+                    if (!completed) {
+                        guest_->Stop();
+                        guest_->Join();
+                    }
+                    controllers_.reset();
                     lock.lock();
                 }
                 if (desktop_) {
@@ -268,7 +279,10 @@ private:
                 return;
             } else if (guest_ && state_ == SessionState::Running) {
                 lock.unlock();
-                const bool exited = guest_->WaitUntil(Clock::now() + 20ms);
+                if (controllers_) {
+                    controllers_->Tick();
+                }
+                const bool exited = guest_->WaitUntil(Clock::now() + (controllers_ ? 4ms : 20ms));
                 auto error = exited ? guest_->Join() : std::nullopt;
                 lock.lock();
                 if (!exited || state_ != SessionState::Running) {
@@ -309,11 +323,13 @@ private:
         }
     }
 
+private:
     static constexpr u32 kRequest = 1;
     LxHost host_;
     Pulse pulse_;
     Fake fake_;
     std::optional<DesktopBoot> desktop_;
+    std::optional<Controllers> controllers_;
     std::optional<Guest> guest_;
     std::unique_ptr<headless::Card> card_;
     std::mutex mutex_;
@@ -326,7 +342,7 @@ private:
     bool closing_ = false;
     Fault fault_ = Fault::None;
     std::deque<ToFrontend> events_;
-    std::jthread worker_{[this] { Run(); }};
+    std::jthread worker_;
 };
 
 } // namespace
@@ -336,7 +352,20 @@ struct LxSession {
     lichii::session::Session session;
 };
 
-LxStatus lichii::session::CreateWorker(const LxHost* host, LxSession** out, Pulse pulse) {
+void lichii::session::RunWorker(LxHost host, Pulse pulse, const std::function<void(LxSession*)>& receive) {
+    LxSession worker{{host, pulse}};
+    std::jthread reader{[&] {
+        receive(&worker);
+        worker.session.Close();
+    }};
+    worker.session.Run();
+}
+
+uint32_t lx_api_version() {
+    return LX_API_VERSION;
+}
+
+LxStatus lx_session_create(const LxHost* host, LxSession** out) {
     if (!out) {
         return LX_BAD_MESSAGE;
     }
@@ -348,19 +377,11 @@ LxStatus lichii::session::CreateWorker(const LxHost* host, LxSession** out, Puls
         return LX_BAD_VERSION;
     }
     try {
-        *out = new LxSession{{*host, pulse}};
+        *out = new LxSession{lichii::session::Session{*host}};
         return LX_OK;
     } catch (...) {
         return LX_REFUSED;
     }
-}
-
-uint32_t lx_api_version() {
-    return LX_API_VERSION;
-}
-
-LxStatus lx_session_create(const LxHost* host, LxSession** out) {
-    return lichii::session::CreateWorker(host, out, nullptr);
 }
 
 LxStatus lx_session_send(LxSession* session, const uint8_t* message, size_t size) {
