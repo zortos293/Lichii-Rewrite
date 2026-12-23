@@ -332,8 +332,7 @@ int lx_snx_run(LxSnxThread* thread, LxSnxCode* code) {
         running = NULL;
         return 0;
     case JUMP_EXIT:
-        cpu->excl_on = 0;
-        running = NULL;
+        lx_snx_finish(thread);
         return 1;
     default:
         for (;;) {
@@ -343,6 +342,11 @@ int lx_snx_run(LxSnxThread* thread, LxSnxCode* code) {
             snx_lookup(cpu, cpu->pc)(cpu, cpu->pc);
         }
     }
+}
+
+void lx_snx_finish(LxSnxThread* thread) {
+    thread->cpu.excl_on = 0;
+    running = NULL;
 }
 
 void lx_snx_request_poll(LxSnxThread* thread) {

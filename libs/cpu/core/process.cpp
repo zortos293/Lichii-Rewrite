@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/assert.hpp"
+#include "cpu/fault/fault.hpp"
 #include "cpu/snx/bridge.h"
 
 namespace lichii::cpu {
@@ -79,6 +80,7 @@ struct Image {
 };
 
 struct Code {
+    Arena arena;
     LxSnxConfig config{};
     std::string cache_path;
     std::map<u64, Image> images;
@@ -193,6 +195,8 @@ struct Code {
 
 thread_local bool g_in_run = false;
 
+void Probe(void*) noexcept {}
+
 class RecompiledThread final : public Thread {
 public:
     RecompiledThread(std::shared_ptr<Code> code, Host& host)
@@ -204,9 +208,21 @@ public:
         LICHII_ASSERT(!g_in_run);
         g_in_run = true;
         Store(registers);
-        do {
-            engine_ = code_->Acquire();
-        } while (!lx_snx_run(handle_.get(), engine_->handle.get()));
+        for (;;) {
+            const auto result = fault::Run(code_->arena, Execute, this);
+            LICHII_ASSERT(result);
+            if (!*result)
+                break;
+            lx_snx_finish(handle_.get());
+            const auto& exception = **result;
+            Registers state = Load();
+            if (exception.kind == Exception::Kind::InstructionAbort)
+                state.pc = exception.address;
+            const Next next = host_.Raise(state, exception);
+            Store(state);
+            if (exception.kind == Exception::Kind::DataAbort || next == Next::Exit)
+                break;
+        }
         engine_.reset();
         registers = Load();
         g_in_run = false;
@@ -216,6 +232,14 @@ public:
 
 private:
     static RecompiledThread& From(void* context) { return *static_cast<RecompiledThread*>(context); }
+
+    static void Execute(void* context) noexcept {
+        auto& thread = From(context);
+        do {
+            const fault::HostScope host;
+            thread.engine_ = thread.code_->Acquire();
+        } while (!lx_snx_run(thread.handle_.get(), thread.engine_->handle.get()));
+    }
 
     static LxSnxNext ToBridge(Next next) { return next == Next::Exit ? LX_SNX_EXIT : LX_SNX_RESUME; }
 
@@ -245,6 +269,7 @@ private:
 
     template <typename Callback, typename... Args>
     LxSnxNext Call(Callback callback, Args... args) {
+        const fault::HostScope host;
         Registers registers = Load();
         const Next next = (host_.*callback)(registers, args...);
         Store(registers);
@@ -266,22 +291,30 @@ constexpr LxSnxCallbacks RecompiledThread::kCallbacks{
                 .kind = ToKind(kind), .access = Access::Execute, .detail = detail, .address = address};
             return From(context).Call(&Host::Raise, exception);
         },
-    .ticks = [](void* context) { return From(context).host_.Ticks(); },
+    .ticks =
+        [](void* context) {
+            const fault::HostScope host;
+            return From(context).host_.Ticks();
+        },
     .resolve =
         [](void* context, u64 pc) {
+            const fault::HostScope host;
             auto& thread = From(context);
             return thread.code_->Resolve(*thread.engine_, thread.handle_.get(), pc);
         },
-    .code_changed = [](void* context, u64 address,
-                       u64 size) { From(context).code_->Invalidate(address, size); },
+    .code_changed =
+        [](void* context, u64 address, u64 size) {
+            const fault::HostScope host;
+            From(context).code_->Invalidate(address, size);
+        },
 };
 
 class ProcessImpl final : public RecompiledProcess {
 public:
-    ProcessImpl(std::shared_ptr<Code> code, const Arena& arena) : code_(std::move(code)), arena_(arena) {}
+    explicit ProcessImpl(std::shared_ptr<Code> code) : code_(std::move(code)) {}
 
     std::expected<void, std::string> Map(const CodeImage& image) override {
-        if (auto valid = Check(image, arena_); !valid)
+        if (auto valid = Check(image, code_->arena); !valid)
             return valid;
         const std::scoped_lock lock(code_->mutex);
         const auto next = code_->images.lower_bound(image.address);
@@ -363,7 +396,6 @@ public:
 
 private:
     std::shared_ptr<Code> code_;
-    Arena arena_;
 };
 
 } // namespace
@@ -387,7 +419,10 @@ RecompiledProcess::Create(const ProcessConfig& config, u64 jit_budget) {
             return std::unexpected(std::format("modules overlap at {:#x}", modules[i].address));
     }
 
+    if (!fault::Run(arena, Probe, nullptr))
+        return std::unexpected("cannot establish a guest fault boundary for the CPU arena");
     auto code = std::make_shared<Code>();
+    code->arena = arena;
     if (!config.cache_directory.empty()) {
         const std::u8string path = (config.cache_directory / "jit.cache").u8string();
         code->cache_path.assign(path.begin(), path.end());
@@ -409,7 +444,7 @@ RecompiledProcess::Create(const ProcessConfig& config, u64 jit_budget) {
     };
     if (auto started = code->StartEngine(); !started)
         return std::unexpected(started.error());
-    return std::make_unique<ProcessImpl>(std::move(code), arena);
+    return std::make_unique<ProcessImpl>(std::move(code));
 }
 
 std::expected<std::unique_ptr<Process>, std::string> Process::Create(const ProcessConfig& config) {

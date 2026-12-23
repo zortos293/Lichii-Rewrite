@@ -11,7 +11,7 @@
     "session/transport": ["session"],
     "session/core": ["session", "settings", "cpu", "gpu", "host/*", "os/*", "debug", "mods"],
     "cpu": ["cpu"],
-    "cpu/core": ["cpu", "cpu/snx"],
+    "cpu/core": ["cpu", "cpu/fault", "cpu/snx"],
     "cpu/snx": ["cpu"],
     "cpu/fault": ["cpu"],
     "cpu/aot": ["cpu", "cpu/core", "cpu/snx"],
