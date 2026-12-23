@@ -74,4 +74,29 @@ TEST_CASE("Shader specialization respects stage, subgroup width, format support 
     CHECK_FALSE(caps.ShaderCaps(VK_SHADER_STAGE_COMPUTE_BIT).float16);
 }
 
+TEST_CASE("Only usable typed custom borders count towards the sampler limit") {
+    const Quirks warnings({VK_DRIVER_ID_MESA_TURNIP, 0, 0, "linux"}, {});
+    REQUIRE(warnings.Applies(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME, Action::Warn));
+    Capabilities caps;
+    caps.custom_border_colors.customBorderColorWithoutFormat = VK_TRUE;
+    caps.max_custom_border_color_samplers = 64;
+    SECTION("Formatless support cannot substitute for the base feature") {
+        caps.Apply(warnings);
+        CHECK(caps.max_custom_border_color_samplers == 0);
+    }
+    SECTION("An empty budget disables the feature") {
+        caps.custom_border_colors.customBorderColors = VK_TRUE;
+        caps.max_custom_border_color_samplers = 0;
+        caps.Apply(warnings);
+        CHECK_FALSE(caps.custom_border_colors.customBorderColors);
+    }
+    SECTION("Warnings do not ban advertised features") {
+        caps.custom_border_colors.customBorderColors = VK_TRUE;
+        caps.Apply(warnings);
+        CHECK(caps.max_custom_border_color_samplers == 64);
+        CHECK(caps.custom_border_colors.customBorderColors);
+    }
+    CHECK_FALSE(caps.custom_border_colors.customBorderColorWithoutFormat);
+}
+
 } // namespace lichii::gpu::vk

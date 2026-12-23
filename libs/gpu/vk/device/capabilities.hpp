@@ -15,6 +15,8 @@ struct Capabilities {
     VkPhysicalDeviceVulkan11Features v11{};
     VkPhysicalDeviceVulkan12Features v12{};
     VkPhysicalDeviceVulkan13Features v13{};
+    VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_colors{};
+    u32 max_custom_border_color_samplers{};
 
     bool MeetsFloor() const;
     void Apply(const Quirks& quirks);
