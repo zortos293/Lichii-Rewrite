@@ -61,6 +61,12 @@ TEST_CASE("A synthetic NRO resolves NVN, waits for a fence and reads a Vulkan un
     REQUIRE_FALSE(fatal);
 }
 
+TEST_CASE("A synthetic NRO receives a sampler bias in S0 without changing X0 or the rest of V0") {
+    const auto fatal = Run(7);
+    INFO((fatal ? fatal->message + ": " + fatal->details : ""));
+    REQUIRE_FALSE(fatal);
+}
+
 TEST_CASE("An invalid bootstrap name stops at the registered thunk") {
     const auto fatal = Run(3);
     REQUIRE(fatal);

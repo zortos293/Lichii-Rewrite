@@ -14,6 +14,8 @@ entry:
     ldr w28, mode
     svc #0x4e56
     cbz x0, fail
+    cmp w28, #7
+    b.eq setup
     adr x1, other
     mov x2, #0
     adr x3, storage
@@ -27,6 +29,7 @@ entry:
     svc #9
     cbnz x0, fail
 
+setup:
     adr x0, resolver
     cmp w28, #3
     csel x0, xzr, x0, eq
@@ -49,6 +52,8 @@ entry:
     mov x1, x20
     blr x16
     cbz x0, fail
+    cmp w28, #7
+    b.eq sampler
     adr x1, queue_device
     bl lookup
     mov x0, x20
@@ -298,6 +303,38 @@ check:
     cmp w0, #2
     b.ne check
     svc #7
+sampler:
+    adr x1, sampler_device
+    bl lookup
+    mov x0, x20
+    mov x1, x21
+    blr x16
+    adr x1, sampler_defaults
+    bl lookup
+    mov x0, x20
+    blr x16
+    adr x1, sampler_set_bias
+    bl lookup
+    mov x0, x20
+    fmov s0, #-0.75
+    blr x16
+    adr x1, sampler_get_bias
+    bl lookup
+    mov x0, x20
+    movi v0.16b, #0xa5
+    blr x16
+    cmp x0, x20
+    b.ne fail
+    fmov s1, #-0.75
+    fcmp s0, s1
+    b.ne fail
+    movi v1.16b, #0xa5
+    ins v1.s[0], v0.s[0]
+    eor v1.16b, v1.16b, v0.16b
+    umaxv b1, v1.16b
+    umov w1, v1.b[0]
+    cbnz w1, fail
+    svc #7
 fail:
     brk #2
 lookup:
@@ -355,6 +392,10 @@ strings: .asciz "\0nvnBootstrapLoader"
 resolver: .asciz "nvnDeviceGetProcAddress"
 device_defaults: .asciz "nvnDeviceBuilderSetDefaults"
 device_init: .asciz "nvnDeviceInitialize"
+sampler_device: .asciz "nvnSamplerBuilderSetDevice"
+sampler_defaults: .asciz "nvnSamplerBuilderSetDefaults"
+sampler_set_bias: .asciz "nvnSamplerBuilderSetLodBias"
+sampler_get_bias: .asciz "nvnSamplerBuilderGetLodBias"
 queue_device: .asciz "nvnQueueBuilderSetDevice"
 queue_defaults: .asciz "nvnQueueBuilderSetDefaults"
 queue_init: .asciz "nvnQueueInitialize"

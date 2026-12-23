@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu/nvn/guest/resources.hpp"
+#include "gpu/nvn/guest/sampler.hpp"
 #include "gpu/nvn/texture/texture.hpp"
 
 namespace lichii::gpu::nvn {
@@ -66,6 +67,10 @@ private:
     };
 
     Outcome InvokeWindow(Function fn, Frame<u64>& frame);
+    Outcome InvokeSampler(Function fn, Frame<u64>& frame);
+    const Sampler* FindSampler(u64 address) const;
+    template <class Binding>
+    Result SamplerCall(const Binding& args);
     template <class Binding>
     Outcome WindowCall(const Binding& args, Frame<u64>& frame);
     bool Present();
@@ -87,6 +92,8 @@ private:
     Textures textures_{memory_};
     Replay replay_;
     DeviceState device_{};
+    u32 device_generation_{1};
+    std::unordered_map<u64, Sampler> samplers_;
     u64 next_buffer_{1};
     std::unordered_map<u64, Buffer> buffers_;
     u32 next_queue_{1};
