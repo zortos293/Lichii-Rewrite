@@ -52,9 +52,30 @@ Supported storage is single-sample RGBA8, BGRA8 and D32F, block-linear 1D, 2D, 2
 3D, or pitched 2D. Display is a storage flag, not presentation. Builder queries can round-trip
 other state, including a GL name and packaged data pointer. Initialization refuses GL imports,
 packaged data uploads, compression metadata, stencil mode and sparse or multisampled images.
-No `NvRmSurface`, descriptor or CPU texel copy path is implemented here.
+No `NvRmSurface` or CPU texel copy path is implemented here.
+
+## Texture descriptors
+
+`RegisterTexture` and `RegisterImage` write Maxwell TICs for the formats and
+targets above. Pitched textures need one level and a pitch that fits in 16 bits
+in units of 32 bytes. Block-linear descriptors keep the parent extent, tile
+shifts and last mip. Image registration sets the load/store bit for that layout.
+The descriptor stores a 48-bit GPU address, not the CPU mapping.
+
+A view selects the mip interval and advances the base by the first layer's
+stride. It may select one array layer as 2D, swap RGBA8 and BGRA8, and override
+the texture's channel swizzle. API 55 depth channels default to `(R, 0, 0, 1)`.
+Other target conversions, depth/color reinterpretation and stencil views fail
+before writing the slot. The texture and its original backing pool must both
+be live. None of these choices change the renderer's `ImageView`.
 
 ## Evidence and sources
+
+- The synthetic pool tests compare all eight words to the pinned ScarletNX
+  [TIC encoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic.c#L157-L245)
+  and [format table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic_format.inc).
+  The 16×16 array fixture views layer 2, mips 1–2 as 2D BGRA8 with swizzle
+  `(G, B, 1, 0)` at a simulated GPU address.
 
 - [A64 tests](../../../../tests/nvn/guest.test.cpp) use synthetic calls and an optional
   [compiled Amberlith fixture](../guest/README.md#reproduce-the-guest-boundary).
