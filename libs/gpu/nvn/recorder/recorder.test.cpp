@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -105,6 +106,48 @@ TEST_CASE("A32 depth range and bounds commands charge by slot and enable") {
     const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
     REQUIRE(records);
     REQUIRE(records->size() == 4);
+}
+
+template <class Word>
+void ConservativeCommands() {
+    Fixture<Word> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetConservativeRasterEnable", 1);
+    f.Counts(24, 16);
+    f.Cmd("SetSubpixelPrecisionBias", 8, 2);
+    f.Counts(152, 16);
+    constexpr std::array values{
+        -1.f, std::numeric_limits<f32>::quiet_NaN(), 0.f, .001f, .25f, .25001f, .5f, .50001f, 5.f};
+    using enum Dilation;
+    constexpr std::array expected{None,
+                                  None,
+                                  None,
+                                  QuarterPixel,
+                                  QuarterPixel,
+                                  HalfPixel,
+                                  HalfPixel,
+                                  ThreeQuarterPixel,
+                                  ThreeQuarterPixel};
+    for (auto value : values) {
+        f.Run("nvnCommandBufferSetConservativeRasterDilate", {{f.kBuffer}, {value}});
+    }
+    f.Cmd("SetConservativeRasterEnable", 0);
+    f.Counts(152 + 24 * (values.size() + 1), 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == values.size() + 3);
+    CHECK(std::get<SetConservative>(list->front()).enabled);
+    CHECK((std::get<SetSubpixelBias>(list->at(1)).bias == SubpixelBias{8, 2}));
+    for (size_t i = 0; i < values.size(); ++i) {
+        CHECK(std::get<SetDilation>(list->at(i + 2)).dilation == expected[i]);
+    }
+    CHECK_FALSE(std::get<SetConservative>(list->back()).enabled);
+}
+
+TEST_CASE("Both guest ABIs quantize dilation and charge independent precision and enable commands") {
+    ConservativeCommands<u32>();
+    ConservativeCommands<u64>();
 }
 
 TEST_CASE("A32 depth visibility adds no guest command or control bytes") {

@@ -565,6 +565,112 @@ TEST_CASE("Depth ranges and bounds survive copied lists, state binds and a faile
     }
 }
 
+TEST_CASE("An invalid precision axis cannot change command accounting or the other axis") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("SetSubpixelPrecisionBias", 2, 1);
+    for (auto bad : {std::array<u64, 2>{9, 0}, std::array<u64, 2>{0, ~u64{}}}) {
+        const auto result = f.recorder.Invoke("nvnCommandBufferSetSubpixelPrecisionBias",
+                                              Frame<u64>{{f.kCb, bad[0], bad[1]}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::Unsupported);
+        CHECK(f.Cmd("GetCommandMemoryUsed") == 128);
+    }
+    const auto list = f.recorder.Snapshot(f.End());
+    REQUIRE(list);
+    REQUIRE(list->size() == 1);
+    CHECK((std::get<SetSubpixelBias>(list->front()).bias == SubpixelBias{2, 1}));
+}
+
+TEST_CASE("Conservative coverage survives nested lists, polygon binds and a refused batch") {
+    Fixture f;
+    const Inputs inputs{.graphics = kGraphics};
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetConservativeRasterDilate", {{f.kCb}, {0.5f}});
+    f.Cmd("SetSubpixelPrecisionBias", 3, 7);
+    f.Cmd("SetConservativeRasterEnable", 1);
+    f.Cmd("SetProvokingVertexMode", 1);
+    const auto settings = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(settings);
+    REQUIRE(f.memory.Write(f.kData, u32{16}));
+    f.Cmd("BindPolygonState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, inputs);
+
+    f.Cmd("BeginRecording");
+    f.Cmd("SetConservativeRasterEnable", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{f.End()}, inputs));
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Cmd("SetSubpixelPrecisionBias", 0, 0);
+    f.Cmd("SetConservativeRasterEnable", 0);
+    f.Cmd("SetProvokingVertexMode", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Cmd("SetConservativeRasterEnable", 1);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, inputs);
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& states = f.renderer.rasters;
+    REQUIRE(states.size() == 4);
+    for (size_t i = 0; i < states.size(); ++i) {
+        CHECK(states[i].conservative == (i != 2));
+        CHECK(states[i].provoking_vertex == (i < 2 ? ProvokingVertex::Last : ProvokingVertex::First));
+        CHECK(states[i].dilation == Dilation::HalfPixel);
+        CHECK((states[i].subpixel_bias == (i < 2 ? SubpixelBias{3, 7} : SubpixelBias{})));
+    }
+}
+
+TEST_CASE("Unsupported conservative draw forms reject the whole submission") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("SetConservativeRasterEnable", 1);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    SECTION("lines") {
+        f.Cmd("DrawArrays", 1, 0, 6);
+    }
+    SECTION("incomplete triangle") {
+        f.Cmd("DrawArrays", 4, 0, 4);
+    }
+    SECTION("instanced") {
+        f.Cmd("DrawArraysInstanced", 4, 0, 3, 0, 2);
+    }
+    SECTION("base instance") {
+        f.Cmd("DrawArraysInstanced", 4, 0, 3, 1, 1);
+    }
+    SECTION("indexed") {
+        f.Cmd("DrawElements", 4, 1, 3, kGpu);
+    }
+    SECTION("indirect") {
+        f.Cmd("DrawArraysIndirect", 4, kGpu);
+    }
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::InvalidCommand);
+    CHECK(f.replay.Pump() == 0);
+    CHECK(f.renderer.rasters.empty());
+}
+
+TEST_CASE("DrawTexture refuses coverage that a blit cannot reproduce") {
+    Fixture f;
+    const ImageView color{{PoolId{9}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    const Inputs inputs{.color = Pinned<ColorTarget>{{color}, f.resources.pool}, .upper_left = true};
+    REQUIRE(f.memory.Write(f.kData, std::array{0.f, 0.f, 8.f, 8.f}));
+    f.Cmd("BeginRecording");
+    SECTION("coverage") {
+        f.Cmd("SetConservativeRasterEnable", 1);
+    }
+    SECTION("grid") {
+        f.Cmd("SetSubpixelPrecisionBias", 0, 1);
+    }
+    f.Cmd("DrawTexture", 789, f.kData, f.kData);
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, inputs);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::InvalidCommand);
+    CHECK(f.resources.lookups == 0);
+}
+
 TEST_CASE("DrawTexture cannot blit past active depth bounds") {
     Fixture f;
     auto depth = kDepth;

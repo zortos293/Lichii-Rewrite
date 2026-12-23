@@ -518,6 +518,20 @@ Result Recorder::Execute(const Binding& args) {
                 return Unsupported(fn);
             }
             return Append(buffer, SetDepthBounds{std::array{args.min, args.max}});
+        } else if constexpr (fn == CommandBufferSetConservativeRasterEnable) {
+            return Append(buffer, SetConservative{args.on});
+        } else if constexpr (fn == CommandBufferSetConservativeRasterDilate) {
+            const auto value = args.dilate;
+            const auto dilation = value > 0.5f    ? Dilation::ThreeQuarterPixel
+                                  : value > 0.25f ? Dilation::HalfPixel
+                                  : value > 0     ? Dilation::QuarterPixel
+                                                  : Dilation::None;
+            return Append(buffer, SetDilation{dilation});
+        } else if constexpr (fn == CommandBufferSetSubpixelPrecisionBias) {
+            if (args.x < 0 || args.x > 8 || args.y < 0 || args.y > 8) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetSubpixelBias{{static_cast<u8>(args.x), static_cast<u8>(args.y)}});
         } else if constexpr (fn == CommandBufferSetRenderEnable) {
             return Append(buffer, SetRenderEnable{args.on});
         } else if constexpr (fn == CommandBufferSetRenderEnableConditional) {
@@ -959,6 +973,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferSetDepthRange{}, a64::CommandBufferSetDepthRange{});
     route(a32::CommandBufferSetDepthRanges{}, a64::CommandBufferSetDepthRanges{});
     route(a32::CommandBufferSetDepthBounds{}, a64::CommandBufferSetDepthBounds{});
+    route(a32::CommandBufferSetConservativeRasterEnable{}, a64::CommandBufferSetConservativeRasterEnable{});
+    route(a32::CommandBufferSetConservativeRasterDilate{}, a64::CommandBufferSetConservativeRasterDilate{});
+    route(a32::CommandBufferSetSubpixelPrecisionBias{}, a64::CommandBufferSetSubpixelPrecisionBias{});
     route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
