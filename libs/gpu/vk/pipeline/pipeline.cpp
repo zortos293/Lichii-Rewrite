@@ -29,13 +29,14 @@ VkShaderStageFlagBits StageFlag(shader::Stage stage) {
     }
 }
 
-bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage) {
+bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const VkPhysicalDeviceLimits& limits) {
     if (words.size() < 5 || words.front() != 0x07230203) {
         return false;
     }
     const u32 model = stage == VK_SHADER_STAGE_VERTEX_BIT     ? 0u
                       : stage == VK_SHADER_STAGE_FRAGMENT_BIT ? 4u
                                                               : 5u;
+    u32 entry{};
     words = words.subspan(5);
     while (!words.empty()) {
         const auto count = words.front() >> 16;
@@ -43,8 +44,23 @@ bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage) {
             return false;
         }
         // SPIR-V OpEntryPoint: execution model, id and nul-terminated name.
-        if ((words.front() & 0xffff) == 15 && count >= 5 && words[1] == model && words[3] == 0x6e69616d &&
-            words[4] == 0) {
+        const auto op = words.front() & 0xffff;
+        if (op == 15 && count >= 5 && words[1] == model && words[3] == 0x6e69616d && words[4] == 0) {
+            if (stage != VK_SHADER_STAGE_COMPUTE_BIT) {
+                return true;
+            }
+            entry = words[2];
+        }
+        // Both translators emit OpExecutionMode LocalSize with literal dimensions.
+        if (op == 16 && count == 6 && entry && words[1] == entry && words[2] == 17) {
+            auto remaining = limits.maxComputeWorkGroupInvocations;
+            for (u32 axis = 0; axis < 3; ++axis) {
+                const auto size = words[3 + axis];
+                if (!size || size > limits.maxComputeWorkGroupSize[axis] || size > remaining) {
+                    throw Error{"compute workgroup size", VK_ERROR_FEATURE_NOT_PRESENT};
+                }
+                remaining /= size;
+            }
             return true;
         }
         words = words.subspan(count);
@@ -385,7 +401,7 @@ std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stag
     if (caps != device.Caps().ShaderCaps(flag)) {
         throw Error{"shader capabilities mismatch", VK_ERROR_FEATURE_NOT_PRESENT};
     }
-    if (!HasMain(translated.spirv, flag)) {
+    if (!HasMain(translated.spirv, flag, device.Caps().properties.limits)) {
         throw Error{"missing SPIR-V stage entry point", VK_ERROR_INITIALIZATION_FAILED};
     }
     Source source{flag, translated.spirv, {}};

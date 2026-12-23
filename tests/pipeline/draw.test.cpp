@@ -371,6 +371,19 @@ std::vector<std::byte> Exercise(Device& device, std::span<const std::byte> initi
                   << " application cache hits=" << stats.driver_cache_hits
                   << " checked pixels=" << pixels.size() << '\n';
     }
+    const auto& limits = caps.properties.limits;
+    for (auto size : {std::array{1u, 1u, limits.maxComputeWorkGroupSize[2] + 1},
+                      std::array{limits.maxComputeWorkGroupSize[0], limits.maxComputeWorkGroupSize[1], 1u}}) {
+        CAPTURE(size);
+        shader::PipelineFacts excessive;
+        excessive.local_size = size;
+        const auto variant = shaders.Specialize(key, excessive, compute_caps);
+        REQUIRE(variant);
+        const auto imported = cache->Import(Compute, compute_caps, (*variant)->Module());
+        REQUIRE_FALSE(imported);
+        CHECK(imported.error().result == VK_ERROR_FEATURE_NOT_PRESENT);
+    }
+    CHECK(probe.modules == 5);
     return Must(cache->Snapshot());
 }
 
