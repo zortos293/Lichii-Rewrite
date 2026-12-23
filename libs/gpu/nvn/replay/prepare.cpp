@@ -183,6 +183,121 @@ struct Builder {
         return {};
     }
 
+    Status Record(const BindBlend& bind) {
+        queue.equations = bind;
+        return {};
+    }
+
+    Status Record(const BindColor& bind) {
+        queue.blend = bind.blend;
+        return {};
+    }
+
+    Status Record(const BindChannelMask& bind) {
+        queue.write_mask = bind.mask;
+        return {};
+    }
+
+    Status Record(const BindMultisample& bind) {
+        queue.raster.alpha_to_coverage = bind.alpha_to_coverage;
+        return {};
+    }
+
+    Status Record(const BindPolygon& bind) {
+        queue.raster.polygon = bind.polygon;
+        queue.raster.cull = bind.cull;
+        queue.raster.clockwise = bind.clockwise;
+        return {};
+    }
+
+    Status Record(const BindDepthStencil& bind) {
+        queue.depth_stencil = bind.state;
+        return {};
+    }
+
+    Status Record(const BindAttributes& bind) {
+        queue.attributes = bind.attributes;
+        return {};
+    }
+
+    Status Record(const BindStreams& bind) {
+        queue.streams = bind.streams;
+        return {};
+    }
+
+    Status Record(const BindVertexBuffers& bind) {
+        auto slot = bind.first;
+        for (const auto& range : bind.ranges) {
+            auto& buffer = queue.vertex_buffers[slot++];
+            if (!range.size) {
+                buffer = std::monostate{};
+            } else if (resources.IsVirtual(range.address, range.size)) {
+                buffer = range;
+            } else {
+                auto pin = Buffer(range.address, range.size);
+                if (!pin) {
+                    return std::unexpected(pin.error());
+                }
+                buffer = std::move(*pin);
+            }
+        }
+        return {};
+    }
+
+    Status Graphics(Draw draw) {
+        if (auto& color = draw.state.color) {
+            color->blend = queue.blend.value_or(color->blend);
+            color->write_mask = queue.write_mask.value_or(color->write_mask);
+            if (queue.equations) {
+                color->color = queue.equations->color;
+                color->alpha = queue.equations->alpha;
+            }
+        }
+        draw.raster = queue.raster;
+        if (!queue.initial_upper_left) {
+            draw.raster.clockwise = !draw.raster.clockwise;
+        }
+        if (const auto& depth = draw.state.depth) {
+            draw.depth_stencil = queue.depth_stencil;
+            if (depth->format != Format::D24UnormS8Uint && depth->format != Format::D32FloatS8Uint) {
+                draw.depth_stencil.stencil_test = false;
+            }
+        }
+        if (!budget.Charge(queue.attributes.size(), 0)) {
+            return std::unexpected(LimitExceeded);
+        }
+        draw.attributes = queue.attributes;
+        std::array<bool, 16> used{};
+        for (const auto& attribute : draw.attributes) {
+            if (attribute.stream >= queue.streams.size()) {
+                return std::unexpected(MissingResource);
+            }
+            used[attribute.stream] = true;
+        }
+        for (u32 slot = 0; slot < queue.streams.size(); ++slot) {
+            if (!used[slot]) {
+                continue;
+            }
+            const auto& binding = queue.vertex_buffers[slot];
+            BufferRange buffer{};
+            if (const auto* range = std::get_if<VertexRange>(&binding)) {
+                auto pin = Buffer(range->address, range->size);
+                if (!pin) {
+                    return std::unexpected(pin.error());
+                }
+                buffer = pin->value;
+            } else if (const auto* pin = std::get_if<Pinned<BufferRange>>(&binding)) {
+                buffer = pin->value;
+                batch.leases.push_back(pin->owner);
+            } else {
+                return std::unexpected(MissingResource);
+            }
+            const auto [stride, divisor] = queue.streams[slot];
+            draw.streams.push_back({slot, buffer, stride, divisor ? std::optional{divisor} : std::nullopt});
+        }
+        return Emit(std::move(draw));
+    }
+
     Status Record(const DrawArrays& draw) {
         const auto primitive = static_cast<u32>(draw.primitive);
         if (primitive >= kTopologies.size() || draw.first < 0 || draw.count < 0) {
@@ -192,7 +307,7 @@ struct Builder {
             return {};
         }
         const Direct direct{static_cast<u32>(draw.count), static_cast<u32>(draw.first)};
-        return Emit(Draw{{kTopologies[primitive], direct}, {}, {}, state});
+        return Graphics(Draw{{kTopologies[primitive], direct}, {}, {}, state});
     }
 
     Status Record(const DrawElementsBaseVertex& draw) {
@@ -209,7 +324,7 @@ struct Builder {
             return std::unexpected(range.error());
         }
         const Direct direct{.count = static_cast<u32>(draw.count), .base_vertex = draw.base_vertex};
-        return Emit(
+        return Graphics(
             Draw{{kTopologies[primitive], direct}, IndexBuffer{range->value, kIndices[type], {}}, {}, state});
     }
 

@@ -24,8 +24,9 @@ TEST_CASE("Virtual GPU address reservations align without wrapping or reusing ph
     const Pool virt{PoolId{1}, {1, {0, 2 * page}, 0x221, 0}};
     const Pool physical{PoolId{2}, {1, {0x2000, page}, 0x10a, 0}};
     constexpr u64 start = 0x100002000;
-    REQUIRE(physical.GpuAddress(start) == start);
-    const auto base = virt.GpuAddress(start + page);
+    const auto backing = physical.GpuAddress(start);
+    REQUIRE(backing == 0x100010000);
+    const auto base = virt.GpuAddress(*backing + page);
     REQUIRE(base);
     CHECK(*base == 0x100020000);
     CHECK(physical.GpuAddress(*base + 2 * page) == 0x100040000);
@@ -34,6 +35,28 @@ TEST_CASE("Virtual GPU address reservations align without wrapping or reusing ph
     CHECK_FALSE(virt.GpuAddress(-(2 * page)));
     CHECK_FALSE(physical.GpuAddress(-page));
     CHECK(virt.GpuAddress(-(3 * page)) == -(3 * page));
+}
+
+TEST_CASE("GPU pool bases preserve texture alignment without extending storage") {
+    constexpr u64 page = Pool::kPage;
+    const Pool pool{PoolId{1}, {1, {0x2000, 0xb1000}, Pool::kCpuUncached | Pool::kGpuCached, 0}};
+    const auto base = pool.GpuAddress(0x10082a000);
+    REQUIRE(base);
+    CHECK(*base == 0x100830000);
+    CHECK((*base + page) % page == 0);
+    REQUIRE(pool.Slice(page, page));
+    CHECK(pool.Slice(page, page)->address == 0x12000);
+    CHECK_FALSE(pool.Slice(0xb1000, 1));
+
+    const Pool virt{PoolId{2}, {1, {0, page}, Pool::kVirtual | Pool::kCpuNoAccess | Pool::kGpuCached, 0}};
+    const auto next = virt.GpuAddress(*base + pool.description.storage.size);
+    REQUIRE(next == 0x1008f0000);
+    CHECK(pool.GpuAddress(*next + page) == 0x100900000);
+
+    CHECK_FALSE(pool.GpuAddress(0));
+    CHECK_FALSE(pool.GpuAddress(~u64{}));
+    CHECK_FALSE(pool.GpuAddress(-(12 * page) + 1));
+    CHECK(pool.GpuAddress(-(12 * page)) == -(12 * page));
 }
 
 TEST_CASE("NVN pool lifetime is independent of the builder and address reuse") {

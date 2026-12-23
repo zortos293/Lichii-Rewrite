@@ -94,9 +94,15 @@ respectively, in sixteenths of a pixel. The grid uses the larger of the two samp
 Getters validate every output range before writing any result. Channel booleans take
 one byte, enums four and the A64 vertex attribute offset eight. The `[state]` tests
 use synthetic A64 calls to check [defaults and updates](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L2597-L3057)
-against packed words as well as getter results. They do not bind state to command
-buffers. Those commands still report `Unsupported`; setting a field does not change
-`DrawState` or render anything.
+against packed words as well as getter results. The [recorder](../recorder/README.md#draw-state)
+copies the active fields on a bind, not on a setter. The `[bind-state]` tests use synthetic
+A64 calls and inspect draws at a tracing renderer.
+
+With the [pinned public NRO](../../../../tests/amberlith/README.md), the optional guest test
+runs [Amberlith's fixed-state block, depth helper and vertex layouts](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/drawpath_nvn.c#L420-L546)
+at offsets `0x160d0`, `0x15b60` and `0x15c00`. It supplies the procedure table and exits
+the block at the first texture-pool call. The surrounding command buffer, vertex buffers,
+program, target and draws are fixtures. This does not run or judge the complete scene.
 
 ## Samplers
 
@@ -312,16 +318,24 @@ Pass a `WindowSystem` only when presentation is available. Its resolver reads th
 native object through checked guest memory and returns the signed ID of a live
 opening. The adapter never interprets it as a host handle. Initialization fixes the
 opening and pins each distinct, non-overlapping RGBA8 texture. Builder setters copy
-up to four texture addresses, not the guest array pointer. A builder can describe
-other intervals, but only interval one and full-image SDR presentation are supported.
+up to four texture addresses, not the guest array pointer. Initialize at interval one.
+The live window accepts intervals one and two and positive, in-bounds SDR crops.
+Until a crop is set the getter returns four zeros and presentation uses the whole image.
 
 `WindowAcquireTexture` and `QueueAcquireTexture` rotate through the active slots.
+Changing the active count limits future acquisitions to the first N slots, not
+presentations of slots already acquired. Zero or excess counts select all slots.
 Only free slots are returned, so a supplied sync is already satisfied. An invalid
 output address consumes no slot. `QueuePresentTexture` accepts an acquired slot and
-returns a `Wait` for an ordered submission. On completion the adapter refreshes
+snapshots the crop and interval, then returns a `Wait` for an ordered submission.
+On completion the adapter refreshes
 the image generation and calls `WindowSystem::Present`. Only success releases that
 slot. Stop on failure. Finalization can release a stale opening, but not an in-flight
 presentation. Never reuse a resolved ID across VI close and reopen.
+
+The Vulkan backend uses strict FIFO. For interval two it submits the same cropped
+source twice and waits for both blit fences. VI receives one notification only if
+both presents succeed. The fences establish source reuse, not scanout timing.
 
 ## Reproduce the guest boundary
 

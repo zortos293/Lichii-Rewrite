@@ -9,6 +9,11 @@
 namespace lichii::gpu::nvn {
 namespace {
 
+bool WritesStencil(const StencilFace& face) {
+    return face.write_mask && (face.fail != StencilOp::Keep || face.depth_fail != StencilOp::Keep ||
+                               face.pass != StencilOp::Keep);
+}
+
 void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     const auto submission = batch.submission;
     const auto& programs = *batch.programs;
@@ -46,6 +51,13 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
             auto current = state(draw->state);
             current.bindings = bindings(programs.graphics, draw->bindings);
+            current.raster = draw->raster;
+            current.depth_stencil = draw->depth_stencil;
+            current.attributes = draw->attributes;
+            for (auto& stream : draw->streams) {
+                refresh(stream.buffer);
+            }
+            current.streams = draw->streams;
             current.indices = draw->indices;
             if (current.indices) {
                 refresh(current.indices->buffer);
@@ -53,6 +65,12 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             renderer.Draw(current, draw->call);
             if (draw->state.color && draw->state.color->write_mask) {
                 resources.Written(draw->state.color->image.storage);
+            }
+            const auto& depth = current.depth_stencil;
+            const bool stencil_write =
+                depth.stencil_test && (WritesStencil(depth.front) || WritesStencil(depth.back));
+            if (current.depth && (depth.depth_write || stencil_write)) {
+                resources.Written(current.depth->storage);
             }
             written(programs.graphics, draw->bindings);
         } else if (auto* dispatch = std::get_if<detail::Dispatch>(&command)) {
@@ -95,11 +113,15 @@ struct Replay::Queue {
 Replay::Replay(Renderer& renderer, Resources& resources) : renderer_{renderer}, resources_{resources} {}
 Replay::~Replay() = default;
 
-bool Replay::Open(QueueId queue, SyncpointId point) {
+bool Replay::Open(QueueId queue, SyncpointId point, bool upper_left) {
     if (std::ranges::any_of(queues_, [point](const auto& entry) { return entry.second.point == point; })) {
         return false;
     }
-    return queues_.try_emplace(queue, point).second;
+    const auto [it, inserted] = queues_.try_emplace(queue, point);
+    if (inserted) {
+        it->second.state.initial_upper_left = upper_left;
+    }
+    return inserted;
 }
 
 bool Replay::Close(QueueId queue) {

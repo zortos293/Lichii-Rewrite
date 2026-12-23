@@ -83,7 +83,9 @@ private:
         i32 binder;
         std::vector<Slot> slots;
         u32 active, next{};
-        std::optional<Submission> pending{};
+        Rect crop{};
+        u32 interval{1};
+        std::optional<PresentCall> pending{};
         u32 presenting{};
     };
 
