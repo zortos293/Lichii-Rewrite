@@ -27,8 +27,12 @@ os::service::fs::Register(registry, {
   (4), a zero UID and the current program. Each program gets a separate in-memory
   volume with the SD limits. Closing every mount or committing does not clear it.
   Create a fresh registry for each launch, even when reusing the SD card.
-- **Game data:** pass a shared, immutable vector of *plain* RomFS bytes for commands
-  200 and 201. For a small NUP selected by the loader, include `os/fs/vfs/romfs.hpp`,
+- **Game data:** pass a shared, immutable vector of *plain* RomFS bytes or a `RomFs` with
+  a byte length and an exact positional reader for commands 200 and 201. The reader must
+  support concurrent reads. A short or failed read clears the requested bytes and returns
+  `ReadUnpermitted`. The [CLI](../../../../apps/run/README.md#plain-application-data) can
+  supply a private directory snapshot. For a small NUP selected by the loader, include
+  `os/fs/vfs/romfs.hpp`,
   check that `package.romfs` exists and use `os::fs::vfs::BuildRomFs(nup, *package.romfs)`.
   Keep the U5 input alive through this call. It checks each extracted member and builds
   the directory, file and name hash tables. The materialized file partition, including

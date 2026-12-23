@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -19,6 +20,17 @@ def image(payload):
     data += struct.pack("<3I", empty, 0, empty)
     data += struct.pack("<IIQQII4s", 0, empty, 0, len(payload), empty, 4, b"item")
     return data
+
+
+def probes(size, ranges):
+    data = bytearray(struct.pack("<Q", size))
+    for offset, part in ranges:
+        assert 0 < len(part) <= 1024
+        data += struct.pack("<QQ", offset, len(part)) + part
+    data += bytes(16)
+    assert len(data) <= 0x7800
+    code[0x18800:0x18800 + len(data)] = data
+    (app / "main").write_bytes(module(code, 1))
 
 
 def expect(data):
@@ -46,6 +58,93 @@ def run(status, *args, error=None):
         assert "build_ids" not in result, result
 
 
+def test_directory():
+    folder = root / "plain tree"
+    folder.mkdir()
+    directory = ["--romfs-dir", str(folder)]
+    (folder / "item").write_bytes(b"hello")
+    run(2, *args, *directory, *mount)
+    run(2, *args, *mount, *directory)
+    run(2, *args, *directory, *directory)
+    run(2, *args, *directory, "--sdmc", str(root))
+    run(2, *directory, str(app / "main"))
+    run(2, *args, *directory, "--result", str(folder / "output"))
+    assert not (folder / "output").exists()
+    run(1, *args, "--romfs-dir", str(romfs), error="RomFS directory")
+    sub = folder / "zzz tree"
+    sub.mkdir()
+    (sub / "café.bin").write_bytes(b"done!")
+    name = next(sub.iterdir()).name.encode()
+    wide = folder / "wide"
+    length = (4 << 30) + 3 if sys.platform.startswith("linux") and len(sys.argv) == 2 else (1 << 20) + 3
+    with wide.open("wb") as file:
+        file.write(b"start")
+        file.seek(length - 4)
+        file.write(b"tail")
+        file.flush()
+        os.fsync(file.fileno())
+    end = 0x210 + length
+    nested = (end + 15) & ~15
+    tables = nested + 8
+    buckets = 257 * 4
+    dirs = tables + buckets
+    files = dirs + 56 + buckets
+    size = files + 36 + 36 + 44
+    header = struct.pack("<10Q", 0x50, tables, buckets, dirs, 56, dirs + 56, buckets, files, 116, 0x200)
+    name_hash = 24 ^ 123456789
+    for byte in name:
+        name_hash = ((name_hash >> 5) | (name_hash << 27) & 0xffffffff) ^ byte
+    probes(size, [
+        (0, header),
+        (0x1ff, b"\0hello" + bytes(11) + b"start"),
+        (0x210 + length // 2, bytes(32)),
+        (end - 6, b"\0\0tail" + bytes(nested - end) + b"done!\0\0\0"),
+        (dirs + 8, struct.pack("<II", 24, 0)),
+        (dirs + 36, struct.pack("<I", 72)),
+        (dirs + 48, b"zzz tree"),
+        (dirs + 56 + 4 * (name_hash % 257), struct.pack("<I", 72)),
+        (files, struct.pack("<IIQQ", 0, 36, 0, 5)),
+        (files + 32, b"item" + struct.pack("<IIQQ", 0, 0xffffffff, 16, length)),
+        (files + 68, b"wide" + struct.pack("<IIQQ", 24, 0xffffffff, nested - 0x200, 5)),
+        (files + 100, struct.pack("<I", len(name)) + name.ljust(12, b"\0")),
+    ])
+    report = root / "directory.json"
+    run(0, *args, *directory, "--timeout-ms", "45000", "--result", str(report))
+    assert json.loads(report.read_text())["exit_code"] == 0
+    assert wide.stat().st_size == length
+    (sub / "café.bin").write_bytes(b"oops!")
+    run(1, *args, *directory, "--timeout-ms", "45000", error="Guest breakpoint")
+    wide.unlink()
+    alias = root / "alias"
+    alias.hardlink_to(folder / "item")
+    run(1, *args, *directory, error="RomFS directory")
+    alias.unlink()
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(folder.absolute())], check=True)
+        run(1, *args, "--romfs-dir", str(alias / sub.name), error="RomFS directory")
+        alias.rmdir()
+        junction = sub / "linked"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(app.absolute())], check=True)
+        run(1, *args, *directory, error="RomFS directory")
+        junction.rmdir()
+    if sys.platform.startswith("linux") and len(sys.argv) == 2:
+        with wide.open("wb") as file:
+            file.truncate(64 << 30)
+        run(1, *args, *directory, error="64 GiB")
+        wide.unlink()
+        (sub / "bad:name").touch()
+        run(1, *args, *directory, error="RomFS directory")
+        (sub / "bad:name").unlink()
+        alias.symlink_to(folder.absolute())
+        run(1, *args, "--romfs-dir", str(alias) + "/", error="RomFS directory")
+        run(1, *args, "--romfs-dir", str(alias / sub.name), error="RomFS directory")
+        (sub / "bad").symlink_to(app.absolute())
+        run(1, *args, *directory, error="RomFS directory")
+        (sub / "bad").unlink()
+        os.mkfifo(sub / "pipe")
+        run(1, *args, *directory, error="RomFS directory")
+
+
 code = bytearray(Path("romfs.bin").read_bytes())
 program = (1 << 32) + 0x1234
 with tempfile.TemporaryDirectory(dir=".") as work:
@@ -57,6 +156,11 @@ with tempfile.TemporaryDirectory(dir=".") as work:
     romfs = root / "plain data.romfs"
     args = ["--exefs", str(app)]
     mount = ["--romfs", str(romfs)]
+    if sys.argv[1] == "--directory":
+        sys.argv.pop(1)
+        romfs.write_bytes(image(b"existing"))
+        test_directory()
+        sys.exit(0)
     first = image(b"a\x00b\xff\x01\x02\x03!")
     second = image(b"a\x00b\xff\x01\x02\x03?")
     romfs.write_bytes(first)

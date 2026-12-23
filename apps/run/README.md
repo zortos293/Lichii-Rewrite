@@ -78,6 +78,7 @@ the JSON includes `title_id` as 16 hexadecimal digits and the full hexadecimal `
 
 ```sh
 lichii-run --until-exit --exefs ./exefs --romfs ./data.romfs
+lichii-run --until-exit --exefs ./exefs --romfs-dir ./romfs --timeout-ms 120000
 ```
 
 `--romfs FILE` is optional and only works with `--exefs`. Use a trusted, unchanging, plain RomFS
@@ -87,14 +88,33 @@ record bounds, the root record, names up to 255 bytes, file extents and at most 
 It does not follow directory links or verify hash chains. Missing or invalid input fails the load
 before guest entry. Use a separate new path for `--result`.
 
+Use `--romfs-dir DIR` **instead of** `--romfs FILE` for a plain directory. This CLI option does
+not change the ExeFS requirements. Point it at the root of the data tree, not its parent. Keep
+`--result` outside both directories. Use trusted local inputs and keep them unchanged during
+loading. The worker opens each component relative to an open directory and rejects symbolic
+links, Windows reparse points, multiply linked files and special files. On Windows use a local
+drive or a relative path without `..`. Names retain the bytes returned by the host (UTF-8 on
+Windows), including case and spaces. A component cannot contain `/`, `\` or `:`. The limits are
+255 bytes per name, 64 nested directories, 65,536 entries including the root, and 64 GiB for the
+generated image including alignment and tables.
+
+Each launch builds a private snapshot before guest entry. Allow enough temporary space for the
+data and tables and include the copy time in `--timeout-ms` (the default is 10 seconds). The
+worker copies in 256 KiB chunks, skips all-zero chunks, and keeps an index in memory. The
+temporary file is anonymous on POSIX and exclusive with delete-on-close on Windows. A RAM-backed
+temporary filesystem uses system memory for its contents. The snapshot is immutable after
+loading, not an atomic snapshot of concurrent host edits. A failed copy aborts the launch.
+
 The guest sees only the immutable bytes through `fsp-srv` commands 200 (current process) and
-201 (matching program ID). A different ID or no `--romfs` returns `TargetNotFound`. The worker
+201 (matching program ID). A different ID or no mount returns `TargetNotFound`. The worker
 does not search for a companion file, share a host directory or reuse data on the next launch.
 The virtual SD card remains empty at startup. `--sdmc` stays separate.
 
 Build `lichii-run`, `session-exefs` and `session-romfs`, then run
 `ctest --preset linux -R 'tests/session/(exefs|romfs)'`. The two synthetic A64 applications check
-CPU entry and SVCs across four modules, and read the entire image through IPC across two modules.
+CPU entry and SVCs across four modules, and read the image through IPC across two modules.
+`tests/session/romfs_directory` checks generated metadata, padding, nested names, a sparse
+file (over 4 GiB on Linux), denied writes and invalid ranges.
 
 ### Amberlith
 

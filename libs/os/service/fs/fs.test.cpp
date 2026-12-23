@@ -32,6 +32,29 @@ Request Save(u8 user, u64 program = 0, bool read_only = false) {
     return Request(read_only ? 53 : 51, 18).Arg(0, 1u).Arg(2, program).Arg(4, user).Arg(10, 1u);
 }
 
+TEST_CASE("Failed RomFS reads clear partial data and reject invalid ranges before I/O") {
+    u32 calls{};
+    RomFs image{u64{1} << 34, [&](u64 offset, std::span<u8> bytes) {
+                    ++calls;
+                    CHECK(offset == (u64{1} << 34) - 4);
+                    bytes[0] = 42;
+                    return false;
+                }};
+    Client client({.romfs = image});
+    const auto storage = client.Object(client.proxy, Request(200));
+    const auto end = client.Number(storage, Request(4));
+    CHECK(end == (i64{1} << 34));
+    client.Send(storage, Request(0, 4).Map(4).Arg(0, i64{-1}).Arg(2, 4u), kInvalidOffset);
+    client.Send(storage, Request(0, 4).Map(4).Arg(2, i64{-1}), kInvalidSize);
+    client.Send(storage, Request(0, 4).Map(4).Arg(2, 5u), kInvalidSize);
+    client.Send(storage, Request(0, 4).Map(4).Arg(0, end).Arg(2, 1u), kOutOfRange);
+    client.Send(storage, Request(0, 4).Map(4).Arg(0, end));
+    REQUIRE(calls == 0);
+    client.Send(storage, Request(0, 4).Map(4).Arg(0, end - 4).Arg(2, 4u), kReadUnpermitted);
+    CHECK(calls == 1);
+    CHECK(std::ranges::equal(client.buffer.first(4), std::array<u8, 4>{}));
+}
+
 TEST_CASE("Temporary storage survives remounts but not a new launch on the same SD") {
     const Mounts mounts{.sd = vfs::Volume::Card()};
     const auto temporary = [](u32 command = 51) { return Request(command, 18).Arg(0, 3u).Arg(10, 4u); };

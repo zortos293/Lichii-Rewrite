@@ -1,4 +1,4 @@
-#include "session/core/headless.hpp"
+#include "session/core/romfs.hpp"
 
 #include <cstring>
 #include <fstream>
@@ -73,8 +73,11 @@ bool ValidLayout(std::span<const u8> image) {
 
 } // namespace
 
-std::expected<std::shared_ptr<const std::vector<u8>>, Fatal>
-ReadRomFs(const std::filesystem::path& path) try {
+Mount MountRomFs(const RomFsInput& source, const ContinueLoad& progress) try {
+    if (source.kind == RomFsKind::Directory) {
+        return SnapshotDirectory(source.path, progress);
+    }
+    const auto& path = source.path;
     namespace fs = std::filesystem;
     std::error_code error;
     if (!fs::is_regular_file(fs::symlink_status(path, error)) || fs::hard_link_count(path, error) != 1) {
@@ -95,7 +98,9 @@ ReadRomFs(const std::filesystem::path& path) try {
     if (!ValidLayout(bytes)) {
         return std::unexpected(Fatal{FatalKind::CannotLoad, "Invalid plain RomFS layout", {}});
     }
-    return std::make_shared<const std::vector<u8>>(std::move(bytes));
+    return os::service::fs::RomFs{std::make_shared<const std::vector<u8>>(std::move(bytes))};
+} catch (const std::filesystem::filesystem_error&) {
+    return std::unexpected(Fatal{FatalKind::CannotLoad, "Cannot read RomFS directory", {}});
 } catch (const std::bad_alloc&) {
     return std::unexpected(Fatal{FatalKind::OutOfMemory, "Not enough memory to read RomFS", {}});
 }

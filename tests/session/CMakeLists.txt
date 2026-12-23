@@ -36,3 +36,8 @@ foreach(guest IN ITEMS exefs romfs)
     ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:lichii-run>")
   set_tests_properties(tests/session/${guest} PROPERTIES TIMEOUT 120)
 endforeach()
+
+add_test(NAME tests/session/romfs_directory COMMAND "${Python3_EXECUTABLE}"
+  "${CMAKE_CURRENT_SOURCE_DIR}/romfs.py" --directory
+  ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:lichii-run>")
+set_tests_properties(tests/session/romfs_directory PROPERTIES TIMEOUT 120)
