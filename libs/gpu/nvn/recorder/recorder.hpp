@@ -56,6 +56,12 @@ struct DrawTexture {
     u64 handle;
     std::array<f32, 4> destination, source;
 };
+struct SetPointSize {
+    f32 size;
+};
+struct SetLineWidth {
+    f32 width;
+};
 struct DrawArrays {
     i32 primitive, first, count;
 };
@@ -231,15 +237,14 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command =
-    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
-                 UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
-                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
-                 EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
-                 BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
-                 BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-                 SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition>;
+using Command = std::variant<
+    DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindCoverage, SetScratch,
+    BindTextures, DeferredBindings, BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets,
+    SetViewport, SetScissor, ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages,
+    DrawTexture, SetPointSize, SetLineWidth, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
+    BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
+    SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
+    SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition>;
 
 enum class Error {
     UnknownFunction,

@@ -138,9 +138,11 @@ instance on hosts without shader draw parameters. Otherwise it stays zero and
 the [vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sail/sm53_io_spirv.h#L87-L98)
 subtracts Vulkan's `BaseInstance` from `InstanceIndex`. Byte 4 selects conversion from near = −w
 (1.0) or near = 0 (0.0). Byte 44 holds target height as an integer. Byte 48
-holds point size, bytes 56–79 the default tessellation levels and bytes 80–95
+holds the point-list size (1 for other topologies), bytes 56–79 the default tessellation levels and bytes 80–95
 the signed viewport. Upper-left origin changes `(y, h)` to `(y + h, −h)` on the
 draw copy only. It leaves scissor coordinates and the next draw's input intact.
+Point size and line width start at 1 on each queue. Each setter changes only
+its own value. Neither affects a filled `DrawTexture` blit.
 The [device modes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L739-L758)
 are sampled at submission, not when the guest records the command buffer.
 

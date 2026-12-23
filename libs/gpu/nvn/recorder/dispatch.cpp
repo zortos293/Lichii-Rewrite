@@ -3,6 +3,7 @@
 // Ported from nxnative (MIT), Copyright (c) 2026 seedds: dm/gfx/nvn/hle_nvn.c
 #include "gpu/nvn/recorder/recorder.hpp"
 
+#include <cmath>
 #include <limits>
 
 #include "base/unimplemented.hpp"
@@ -293,6 +294,16 @@ Result Recorder::Execute(const Binding& args) {
                 return state.error() == Error::Unsupported ? Unsupported(fn) : std::unexpected(state.error());
             }
             return Append(buffer, std::move(*state));
+        } else if constexpr (fn == CommandBufferSetPointSize) {
+            if (!std::isfinite(args.size) || args.size <= 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetPointSize{args.size});
+        } else if constexpr (fn == CommandBufferSetLineWidth) {
+            if (!std::isfinite(args.width) || args.width <= 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetLineWidth{args.width});
         } else if constexpr (fn == CommandBufferDrawTexture) {
             const auto destination = memory_.Read<std::array<f32, 4>>(args.dst.address);
             const auto source = memory_.Read<std::array<f32, 4>>(args.src.address);
@@ -648,6 +659,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
     route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
+    route(a32::CommandBufferSetPointSize{}, a64::CommandBufferSetPointSize{});
+    route(a32::CommandBufferSetLineWidth{}, a64::CommandBufferSetLineWidth{});
     route(a32::CommandBufferDrawTexture{}, a64::CommandBufferDrawTexture{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});

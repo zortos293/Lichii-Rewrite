@@ -92,6 +92,11 @@ queue, renderer, CPU callback bridge or direct guest driver command decoder runs
 
 ## Draw state
 
+`SetPointSize` and `SetLineWidth` each record one positive, finite float from
+the first floating-point argument register on both ABIs. Each consumes
+[12 command bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1764-L1803).
+The renderer checks device limits when a draw uses the size.
+
 `DrawElements` and `DrawElementsBaseVertex` take a 64-bit index address on both ABIs.
 The [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2371-L2380)
 are 24 and 48 command bytes respectively, even with a base of zero. The plain record

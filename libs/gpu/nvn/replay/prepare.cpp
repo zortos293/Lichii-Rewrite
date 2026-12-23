@@ -450,6 +450,16 @@ struct Builder {
         return {};
     }
 
+    Status Record(const SetPointSize& point) {
+        queue.raster.point_size = point.size;
+        return {};
+    }
+
+    Status Record(const SetLineWidth& line) {
+        queue.raster.line_width = line.width;
+        return {};
+    }
+
     Status Graphics(Draw draw) {
         if (auto& color = draw.state.color) {
             color->blend = queue.blend.value_or(color->blend);

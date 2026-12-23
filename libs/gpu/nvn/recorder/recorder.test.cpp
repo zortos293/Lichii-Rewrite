@@ -396,6 +396,21 @@ TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 comm
     CHECK(f.memory.Read<u32>(f.kCommands + 24) == 0xbadbad00u);
 }
 
+TEST_CASE("A32 point size and line width read the float register and each cost twelve bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetPointSize", {{f.kBuffer}, {2.5f}});
+    f.Counts(12, 16);
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kBuffer}, {3.5f}});
+    f.Counts(24, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    CHECK(std::get<SetPointSize>(list->front()).size == 2.5f);
+    CHECK(std::get<SetLineWidth>(list->back()).width == 3.5f);
+}
+
 TEST_CASE("DrawTexture checks both rectangles before charging a 48-byte record") {
     Fixture f;
     f.Init();
