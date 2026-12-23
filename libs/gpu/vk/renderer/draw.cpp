@@ -103,9 +103,8 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
 void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
     Run([&] {
         const auto* args = std::get_if<Direct>(&call.arguments);
-        if (!args || state.indices || args->base_vertex || state.colors.size() != 1 ||
-            !state.colors[0] || state.viewports.size() != 1 ||
-            state.colors[0]->image.format != Format::Rgba8Unorm) {
+        if (!args || state.indices || args->base_vertex || state.colors.size() != 1 || !state.colors[0] ||
+            state.viewports.size() != 1 || state.colors[0]->image.format != Format::Rgba8Unorm) {
             throw Error{"direct single-color draw", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& image = state.colors[0]->image;

@@ -36,12 +36,12 @@ struct Fixture final : nvn::Resources {
     std::unique_ptr<nvn::Replay> replay;
     std::array<std::byte, 0x4000> bytes{};
     nvn::Memory memory{0x1000, bytes};
-    nvn::Recorder recorder{memory};
+    nvn::Recorder recorder;
     std::weak_ptr<const void> staged;
     std::vector<BufferRange> writes;
     xcb_window_t root{};
 
-    Fixture() {
+    explicit Fixture(nvn::ImageResolver images = {}) : recorder{memory, {}, std::move(images)} {
         REQUIRE(arena);
         REQUIRE_FALSE(xcb_connection_has_error(display.get()));
         root = xcb_setup_roots_iterator(xcb_get_setup(display.get())).data->root;
@@ -116,8 +116,8 @@ struct Fixture final : nvn::Resources {
     }
     void Written(BufferRange range) override { writes.push_back(range); }
 
-    nvn::Pinned<ImageView> Image(Format format) {
-        auto pin = Buffer(kGpu + kTarget, kHeight * kPitch);
+    nvn::Pinned<ImageView> Image(Format format, u64 offset = kTarget) {
+        auto pin = Buffer(kGpu + offset, kHeight * kPitch);
         REQUIRE(pin);
         return {{pin->value, format, {kWidth, kHeight}, Linear{kPitch}}, pin->owner};
     }
@@ -528,13 +528,15 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
 }
 
 TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
-    Fixture f;
     constexpr u64 depth_offset = kTarget + kHeight * kPitch;
-    const auto depth = [&] {
-        const auto range = f.gpu->Resolve(kPool, depth_offset, kHeight * kPitch);
-        REQUIRE(range);
-        return ImageView{*range, Format::D32Float, {kWidth, kHeight}, Linear{kPitch}};
-    };
+    Fixture f{[&](u64 address, u64 view) -> std::expected<nvn::Pinned<ImageView>, nvn::Error> {
+        REQUIRE_FALSE(view);
+        if (address == kTarget) {
+            return f.Image(Format::Rgba8Unorm);
+        }
+        REQUIRE(address == depth_offset);
+        return f.Image(Format::D32Float, depth_offset);
+    }};
     std::array<f32, 16> push{};
     push[12] = 1;
     const Program near{ProgramKey{1}, {}}, far{ProgramKey{2}, {}};
@@ -542,30 +544,30 @@ TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
     RegisterTriangle(*f.gpu, far, sizeof(push), 0.75f, 1);
     for (bool write : {true, false}) {
         CAPTURE(write);
-        const Submission submission{kProducer, SubmissionId{write ? 1u : 2u}};
-        f.gpu->Clear({.submission = submission, .depth = depth()}, {ClearDepthStencil{1, {}}});
-        const auto draw = [&](Program shader, bool enable, Rect scissor) {
-            const auto image = f.Image(Format::Rgba8Unorm);
-            const std::optional<ColorTarget> color{ColorTarget{image.value}};
-            const Viewport viewport{0, 0, kWidth, kHeight, 0, 1, scissor};
-            DrawState state{.submission = submission,
-                            .bindings = {shader, {}, std::as_bytes(std::span{push})},
-                            .colors = {&color, 1},
-                            .depth = depth(),
-                            .viewports = {&viewport, 1}};
-            state.depth_stencil.depth_test = Compare::Less;
-            state.depth_stencil.depth_write = enable;
-            f.gpu->Draw(state, {Topology::Triangles, Direct{3}});
-            if (const auto error = f.gpu->Failure()) {
-                FAIL(error->operation << ": " << error->result);
-            }
+        f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+        REQUIRE(f.memory.Write(kData, kTarget));
+        f.Invoke("nvnCommandBufferSetRenderTargets", {{kCb, 1, kData, 0, depth_offset}});
+        f.Invoke("nvnCommandBufferSetViewport", {{kCb, 0, 0, kWidth, kHeight}});
+        f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1}, {1.f}});
+        const auto clear = f.Send({});
+        REQUIRE(f.replay->Pump() == 1);
+        f.Retire(clear);
+        const auto draw = [&](Program shader, bool enable, u32 left) {
+            f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+            constexpr u64 kDepthTestLess = 0x88888c409;
+            REQUIRE(f.memory.Write(kData, kDepthTestLess | (enable ? 2u : 0u)));
+            f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+            f.Invoke("nvnCommandBufferSetScissor", {{kCb, left, 0, kWidth - left, kHeight}});
+            f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+            const auto sent =
+                f.Send({.graphics = nvn::Pipeline{shader, {}, std::as_bytes(std::span{push}), sizeof(push)}});
+            REQUIRE(f.replay->Pump() == 1);
+            f.Retire(sent);
         };
-        const auto generation = depth().storage.generation;
-        draw(near, write, {2, 0, kWidth - 2, kHeight});
-        CHECK((depth().storage.generation != generation) == write);
-        draw(far, true, {0, 0, kWidth, kHeight});
-        f.gpu->Submit(submission);
-        REQUIRE(f.gpu->NextCompletion());
+        const auto depth = f.Image(Format::D32Float, depth_offset).value.storage;
+        draw(near, write, 2);
+        CHECK((f.Generation(depth) != depth.generation) == write);
+        draw(far, true, 0);
         for (u32 y = 0; y < kHeight; ++y) {
             for (u32 x = 0; x < kPitch / 4; ++x) {
                 CAPTURE(x, y);
