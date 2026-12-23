@@ -81,6 +81,7 @@ void VulkanRenderer::Drain() {
                                              std::numeric_limits<u64>::max()),
               "wait for renderer");
         pending_ = false;
+        quad_indices_.reset();
         if (target_) {
             target_->Commit(*buffers_);
             target_.reset();

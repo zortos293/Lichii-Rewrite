@@ -22,6 +22,7 @@ struct QueueState {
     DepthStencil depth_stencil{};
     std::vector<Attribute> attributes;
     std::vector<StreamLayout> streams;
+    std::optional<u32> restart;
     std::array<std::variant<std::monostate, VertexRange, Pinned<BufferRange>>, 16> vertex_buffers;
 };
 

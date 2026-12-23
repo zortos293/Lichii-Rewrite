@@ -134,6 +134,17 @@ to their width (one, two or four bytes). A zero count fetches nothing. The submi
 range starts at the first index, so `Direct::first` is zero. The renderer adds the
 signed base to each fetched index and checks the resulting [vertex range](../../vk/renderer/README.md#vertex-streams-and-viewport).
 
+Indirect draws pin the whole span through the last possible 16-byte array or 20-byte
+indexed command and the optional four-byte count. Addresses and strides are word-aligned.
+Zero stride means packed records. Padded records must not overlap. The maximum consumes
+the same replay budget as that many separate draws.
+
+The first index and count are not known at submit. `IndexRange` pins the contiguous
+resident tail from the index address, stopping at a gap or change of backing. The pin
+keeps that physical mapping through completion even if a virtual address is remapped.
+Submitting again resolves the address again. Issue refreshes all three generations after
+earlier writes. The renderer then selects just the indices each command fetches.
+
 Replay applies recorded row strides in queue order, including nested lists.
 Each copy keeps the pitch active at that point. A rejected submission leaves the
 previous queue state intact. RGBA8 buffer ranges end at the last copied texel,

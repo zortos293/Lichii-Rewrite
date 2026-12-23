@@ -502,8 +502,67 @@ struct Builder {
             return std::unexpected(range.error());
         }
         const Direct direct{.count = static_cast<u32>(draw.count), .base_vertex = draw.base_vertex};
-        return Graphics(
-            Draw{{kTopologies[primitive], direct}, IndexBuffer{range->value, kIndices[type], {}}, {}, state});
+        return Graphics(Draw{{kTopologies[primitive], direct},
+                             IndexBuffer{range->value, kIndices[type], queue.restart},
+                             {},
+                             state});
+    }
+
+    Status Record(const SetPrimitiveRestart& restart) {
+        queue.restart = restart.index;
+        return {};
+    }
+
+    Status Record(const DrawIndirect& draw) {
+        const auto primitive = static_cast<u32>(draw.primitive);
+        if (primitive >= kTopologies.size()) {
+            return std::unexpected(InvalidCommand);
+        }
+        const u32 bytes = draw.indices ? 20 : 16;
+        Indirect args{{}, 1, bytes, {}};
+        if (draw.arguments % 4 || (draw.count && draw.count->address % 4)) {
+            return std::unexpected(InvalidMemory);
+        }
+        if (draw.count) {
+            const auto [address, max, stride] = *draw.count;
+            if (max <= 0 ||
+                (stride && (stride < bytes || stride % 4 || stride > std::numeric_limits<u32>::max()))) {
+                return std::unexpected(InvalidCommand);
+            }
+            args.max_count = static_cast<u32>(max);
+            args.stride = stride ? static_cast<u32>(stride) : bytes;
+            if (!budget.Charge(args.max_count - 1, 0)) {
+                return std::unexpected(LimitExceeded);
+            }
+            auto count = Buffer(address, 4);
+            if (!count) {
+                return std::unexpected(count.error());
+            }
+            args.count = count->value;
+        }
+        auto commands = Buffer(draw.arguments, u64{args.max_count - 1} * args.stride + bytes);
+        if (!commands) {
+            return std::unexpected(commands.error());
+        }
+        args.commands = commands->value;
+        std::optional<IndexBuffer> indices;
+        if (draw.indices) {
+            const auto type = static_cast<u32>(draw.indices->type);
+            if (type >= kIndices.size()) {
+                return std::unexpected(InvalidCommand);
+            }
+            const auto width = u64{1} << type;
+            if (draw.indices->address % width) {
+                return std::unexpected(InvalidMemory);
+            }
+            auto tail = resources.IndexRange(draw.indices->address);
+            if (!tail || tail->value.size < width || !Valid(*tail, tail->value.size)) {
+                return std::unexpected(MissingResource);
+            }
+            indices = IndexBuffer{tail->value, kIndices[type], queue.restart};
+            batch.leases.push_back(std::move(tail->owner));
+        }
+        return Graphics(Draw{{kTopologies[primitive], args}, indices, {}, state});
     }
 
     Status Record(const DispatchCompute& groups) {

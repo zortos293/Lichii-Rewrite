@@ -86,6 +86,12 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             if (current.indices) {
                 refresh(current.indices->buffer);
             }
+            if (auto* indirect = std::get_if<Indirect>(&draw->call.arguments)) {
+                refresh(indirect->commands);
+                if (indirect->count) {
+                    refresh(*indirect->count);
+                }
+            }
             renderer.Draw(current, draw->call);
             if (draw->state.color && draw->state.color->write_mask) {
                 resources.Written(draw->state.color->image.storage);

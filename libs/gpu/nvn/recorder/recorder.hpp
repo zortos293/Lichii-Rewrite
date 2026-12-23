@@ -63,6 +63,24 @@ struct DrawElementsBaseVertex {
     i32 primitive, index_type, count, base_vertex;
     u64 index_buffer;
 };
+struct DrawIndirect {
+    struct Indices {
+        i32 type;
+        u64 address;
+    };
+    struct Count {
+        u64 address;
+        i32 max;
+        i64 stride;
+    };
+    i32 primitive;
+    u64 arguments;
+    std::optional<Indices> indices{};
+    std::optional<Count> count{};
+};
+struct SetPrimitiveRestart {
+    std::optional<u32> index;
+};
 struct DispatchCompute {
     i32 x, y, z;
 };
@@ -188,13 +206,14 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                             BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture,
-                             BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor,
-                             ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages,
-                             SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
-                             BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams,
-                             BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements>;
+using Command =
+    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
+                 UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
+                 SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, SyncCommand, EventCommand,
+                 BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon, BindDepthStencil,
+                 BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
+                 DrawIndirect, SetPrimitiveRestart>;
 
 enum class Error {
     UnknownFunction,

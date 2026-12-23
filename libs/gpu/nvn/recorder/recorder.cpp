@@ -28,6 +28,12 @@ Cost Count(const DrawElements&) {
 Cost Count(const DrawElementsBaseVertex&) {
     return {48};
 }
+Cost Count(const DrawIndirect& draw) {
+    return {draw.indices ? 56u : 48u};
+}
+Cost Count(const SetPrimitiveRestart& restart) {
+    return {restart.index ? 12u : 4u};
+}
 Cost Count(const DispatchCompute&) {
     return {40, 0x10};
 }

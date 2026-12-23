@@ -280,6 +280,24 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer,
                           DrawElementsBaseVertex{static_cast<i32>(args.prim), static_cast<i32>(args.type),
                                                  args.count, args.base_vertex, args.ib});
+        } else if constexpr (fn == CommandBufferDrawArraysIndirect ||
+                             fn == CommandBufferDrawElementsIndirect ||
+                             fn == CommandBufferMultiDrawArraysIndirectCount ||
+                             fn == CommandBufferMultiDrawElementsIndirectCount) {
+            DrawIndirect draw{static_cast<i32>(args.prim), args.ind};
+            if constexpr (requires { args.ib; }) {
+                draw.indices = DrawIndirect::Indices{static_cast<i32>(args.type), args.ib};
+            }
+            if constexpr (requires { args.max; }) {
+                if (args.max <= 0) {
+                    return 0;
+                }
+                draw.count = DrawIndirect::Count{args.count, args.max, args.stride};
+            }
+            return Append(buffer, draw);
+        } else if constexpr (fn == CommandBufferSetPrimitiveRestart) {
+            return Append(buffer, SetPrimitiveRestart{args.on ? std::optional{static_cast<u32>(args.index)}
+                                                              : std::nullopt});
         } else if constexpr (fn == CommandBufferDispatchCompute) {
             return Append(buffer, DispatchCompute{args.x, args.y, args.z});
         } else if constexpr (fn == CommandBufferBarrier) {
@@ -564,6 +582,12 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
+    route(a32::CommandBufferDrawArraysIndirect{}, a64::CommandBufferDrawArraysIndirect{});
+    route(a32::CommandBufferDrawElementsIndirect{}, a64::CommandBufferDrawElementsIndirect{});
+    route(a32::CommandBufferMultiDrawArraysIndirectCount{}, a64::CommandBufferMultiDrawArraysIndirectCount{});
+    route(a32::CommandBufferMultiDrawElementsIndirectCount{},
+          a64::CommandBufferMultiDrawElementsIndirectCount{});
+    route(a32::CommandBufferSetPrimitiveRestart{}, a64::CommandBufferSetPrimitiveRestart{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
     route(a32::CommandBufferSignalEvent{}, a64::CommandBufferSignalEvent{});

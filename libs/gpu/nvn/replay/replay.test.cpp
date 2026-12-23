@@ -27,6 +27,10 @@ struct Backing final : Resources {
         return Pinned<BufferRange>{{PoolId{7}, address - kGpu, size, 0}, pool};
     }
 
+    std::optional<Pinned<BufferRange>> IndexRange(u64 address) override {
+        return Buffer(address, kGpu + 4096 - address);
+    }
+
     bool ValidTextureHandle(u64 handle) const override { return handle == 789; }
 
     std::optional<Pinned<SampledImage>> Texture(u64 handle, const DescriptorPools&) override {
@@ -55,6 +59,7 @@ struct Backing final : Resources {
 struct Trace final : Renderer {
     std::vector<std::string> events;
     std::vector<Direct> draws;
+    std::vector<Indirect> indirect;
     std::vector<std::optional<ImageView>> depths;
     std::vector<Topology> topologies;
     std::vector<std::optional<IndexBuffer>> indices;
@@ -73,7 +78,11 @@ struct Trace final : Renderer {
         CHECK(state.bindings.program.key == kGraphics.program.key);
         const auto shaders = state.bindings.program.shaders;
         hashes.assign(shaders.begin(), shaders.end());
-        draws.push_back(std::get<Direct>(call.arguments));
+        if (const auto* args = std::get_if<Indirect>(&call.arguments)) {
+            indirect.push_back(*args);
+        } else {
+            draws.push_back(std::get<Direct>(call.arguments));
+        }
         depths.push_back(state.depth);
         topologies.push_back(call.topology);
         indices.push_back(state.indices);
@@ -367,6 +376,83 @@ TEST_CASE("Direct indices pin exact subranges at submit and refresh generations 
     CHECK_FALSE(lease.expired());
     REQUIRE(f.replay.Complete(sent));
     CHECK(lease.expired());
+}
+
+TEST_CASE("Indirect records pin the maximum span but refresh count, commands and indices at execution") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArraysIndirect", 4, kGpu + 4080);
+    f.Run("nvnCommandBufferMultiDrawElementsIndirectCount",
+          {{f.kCb, 4, 1, kGpu + 4090, kGpu + 4028, kGpu, 3, 24}});
+    f.Cmd("MultiDrawArraysIndirectCount", 4, kGpu + 128, kGpu, 2, 0);
+    const auto handle = f.End();
+    const auto sent = f.Send(kA, {handle}, {.graphics = kGraphics});
+    f.Release(handle);
+    std::weak_ptr lease = f.resources.pool;
+    f.resources.pool.reset();
+    f.resources.Written({PoolId{7}, 0, 4, 0});
+    f.resources.Written({PoolId{7}, 4092, 4, 0});
+    REQUIRE(f.replay.Pump() == 1);
+    const auto& calls = f.renderer.indirect;
+    REQUIRE(calls.size() == 3);
+    CHECK(calls[0].commands == BufferRange{PoolId{7}, 4080, 16, 1});
+    CHECK_FALSE(calls[0].count);
+    CHECK(calls[1].commands == BufferRange{PoolId{7}, 4028, 68, 1});
+    CHECK(calls[1].count == BufferRange{PoolId{7}, 0, 4, 1});
+    CHECK(calls[1].stride == 24);
+    CHECK(calls[1].max_count == 3);
+    REQUIRE(f.renderer.indices[1]);
+    CHECK(f.renderer.indices[1]->buffer == BufferRange{PoolId{7}, 4090, 6, 1});
+    CHECK(calls[2].commands == BufferRange{PoolId{7}, 128, 32, 0});
+    CHECK(calls[2].stride == 16);
+    CHECK_FALSE(lease.expired());
+    REQUIRE(f.replay.Complete(sent));
+    CHECK(lease.expired());
+}
+
+TEST_CASE("Indirect submit rejects invalid strides, addresses and unbacked tails") {
+    Fixture f;
+    const auto reject = [&](u64 ib, u64 args, u64 count, u64 stride, ReplayError error) {
+        f.Cmd("BeginRecording");
+        f.Run("nvnCommandBufferMultiDrawElementsIndirectCount", {{f.kCb, 4, 1, ib, args, count, 2, stride}});
+        const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == error);
+    };
+    for (auto stride : {16ull, 21ull, 0x100000014ull, ~0ull}) {
+        reject(kGpu, kGpu, kGpu, stride, ReplayError::InvalidCommand);
+    }
+    reject(kGpu + 1, kGpu, kGpu, 20, ReplayError::InvalidMemory);
+    reject(kGpu, kGpu + 2, kGpu, 20, ReplayError::InvalidMemory);
+    reject(kGpu, kGpu, kGpu + 1, 20, ReplayError::InvalidMemory);
+    reject(kGpu, ~u64{3}, kGpu, 20, ReplayError::InvalidMemory);
+    reject(kGpu, kGpu + 4060, kGpu, 20, ReplayError::MissingResource);
+    reject(kGpu, kGpu, kGpu + 4096, 20, ReplayError::MissingResource);
+    reject(kGpu + 4096, kGpu, kGpu, 20, ReplayError::MissingResource);
+    f.Cmd("BeginRecording");
+    f.Cmd("MultiDrawArraysIndirectCount", 4, kGpu, kGpu, (1u << 18) + 1, 16);
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::LimitExceeded);
+    CHECK(f.replay.Pump() == 0);
+}
+
+TEST_CASE("The queue preserves restart across submissions and snapshots changes per indexed draw") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("SetPrimitiveRestart", 1, 64);
+    f.Send(kA, {f.End()});
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawElementsIndirect", 5, 1, kGpu + 64, kGpu);
+    f.Cmd("SetPrimitiveRestart", 0, 64);
+    f.Cmd("DrawElementsIndirect", 5, 1, kGpu + 64, kGpu);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    REQUIRE(f.replay.Pump() == 2);
+    REQUIRE(f.renderer.indices.size() == 2);
+    REQUIRE(f.renderer.indices[0]);
+    REQUIRE(f.renderer.indices[1]);
+    CHECK(f.renderer.indices[0]->restart == 64);
+    CHECK_FALSE(f.renderer.indices[1]->restart);
 }
 
 TEST_CASE("Direct indexed replay rejects invalid index ranges before execution") {
