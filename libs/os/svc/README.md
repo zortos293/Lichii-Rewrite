@@ -47,13 +47,26 @@ thread. The process has 120 slots and uses ordered cores, three on Switch or six
 `CreateEvent` reserves one event until the last reference to either endpoint goes away,
 including references held by waiters. It uses the process limit, defaulting to 800.
 
+`CreateTransferMemory` (0x15) lends a nonempty, page-aligned range of read-write
+Normal, CodeData or AliasCodeData pages of one type, with no existing attributes.
+The owner keeps the same address and memory type. `QueryMemory` shows `Locked` and
+the requested owner permission: none, read or read-write. One transfer counts against
+the process limit (default 200), without charging for the pages again.
+
+Keep the `Ref<TransferMemory>` received over IPC for the lifetime of the loan.
+Closing the sender's handle does not unlock a service's copy. The last release
+restores read-write access in place, including on failed handle insertion and
+process teardown. This only widens access: it does not move the pages or revoke
+checked pins. An owner pointer is not a separate service mapping.
+
 Before a mapping change, the caller releases its core, serializes with other editors,
 then pauses the scheduler. If other guest execution cannot quiesce within one second,
 the SVC returns `Busy`. Concurrent IPC still holds checked pins. The arena refuses
 incompatible host-page boundaries rather than widening permissions.
 
 Unimplemented handlers keep their generated named refusals. This includes dynamic
-executable and transfer-memory operations. The dispatcher does not enable A32,
+executable operations and `MapTransferMemory`/`UnmapTransferMemory` (0x51/0x52).
+The dispatcher does not enable A32,
 install a debugger, emulate cache operations or implement a permission-lock attribute.
 IPC defaults to `MissingCommands::Refuse`; pass a different `ipc::ServiceOptions` only
 when the caller explicitly selects another policy. Declared IPC stubs retain U1's behavior.
@@ -64,8 +77,14 @@ Run `ctest --preset linux -R '/svc/'` after building. `libs/os/svc/calls` drives
 register layouts and reproduces the prerequisite and 21 comparisons from
 [Amberlith's SVC suite](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_svc.c)
 with scripted calls on a scheduler worker. It does not run the NRO. `tests/svc/guest`
-runs synthetic A64 programs on the recompiler. `tests/svc/relro` runs the protected-write
-test in its own process because Catch2 resets signal handlers between test cases.
+runs synthetic A64 programs on the recompiler, including a transfer handle copied
+to `nvdrv` over CMIF. `tests/svc/relro` and `tests/svc/transfer` run the protected
+write and read tests in separate processes because Catch2 resets signal handlers
+between test cases.
+
+Transfer permissions and lifetime follow [ScarletNX](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/hle/svc/svc_mem.c#L1069-L1107)
+and [Lichii](https://github.com/zortos293/lichii/blob/ce9a6ca748bb841702f7b91dbaad85fc187c6cb6/src/core/hle/kernel/svc/svc_transfer_memory.cpp#L30-L73).
+The fault test uses the default work size computed by [libnx 4.12 BSD](https://github.com/switchbrew/libnx/blob/7644c9b26099aa2d2145bc72a21ee24190e92085/nx/source/services/bsd.c#L51-L80).
 
 Thread, event, port and information-query behavior follows ScarletNX
 [svc.c](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/hle/svc/svc.c)

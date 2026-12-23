@@ -21,6 +21,7 @@ struct Block {
     u32 attribute = 0;
     u64 offset = 0;
     Ref<Section> section{};
+    const TransferMemory* loan = nullptr;
 
     bool SameInfo(const Block& b) const {
         return type == b.type && permission == b.permission && attribute == b.attribute;

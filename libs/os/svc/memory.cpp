@@ -94,6 +94,23 @@ Result Host::UnmapSharedMemory(Thread&, Handle handle, u64 address, u64 size) {
     return Edit([&](auto& arena) { return arena.UnmapShared(*shared, address, size); });
 }
 
+Result Host::CreateTransferMemory(Thread& thread, Handle& handle, u64 address, u64 size,
+                                  MemoryPermission permission) {
+    return Edit([&](auto& arena) {
+        auto& owner = thread.Owner();
+        auto loan = arena.CreateTransferMemory(owner, {address, size}, permission);
+        if (!loan) {
+            return loan.error();
+        }
+        auto added = owner.Handles().Add(std::move(*loan));
+        if (!added) {
+            return added.error();
+        }
+        handle = *added;
+        return kSuccess;
+    });
+}
+
 Result Host::QueryMemory(Thread&, u64 destination, u32& page, u64 address) {
     memory::Pins pins{self_.Owner().Memory()};
     auto* bytes = pins.Access(destination, sizeof(QueryResult), MemoryPermission::Write);
