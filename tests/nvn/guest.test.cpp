@@ -687,7 +687,7 @@ TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots thro
     }
     SECTION("Changes after recording affect only generation, not selected images or rectangles") {
         m.trace.generation = 9;
-        REQUIRE(m.guest.Pump() == 1);
+        REQUIRE((m.guest.Pump() == 1u));
         const auto& colors = m.trace.colors;
         REQUIRE(colors.size() == 3);
         CHECK(colors[0].target.offset == 0);
