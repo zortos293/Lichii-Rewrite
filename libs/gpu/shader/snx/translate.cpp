@@ -92,8 +92,28 @@ std::optional<Refusal> Validate(const TranslateRequest& request) {
     return {};
 }
 
+constexpr std::string_view kMemoryHandle = "texture handle requires a memory evaluator";
+
+bool Matches(std::string_view reason, std::string_view name, u64 word, bool ampere) {
+    if (reason == kMemoryHandle) {
+        return name.starts_with("TEX") || name.starts_with("TLD") || name.starts_with("TX") ||
+               name.starts_with("TMML");
+    }
+    if (!ampere && name == "AST" && reason.starts_with("AST addr ")) {
+        return reason == std::format("AST addr {} count {} idxreg {} reg {}", (word >> 20) & 1023,
+                                     ((word >> 47) & 3) + 1, (word >> 8) & 255, word & 255);
+    }
+    if (ampere && reason.starts_with(name) && reason.substr(name.size()).starts_with(" dimension ")) {
+        return reason == std::format("{} dimension {}", name, word >> 61);
+    }
+    const auto pos = reason.find(name);
+    return pos != reason.npos && (pos == 0 || reason[pos - 1] == ' ') &&
+           (pos + name.size() == reason.size() || reason[pos + name.size()] == ' ');
+}
+
 Refusal Diagnose(const TranslateRequest& request, std::string reason) {
     const bool ampere = request.isa == GuestIsa::Ampere;
+    std::optional<Refusal> match;
     for (u32 offset = 0; offset < request.code.size(); offset += ampere ? 16 : 8) {
         if (!ampere && offset % 32 == 0) {
             continue;
@@ -109,12 +129,23 @@ Refusal Diagnose(const TranslateRequest& request, std::string reason) {
         } else if (const auto* op = decode(words[0])) {
             name = op->name;
         }
-        if (name.empty() && reason.starts_with("unknown opcode")) {
-            return {std::format("opcode {:#x}", ampere ? words[0] & 0xfff : words[0] >> 48), offset, reason};
+        std::string opcode;
+        if (name.empty()) {
+            if (!reason.starts_with("unknown opcode")) {
+                continue;
+            }
+            opcode = std::format("opcode {:#x}", ampere ? words[0] & 0xfff : words[0] >> 48);
+            name = opcode;
+        } else if (!Matches(reason, name, words[0], ampere)) {
+            continue;
         }
-        if (!name.empty() && (reason.starts_with(name) || reason.contains(std::format(" {} ", name)))) {
-            return {std::string(name), offset, reason};
+        if (match) {
+            return {match->instruction, 0, reason + " (ambiguous instruction offset)"};
         }
+        match = Refusal{std::string(name), offset, reason};
+    }
+    if (match) {
+        return *match;
     }
     return {"program", 0, reason.empty() ? "translation failed" : reason};
 }
@@ -201,7 +232,7 @@ std::expected<Resource, Refusal> Describe(const Descriptor& descriptor, const Sh
     if (binding < SNX_VKB_IMG) {
         const auto& t = info.tex[binding - SNX_VKB_TEX];
         if (t.flags & SNX_TEX_MEMORY) {
-            return std::unexpected(Diagnose(request, "TEX handle requires a memory evaluator"));
+            return std::unexpected(Diagnose(request, std::string(kMemoryHandle)));
         }
         Texture texture{{t.bl_cbuf, t.cbuf_off * 4},
                         t.type,
@@ -279,6 +310,9 @@ std::expected<Translated, Refusal> Translate(const TranslateRequest& request) {
         return std::unexpected(Diagnose(request, info->first_unsupported));
     }
     Translated output{{module.get(), module.get() + size}, {}};
+    if (request.stage == Stage::Compute && request.caps.lanes == Lanes::Warp32) {
+        OrderWarpAccesses(output.spirv);
+    }
     auto descriptors = Descriptors(output.spirv);
     for (auto& [variable, descriptor] : descriptors) {
         auto resource = Describe(descriptor, *info, request);

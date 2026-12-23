@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module codec 111
+17 LibOpusInvalidPacket Eden
+385 OutOfOpusDecoders Eden
+1001 InvalidOpusSampleRate Eden
+1002 InvalidOpusChannelCount Eden
+3001 BadArgument ScarletNX
+3002 BadState ScarletNX
+3003 NotFound ScarletNX
+3004 NoRoom ScarletNX
+3603 InputFull ScarletNX
+3604 OutputEmpty ScarletNX
+
+module audio 153
+1 NotFound Switchbrew
+2 OperationFailed Switchbrew
+4 InsufficientBuffer Switchbrew
+5 TooManyOpen ScarletNX
+8 BufferRingFull Ryubing
+9 AlreadyOpen ScarletNX
+41 InvalidUpdateInfo Switchbrew
+513 NotSupported Switchbrew
+1536 InvalidHandle Eden
+1537 InvalidRevision Eden

@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module nifm 110
+300 NoInternetConnection Ryubing
+
+module ssl 123
+102 InsufficientMemory Switchbrew
+103 NoSocket Ryubing
+106 InvalidSocket Ryubing
+126 InvalidOption Ryubing
+202 CertBufferTooSmall Ryubing
+203 AlreadyInUse Ryubing
+204 IoWouldBlock Switchbrew
+205 IoTimeout Switchbrew
+206 IoAborted Switchbrew
+208 NoConnection Switchbrew
+209 ConnectionReset Switchbrew
+210 ConnectionAborted Switchbrew
+212 NetworkDown Switchbrew
+215 ClientPkiAlreadyRegistered Switchbrew
+218 MaxServerPkiRegistered Switchbrew
+301 SslErrorInvalidCertDomain Switchbrew
+303 SslErrorExpiredCertificate Switchbrew
+304 SslErrorRevokedCertificate Switchbrew
+307 SslErrorBadCertificate Switchbrew
+308 SslErrorUnkownCa Switchbrew
+999 InternalError Eden
+1501 SslAlertCloseNotify Switchbrew
+1502 SslAlertUnexpectedMessage Switchbrew
+1503 SslAlertBadRecordMac Switchbrew
+1504 SslAlertDecriptionFailed Switchbrew
+1505 SslAlertRecordOverfrlow Switchbrew
+1506 SslAlertDecompressionFailure Switchbrew
+1507 SslAlertHandshakeFailure Switchbrew
+1509 SslAlertBadCertificate Switchbrew
+1510 SslAlertUnsupportedCertificate Switchbrew
+1511 SslAlertCertificateRevoked Switchbrew
+1512 SslAlertCertificateExpired Switchbrew
+1513 SslAlertCertificateUnkown Switchbrew
+1514 SslAlertIllegalParameter Switchbrew
+1515 SslAlertUnknownCa Switchbrew
+1516 SslAlertAccessDenied Switchbrew
+1517 SslAlertDecodeError Switchbrew
+1518 SslAlertDecryptError Switchbrew
+1519 SslAlertExportRestriction Switchbrew
+1520 SslAlertProtocolVersion Switchbrew
+1521 SslAlertInsufficientSecurity Switchbrew
+1522 SslAlertInternalError Switchbrew
+1523 SslAlertInappropriateFallback Switchbrew
+1524 SslAlertUserCancelled Switchbrew
+1525 SslAlertNoRenegotiation Switchbrew
+1526 SslAlertUnsupportedExtention Switchbrew
+1527 SslAlertCertificateUnobtainable Switchbrew
+1528 SslAlertUnrecognizedName Switchbrew
+1529 SslAlertBadCertificateStatusResponse Switchbrew
+1530 SslAlertBadCertificateHashValue Switchbrew
+
+module ldn 203
+10 AdvertiseDataTooLarge Eden
+22 DeviceDisabled Ryubing
+23 AirplaneModeEnabled Eden
+30 InvalidNodeCount Eden
+32 InvalidState Ryubing
+33 NoIpAddress Eden
+50 InvalidBufferCount Eden
+64 ConnectFailure Ryubing
+66 ConnectionTimeout Switchbrew
+96 InvalidArgument Ryubing

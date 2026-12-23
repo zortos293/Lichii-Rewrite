@@ -19,14 +19,17 @@
     "cpu/a32": ["cpu", "cpu/core", "cpu/snx"],
     "cpu/debug": ["cpu", "cpu/core"],
     "os": ["os/*", "cpu", "cpu/fault", "gpu", "host", "settings"],
+    "os/kernel/sched": ["os/*", "cpu", "cpu/fault", "gpu", "host", "host/thread", "settings"],
     "gpu": ["gpu/draw_state"],
     "gpu/draw_state": [],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
     "gpu/shader": ["gpu/shader"],
     "gpu/memory": ["cpu/fault"],
     "gpu/media": ["gpu", "gpu/memory"],
-    "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host"],
+    "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host", "host/window/native"],
     "host": ["host/*"],
+    "host/window": ["host/window/native", "session"],
+    "host/window/native": [],
     "debug": ["session", "settings"],
     "mods": ["settings"],
     "online": ["session", "settings"],
@@ -34,6 +37,14 @@
     "apps/desktop": ["apps/desktop/*", "session", "session/transport", "settings", "online"]
   },
   "externals": {
+    "Windows thread runtime": {
+      "headers": "^process\\.h$",
+      "allowed": ["host/thread"]
+    },
+    "toml++": {
+      "headers": "^toml\\+\\+/",
+      "allowed": ["settings"]
+    },
     "ScarletNX": {
       "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
       "allowed": ["cpu/snx", "gpu/shader/snx"]
@@ -54,9 +65,21 @@
       "headers": "^SDL",
       "allowed": ["host/*"]
     },
+    "Bluetooth LE": {
+      "headers": "^(gio/gio|roapi|robuffer|windows\\.devices\\.bluetooth(\\.(advertisement|genericattributeprofile))?|wrl/client|wrl/wrappers/corewrappers)\\.h$",
+      "allowed": ["host/input"]
+    },
     "Catch2": {
       "headers": "^catch2/",
       "allowed": ["tests"]
+    },
+    "Wayland": {
+      "headers": "^(wayland-client|xdg-shell-client-protocol)\\.h$",
+      "allowed": ["host/window", "tests/host/window"]
+    },
+    "PNG readback": {
+      "headers": "^png\\.h$",
+      "allowed": ["tests/host/window"]
     },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",

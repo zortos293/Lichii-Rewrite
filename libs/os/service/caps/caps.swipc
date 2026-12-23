@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# caps:u, caps:a and caps:ss are three interfaces on the console
+interface nn::capsrv::sf::IAlbumApplicationService is caps:u, caps:a, caps:ss {
+}
+
+# caps:su
+# the pictures a game saves to the album, 1280x720 RGBA: written as PPM files in the game's captures folder, where F3
+# puts the window's. The layouts are the SDK's nn::capsrv client's
+type nn::capsrv::ScreenShotAttribute = bytes<0x40, 4>;
+type nn::capsrv::ApplicationData = bytes<0x404, 4>;
+type nn::capsrv::UserIdList = bytes<0x88, 8>;
+type nn::capsrv::AlbumFileDateTime = struct {
+    i16 year;
+    u8 month;
+    u8 day;
+    u8 hour;
+    u8 minute;
+    u8 second;
+    u8 unique_id;
+};
+type nn::capsrv::ApplicationAlbumEntry = struct {
+    u64 size;
+    u64 hash;
+    nn::capsrv::AlbumFileDateTime datetime;
+    u8 storage;
+    u8 contents;
+    bytes<5> reserved;
+    u8 flags;
+};
+
+interface nn::capsrv::sf::IScreenShotApplicationService is caps:su {
+    @stub [32] SetShimLibraryVersion(u64 version, aruid);
+    [203] SaveScreenShotEx0(nn::capsrv::ScreenShotAttribute attribute, u32 report_option, aruid, buffer<u8, 0x45> image)
+        -> nn::capsrv::ApplicationAlbumEntry entry;
+    [205] SaveScreenShotEx1(nn::capsrv::ScreenShotAttribute attribute, u32 report_option, aruid,
+                            buffer<nn::capsrv::ApplicationData, 0x15> data, buffer<u8, 0x45> image)
+        -> nn::capsrv::ApplicationAlbumEntry entry;
+    # the applet resource user id without the client's pid, as the SDK sends this one
+    [210] SaveScreenShotEx2(nn::capsrv::ScreenShotAttribute attribute, u32 report_option, u64 applet_resource_user_id,
+                            buffer<nn::capsrv::UserIdList, 0x15> users, buffer<u8, 0x45> image)
+        -> nn::capsrv::ApplicationAlbumEntry entry;
+}

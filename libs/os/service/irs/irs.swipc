@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# irs
+type nn::irsensor::IrCameraHandle = bytes<4>;
+
+interface nn::irsensor::IIrSensorServer is irs {
+    @stub [303] DeactivateIrsensor(aruid aruid);
+    [304] GetIrsensorSharedMemoryHandle(aruid aruid) -> handle<copy, shared_memory> shared_memory;
+    @stub [311] GetNpadIrCameraHandle(u32 npad_id) -> nn::irsensor::IrCameraHandle handle;
+}

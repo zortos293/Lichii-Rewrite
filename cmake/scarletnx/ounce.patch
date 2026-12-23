@@ -1,0 +1,41 @@
+Let the library build Switch 2 code: its feature set as a target, and the 31.25 MHz counter frequency.
+
+diff --git a/src/common/cpu/recompiler/library.c b/src/common/cpu/recompiler/library.c
+index 0107027a1..cac4ce2c0 100644
+--- a/src/common/cpu/recompiler/library.c
++++ b/src/common/cpu/recompiler/library.c
+@@ -260,6 +260,7 @@ int snx_recompiler_set_a64_target(struct snx_recompiler* r, int target) {
+     case SNX_RECOMPILER_A64_SWITCH: r->features = SNX_A64_TARGET_SWITCH; break;
+     case SNX_RECOMPILER_A64_MAX: r->features = SNX_A64_TARGET_MAX; break;
+     case SNX_RECOMPILER_A64_ANDROID: r->features = SNX_A64_TARGET_ANDROID; break;
++    case SNX_RECOMPILER_A64_OUNCE: r->features = SNX_A64_TARGET_OUNCE; break;
+     default: fail(r, "unknown A64 target %d", target); return -1;
+     }
+     return 0;
+diff --git a/src/common/cpu/recompiler/mach/mach_codegen.inc b/src/common/cpu/recompiler/mach/mach_codegen.inc
+index 860d60fc5..98d44d4d6 100644
+--- a/src/common/cpu/recompiler/mach/mach_codegen.inc
++++ b/src/common/cpu/recompiler/mach/mach_codegen.inc
+@@ -1118,7 +1118,8 @@ static int sys(Unit* u, SnxU32 word) {
+             /* the constants EL0 reads: CTR_EL0 (SCTLR_EL1.UCT), DCZID_EL0, CNTFRQ_EL0 */
+             case SYSREG(3, 0, 0, 1): v = sgx_const(64, 0x8444C004u); break;
+             case SYSREG(3, 0, 0, 7): v = sgx_const(64, 4); break;
+-            case SYSREG(3, 14, 0, 0): v = sgx_const(64, 19200000u); break;
++            /* an Ounce's counter runs at 31.25 MHz */
++            case SYSREG(3, 14, 0, 0): v = sgx_const(64, g->features == SNX_A64_TARGET_OUNCE ? 31250000u : 19200000u); break;
+             /* the counters: the runtime's clock, a call (no other way) */
+             case SYSREG(3, 14, 0, 1):
+             case SYSREG(3, 14, 0, 2): {
+diff --git a/src/common/cpu/recompiler/snx_recompiler.h b/src/common/cpu/recompiler/snx_recompiler.h
+index 20c981889..5e69f3e56 100644
+--- a/src/common/cpu/recompiler/snx_recompiler.h
++++ b/src/common/cpu/recompiler/snx_recompiler.h
+@@ -83,6 +83,8 @@ SNX_RECOMPILER_API int snx_recompiler_set_optimization(struct snx_recompiler* r,
+ /* An Android phone's: Armv8.2 with LSE, RDM, FP16, the dot product and LRCPC, without pointer authentication, whose
+    HINT-space instructions (PACIASP, AUTIASP) are then NOPs (a64.profile's `target android`) */
+ #define SNX_RECOMPILER_A64_ANDROID 2
++/* The Switch 2's Cortex-A78C (a64.profile's `target ounce`), as the JIT service takes it */
++#define SNX_RECOMPILER_A64_OUNCE   3
+ SNX_RECOMPILER_API int snx_recompiler_set_a64_target(struct snx_recompiler* r, int target);
+ /* Code units compiled at once, on host threads; 0, the default, uses one per processor */
+ SNX_RECOMPILER_API /* the code generator: 1 the native back end (the default); 0, LLVM alone in earlier versions, is refused at

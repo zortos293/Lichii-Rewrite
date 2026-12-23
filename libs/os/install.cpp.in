@@ -1,0 +1,8 @@
+#include "os/service/family.hpp"
+@includes@
+namespace lichii::os::service {
+
+void InstallFamilies(ServiceRegistry& registry) {
+@calls@}
+
+} // namespace lichii::os::service

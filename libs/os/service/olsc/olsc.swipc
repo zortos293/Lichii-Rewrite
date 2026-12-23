@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/services/misc.swipc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+
+# olsc:u: the save data cloud
+# each user's backup setting for the game, and the license check before a game turns backups on, which needs the
+# online service: never there. The layouts are the SDK's nn::olsc client's
+type nn::olsc::SaveDataBackupSetting = u8;
+interface nn::olsc::srv::IOlscServiceForApplication is olsc:u {
+    [0] Initialize(pid);
+    [10] VerifySaveDataBackupLicenseAsync(nn::account::Uid uid) -> object<nn::olsc::srv::IAsyncResult> result;
+    [13] GetSaveDataBackupSetting(nn::account::Uid uid) -> nn::olsc::SaveDataBackupSetting setting;
+    [14] SetSaveDataBackupSettingEnabled(nn::account::Uid uid, b8 enabled);
+}
+# an operation on the online service, done when it is made: its event signaled, and its result the one it ended with
+interface nn::olsc::srv::IAsyncResult {
+    [0] GetResult();
+    [1] Cancel();
+    [2] IsAvailable() -> b8 available;
+    [3] GetSystemEvent() -> handle<copy, event> event;
+}

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright 2026 the ScarletNX contributors
+# From ScarletNX src/nx/hle/result_codes.inc at e1ceb819bd2b48d11322bafc7852584c6c0a5c84
+# DESCRIPTION NAME, and the project whose name for it this is
+
+module time 116
+1 NoCapability Switchbrew
+102 OffsetInvalid Switchbrew
+200 NotComparable Switchbrew
+201 Overflowed Switchbrew
+901 InvalidPointer Switchbrew
+902 OutOfRange Switchbrew
+989 NotFound Switchbrew
