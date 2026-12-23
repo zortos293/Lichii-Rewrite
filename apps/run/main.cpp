@@ -22,8 +22,8 @@ using Clock = std::chrono::steady_clock;
 constexpr std::string_view kUsage =
     "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--sdmc DIR]]\n"
     "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
-    "       lichii-run --until-exit --exefs DIR [--set KEY=VALUE] [--in-process] [--timeout-ms N] [--result "
-    "FILE]\n"
+    "       lichii-run --until-exit --exefs DIR [--romfs FILE] [--set KEY=VALUE] [--in-process]\n"
+    "                  [--timeout-ms N] [--result FILE]\n"
     "       lichii-run --version\n"
     "Use --until-exit for plain NRO or ExeFS execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
     "Exit codes: 0 completed, 1 failed, 2 bad arguments, 3 crashed, 4 timed out.";
@@ -32,6 +32,7 @@ enum class Simulation { None, Crash, Hang, Exit };
 
 struct Options {
     std::string file;
+    std::string romfs;
     std::filesystem::path result;
     std::filesystem::path sdmc;
     std::vector<SetSetting> settings;
@@ -79,6 +80,9 @@ std::optional<Options> Parse(std::span<char*> args) {
                        options.file.empty()) {
                 options.exefs = true;
                 options.file = value;
+            } else if (arg == "--romfs" && !value.empty() && !value.starts_with('-') &&
+                       options.romfs.empty()) {
+                options.romfs = value;
             } else if (arg == "--result" && !value.empty()) {
                 options.result = std::u8string{value.begin(), value.end()};
             } else if (arg == "--sdmc" && !value.empty() && options.sdmc.empty()) {
@@ -95,6 +99,7 @@ std::optional<Options> Parse(std::span<char*> args) {
         }
     }
     if (options.file.empty() || (until_exit && options.frames) ||
+        (!options.exefs && !options.romfs.empty()) ||
         (options.exefs && (!until_exit || options.simulation != Simulation::None || !options.sdmc.empty())) ||
         (!until_exit && (options.simulation == Simulation::Exit || !options.sdmc.empty()))) {
         return {};
@@ -152,6 +157,10 @@ bool Start(const Options& options, Result& result, const ToFrontend& event, cons
     }
     if (result.real && !options.exefs && !options.settings.empty()) {
         std::println(stderr, "NRO execution does not support --set");
+        return false;
+    }
+    if (!options.romfs.empty() && !send(headless::RomFsRequest(options.romfs))) {
+        std::println(stderr, "Invalid RomFS path");
         return false;
     }
     if (!options.sdmc.empty()) {
@@ -294,6 +303,14 @@ int Main(std::span<char*> args) {
             return 2;
         }
         if (options->exefs) {
+            if (!options->romfs.empty()) {
+                const std::filesystem::path romfs{
+                    std::u8string{options->romfs.begin(), options->romfs.end()}};
+                if (std::filesystem::relative(options->result, romfs, error) == "." || error) {
+                    std::println(stderr, "The result file cannot be the RomFS input");
+                    return 2;
+                }
+            }
             const auto relative = std::filesystem::relative(options->result, input, error);
             if (error || (!relative.empty() && *relative.begin() != "..") ||
                 std::filesystem::symlink_status(options->result, error).type() !=

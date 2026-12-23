@@ -1,27 +1,11 @@
 import json
 from pathlib import Path
-import struct
 import subprocess
 import sys
 import tempfile
 
 
-def metadata(program):
-    data = bytearray(0x340)
-    struct.pack_into("<4s8xBxBB", data, 0, b"META", 7, 33, 2)
-    struct.pack_into("<I16s", data, 0x1c, 0x20000, b"Synthetic")
-    struct.pack_into("<4I", data, 0x70, 0x80, 0x40, 0x100, 0x240)
-    struct.pack_into("<4s12xQ", data, 0x80, b"ACI0", program)
-    struct.pack_into("<4s", data, 0x300, b"ACID")
-    return data
-
-
-def module(index):
-    size = 0x10000
-    data = bytearray(0x100)
-    struct.pack_into("<4s12xIII", data, 0, b"NSO0", len(data), 0, size)
-    data[0x40:0x60] = bytes([index + 1]) * 32
-    return data + code[index * size:(index + 1) * size]
+from application import metadata, module
 
 
 def run(status, *args, error=None, result=None):
@@ -51,7 +35,7 @@ with tempfile.TemporaryDirectory(dir=".") as work:
     npdm = app / "main.npdm"
     npdm.write_bytes(metadata(program))
     for index, name in enumerate(("rtld", "main", "subsdk3", "sdk")):
-        (app / name).write_bytes(module(index))
+        (app / name).write_bytes(module(code, index))
     args = ["--until-exit", "--exefs", str(app)]
     configured = [*args, "--set", 'core.memory="gib6"']
     for mode in ([], ["--in-process"]):
@@ -77,7 +61,7 @@ with tempfile.TemporaryDirectory(dir=".") as work:
     run(2, *args, result=app / "main")
     run(2, *args, result=app / "output.json")
     assert not (app / "output.json").exists()
-    assert (app / "main").read_bytes() == module(1)
+    assert (app / "main").read_bytes() == module(code, 1)
     npdm.unlink()
     run(1, *configured, error="Invalid ExeFS layout")
     unsupported = metadata(program)
@@ -87,7 +71,7 @@ with tempfile.TemporaryDirectory(dir=".") as work:
     npdm.write_bytes(metadata(program))
     (app / "sdk").write_bytes(b"NSO0")
     run(1, *configured, error="Invalid ExeFS layout")
-    (app / "sdk").write_bytes(module(3))
+    (app / "sdk").write_bytes(module(code, 3))
     if sys.platform.startswith("linux") and len(sys.argv) == 2:
         alias = root / "alias"
         alias.symlink_to(app.absolute(), target_is_directory=True)
@@ -100,7 +84,7 @@ with tempfile.TemporaryDirectory(dir=".") as work:
     run(1, *configured, error="Invalid ExeFS layout")
     if sys.platform.startswith("linux") and len(sys.argv) == 2:
         outside = root / "outside"
-        outside.write_bytes(module(1))
+        outside.write_bytes(module(code, 1))
         main.symlink_to(outside.absolute())
         run(1, *configured, error="Invalid ExeFS layout")
         main.unlink()

@@ -1,6 +1,6 @@
 lichii_dependency(picosha2)
 lichii_library(
-  SOURCES session.cpp fake.cpp headless.cpp card.cpp guest.cpp journal.cpp
+  SOURCES session.cpp fake.cpp headless.cpp card.cpp guest.cpp journal.cpp romfs.cpp
   DEPS base session settings cpu gpu host os os/fs/vfs os/service/fs os/loader os/svc session/core/gpu
 )
 target_link_libraries(lichii-session-core PRIVATE picosha2)
