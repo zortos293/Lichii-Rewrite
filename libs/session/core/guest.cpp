@@ -62,8 +62,8 @@ std::string_view FaultName(cpu::Exception::Kind kind) {
 
 struct Guest::Run {
     Run(os::loader::Loaded image, os::Ref<os::Process> process,
-        std::shared_ptr<os::service::ServiceRegistry> services)
-        : loaded(std::move(image)), graphics(loaded, process, *services),
+        std::shared_ptr<os::service::ServiceRegistry> services, LxSurface surface)
+        : loaded(std::move(image)), graphics(loaded, process, *services, surface),
           guest(std::move(process), std::move(services), {.missing = os::ipc::MissingCommands::Refuse},
                 graphics.Calls()) {}
 
@@ -73,7 +73,7 @@ struct Guest::Run {
     Clock::time_point started = Clock::now();
 };
 
-Guest::Guest() = default;
+Guest::Guest(LxSurface surface) : surface_(surface) {}
 Guest::~Guest() = default;
 
 std::optional<Fatal> Guest::Start(const Boot& boot,
@@ -143,7 +143,7 @@ std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegis
     if (!process) {
         return Fatal{FatalKind::EmulatorError, "Cannot create guest process", process.error()};
     }
-    auto run = std::make_unique<Run>(std::move(*loaded), std::move(*process), std::move(services));
+    auto run = std::make_unique<Run>(std::move(*loaded), std::move(*process), std::move(services), surface_);
     const auto& title = run->loaded.title;
     if (auto result = run->guest.Start(run->loaded.registers, title.priority, title.core); !result.Ok()) {
         return Fatal{FatalKind::EmulatorError, "Cannot start guest thread", os::Describe(result)};
@@ -157,6 +157,9 @@ std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegis
 }
 
 bool Guest::WaitUntil(Clock::time_point deadline) {
+    if (run_ && run_->graphics.Closed()) {
+        run_->guest.Stop();
+    }
     return !run_ || run_->guest.Wait(deadline);
 }
 

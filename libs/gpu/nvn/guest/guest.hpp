@@ -12,12 +12,20 @@ struct Wait {
 
 using Outcome = std::expected<std::optional<Wait>, Error>;
 
+class WindowSystem {
+public:
+    virtual ~WindowSystem() = default;
+    virtual std::optional<i32> ResolveWindow(Memory memory, u64 native) const = 0;
+    virtual bool Present(i32 binder, const PresentCall& call) = 0;
+};
+
 class Guest {
 public:
     static constexpr u32 kSvc = 0x4e56;
     [[nodiscard]] static std::span<const u32> Code();
 
-    Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings);
+    Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings,
+          WindowSystem* display = nullptr);
     [[nodiscard]] u64 Bootstrap() const;
     [[nodiscard]] std::optional<Function> Trap(u64 next_pc, u32 svc) const;
     [[nodiscard]] Outcome Invoke(Function fn, Frame<u64>& frame, Inputs inputs = {});
@@ -35,10 +43,27 @@ private:
         std::optional<Submission> tail{};
     };
     struct Sync {
+        struct Available {};
         u64 id;
-        std::optional<Submission> fence{};
+        std::variant<std::monostate, Available, Submission> fence;
+    };
+    struct Window {
+        struct Slot {
+            Pinned<ImageView> image;
+            bool acquired{};
+        };
+        u64 address, serial, native;
+        i32 binder;
+        std::vector<Slot> slots;
+        u32 active, next{};
+        std::optional<Submission> pending{};
+        u32 presenting{};
     };
 
+    Outcome InvokeWindow(Function fn, Frame<u64>& frame);
+    template <class Binding>
+    Outcome WindowCall(const Binding& args, Frame<u64>& frame);
+    bool Present();
     u64 Address(Function fn) const;
     Result Lookup(u64 name) const;
     bool Device(u64 address) const;
@@ -60,6 +85,10 @@ private:
     u64 next_sync_{1};
     std::unordered_map<u64, Queue> queues_;
     std::unordered_map<u64, Sync> syncs_;
+    WindowSystem* display_;
+    u64 next_window_{1};
+    std::optional<Window> window_;
+    bool present_failed_{};
 };
 
 } // namespace lichii::gpu::nvn

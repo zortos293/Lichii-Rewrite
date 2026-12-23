@@ -10,7 +10,7 @@
     "session": [],
     "session/transport": ["session"],
     "session/core": ["session", "settings", "cpu", "gpu", "host/*", "os/*", "debug", "mods", "session/core/gpu"],
-    "session/core/gpu": ["cpu", "gpu/memory", "gpu/nvn/api", "gpu/nvn/guest", "gpu/vk/renderer", "os/loader", "os/svc", "os/service/vi", "os/kernel/memory"],
+    "session/core/gpu": ["cpu", "gpu/memory", "gpu/nvn/api", "gpu/nvn/guest", "gpu/vk/renderer", "host/window", "os/loader", "os/svc", "os/service/vi", "os/kernel/memory"],
     "cpu": ["cpu"],
     "cpu/core": ["cpu", "cpu/aot", "cpu/fault", "cpu/images", "cpu/snx"],
     "cpu/snx": ["cpu"],
