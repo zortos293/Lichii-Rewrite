@@ -63,6 +63,18 @@ The color-only bind costs 96 command bytes. The paired bind follows the
 8 bytes of header, 240 for `NvnPSetRT` and two 40-byte snapshots. This is not a
 hardware measurement.
 
+`DiscardColor(0)` and `DiscardDepthStencil` each cost [four bytes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1952-L1960).
+Replay requires the selected attachment to be bound at that point. A discard
+[allows preservation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L650-L669).
+It neither clears nor detaches the image. The guest must write the discarded
+region before relying on its contents.
+
+`SetScissors` and `SetViewports` support one rectangle starting at slot zero.
+They copy four integers or four floats at record time. The scissor costs 12 bytes.
+The numbered viewport costs 40 bytes by the [reference fallback](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1675-L1704):
+8 for the header, 8 for the range and 24 for one viewport. The scalar setter
+still costs 36 bytes. Both forms update the same [queue state](../replay/README.md).
+
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
 resolve at submission. A successful row-stride setter updates that command buffer's
 getter and records a state change for replay. Zero means packed. The adapter rejects

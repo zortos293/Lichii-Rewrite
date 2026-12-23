@@ -68,8 +68,11 @@ Cost Count(const EventCommand&) {
 Cost Count(const SetRenderTargets& targets) {
     return {targets.depth ? 328u : 96u};
 }
-Cost Count(const SetViewport&) {
-    return {36};
+Cost Count(DiscardTarget) {
+    return {4};
+}
+Cost Count(const SetViewport& viewport) {
+    return {viewport.plural ? 40u : 36u};
 }
 Cost Count(const SetScissor&) {
     return {12};
