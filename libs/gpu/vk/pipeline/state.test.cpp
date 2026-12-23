@@ -134,6 +134,19 @@ TEST_CASE("Dilation is dormant without conservative raster but precision still m
     CHECK_THROWS_AS(key(), Error);
 }
 
+TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active comparison") {
+    const auto caps = TestCaps();
+    DrawState draw{};
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    CHECK(draw.alpha_test == Compare::Always);
+    CHECK(draw.alpha_reference == 0);
+    const auto base = key();
+    draw.alpha_reference = 0.5f;
+    CHECK((key() == base));
+    draw.alpha_test = Compare::Greater;
+    CHECK_THROWS_AS(key(), Error);
+}
+
 TEST_CASE("Byte indices require enabled support, not a different graphics pipeline") {
     auto caps = TestCaps();
     DrawState draw{};

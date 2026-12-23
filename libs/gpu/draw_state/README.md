@@ -47,6 +47,14 @@ Reject unsupported precision even when conservative coverage is off.
 See [NV_conservative_raster](https://registry.khronos.org/OpenGL/extensions/NV/NV_conservative_raster.txt)
 and the [command encoding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1852-L1893).
 
+# Alpha test
+
+`DrawState::alpha_test` compares the fragment's first color output alpha
+against `alpha_reference` before blending. A failed comparison discards
+the fragment. The default `Always` ignores the reference, which starts at
+zero. A renderer that cannot perform an active test must reject the draw.
+Changing the reference does not change the comparison or blend state.
+
 # Flat shading
 
 `Raster::provoking_vertex` selects which vertex supplies flat fragment inputs.

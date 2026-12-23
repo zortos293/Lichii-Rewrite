@@ -154,6 +154,8 @@ struct DrawState {
     DepthStencil depth_stencil{};
     std::array<f32, 4> blend_constant{};
     std::optional<FeedbackTarget> feedback{};
+    Compare alpha_test{Compare::Always};
+    f32 alpha_reference{};
 };
 
 struct Direct {
