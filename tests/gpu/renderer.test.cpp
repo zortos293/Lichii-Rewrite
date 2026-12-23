@@ -42,6 +42,20 @@ struct FakeRenderer final : Renderer {
     void RejectShader(ShaderHash, bool) override { FAIL(); }
 };
 
+TEST_CASE("Existing copy calls preserve their filter and default to packed, unmirrored rows") {
+    const BufferRange buffer{PoolId{5}, 64, 1024, 1};
+    const ImageRegion image{{buffer, Format::Rgba8Unorm, {16, 16}, Linear{64}}, {0, 0, 16, 16}};
+    const CopyCall packed{{}, image, buffer};
+    const CopyCall filtered{{}, image, image, true};
+    CHECK_FALSE(packed.linear_filter);
+    CHECK(filtered.linear_filter);
+    for (const auto& copy : {packed, filtered}) {
+        CHECK(copy.buffer_row_stride == 0);
+        CHECK_FALSE(copy.mirror_x);
+        CHECK_FALSE(copy.mirror_y);
+    }
+}
+
 void RenderTriangle(Renderer& renderer, const ImageView& image) {
     const std::array colors{std::optional{ColorTarget{image}}};
     DrawState state{.submission = {QueueId{2}, SubmissionId{7}}, .colors = colors};
