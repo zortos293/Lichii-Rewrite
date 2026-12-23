@@ -382,13 +382,6 @@ TEST_CASE("Raster switches charge separate command costs on both ABIs") {
         f.Counts(4, 16);
         f.Cmd("SetDepthClamp", 1);
         f.Counts(12, 16);
-        for (auto mode : {2u, ~0u}) {
-            const auto result =
-                f.recorder.Invoke("nvnCommandBufferSetProvokingVertexMode", Frame<Word>{{f.kBuffer, mode}});
-            REQUIRE_FALSE(result);
-            CHECK(result.error() == Error::Unsupported);
-        }
-        f.Counts(12, 16);
         f.Cmd("SetProvokingVertexMode", 0);
         f.Counts(28, 16);
         f.Cmd("SetProvokingVertexMode", 1);
@@ -891,6 +884,9 @@ TEST_CASE("Failed NVN resolution, unsupported adapters and bad guest ranges stop
     bad("nvnCommandBufferAddControlMemory", {{f.kBuffer, ~u64{}, 1}}, Error::InvalidMemory);
     f.Cmd("BeginRecording");
     bad("nvnCommandBufferBeginRecording", frame, Error::InvalidState);
+    for (auto mode : {2u, ~0u}) {
+        bad("nvnCommandBufferSetProvokingVertexMode", {{f.kBuffer, mode}}, Error::Unsupported);
+    }
     bad("nvnCommandBufferCallCommands", {{f.kBuffer, 2, f.kHandles}}, Error::InvalidHandle);
     bad("nvnCommandBufferCopyCommands", {{f.kBuffer, ~u64{}, f.kHandles}}, Error::InvalidMemory);
     bad("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 6, 256, 250, 8, f.kData}}, Error::InvalidMemory);
