@@ -191,6 +191,11 @@ bind controls whether the next draw uses the stored slope, units and clamp.
 [NVN units](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L695-L714)
 become twice that value in the raster state. Slope and clamp pass through unchanged.
 
+The depth range changes only the viewport's two depth endpoints. Depth bounds
+persist independently of depth/stencil binds. A color-only draw ignores bounds
+without resetting them. With a depth target and bounds enabled, `DrawTexture`
+cannot use a blit because it would bypass the stored depth test.
+
 Active vertex attributes keep their original locations, even across holes.
 Each referenced stream needs a layout and buffer. A zero divisor selects per-vertex fetch.
 Direct bindings retain the mapping. Virtual ones resolve at each submission. The renderer

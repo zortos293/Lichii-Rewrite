@@ -113,6 +113,12 @@ queue, renderer, CPU callback bridge or direct guest driver command decoder runs
 
 ## Draw state
 
+`SetDepthRange` and `SetDepthRanges(0, 1, …)` record two floats by value. Either
+endpoint can be larger, but both must be in [0, 1]. Other slots and counts fail
+recording. `SetDepthBounds` takes an ordered interval when enabled.
+[Command costs](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1705-L1798)
+are 28 bytes for either range setter and 16 or 4 bytes to enable or disable bounds.
+
 `DrawElements` and `DrawElementsBaseVertex` take a 64-bit index address on both ABIs.
 The [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2371-L2380)
 are 24 and 48 command bytes respectively, even with a base of zero. The plain record

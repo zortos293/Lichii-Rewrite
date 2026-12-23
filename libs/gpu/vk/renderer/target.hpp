@@ -39,7 +39,8 @@ public:
     Target& operator=(const Target&) = delete;
     ~Target();
 
-    void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage);
+    void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage,
+                std::optional<std::array<f32, 2>> stencil_bounds = {});
     void CreateNullSample(VkCommandBuffer commands);
     void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
                 std::optional<BufferRows> source = {});
@@ -64,6 +65,7 @@ private:
     Device& device_;
     BufferRange storage_{};
     std::optional<ImageTransfer> transfer_;
+    std::optional<std::array<f32, 2>> stencil_bounds_;
     std::array<VkBufferImageCopy, 2> copies_{};
     u32 copy_count_{1};
     VkImage image_{};

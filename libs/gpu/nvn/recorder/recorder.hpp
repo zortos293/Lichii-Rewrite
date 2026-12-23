@@ -229,6 +229,12 @@ struct SetStencil {
 struct BindDepthStencil {
     DepthStencil state;
 };
+struct SetViewportDepthRange {
+    std::array<f32, 2> range;
+};
+struct SetDepthBounds {
+    std::optional<std::array<f32, 2>> bounds;
+};
 struct BindAttributes {
     std::vector<Attribute> attributes;
 };
@@ -275,7 +281,7 @@ using Command =
                  BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements,
                  DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart, ResetSamples,
                  Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable, SetRenderCondition,
-                 ClearTexture, ClearBuffer>;
+                 ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds>;
 
 enum class Error {
     UnknownFunction,

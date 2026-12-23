@@ -72,6 +72,7 @@ struct Trace final : Renderer {
     std::vector<Topology> topologies;
     std::vector<std::optional<IndexBuffer>> indices;
     std::vector<DepthStencil> depth_states;
+    std::vector<Viewport> viewports;
     std::vector<std::vector<Binding>> bindings;
     std::vector<ShaderHash> hashes;
 
@@ -95,6 +96,7 @@ struct Trace final : Renderer {
         topologies.push_back(call.topology);
         indices.push_back(state.indices);
         depth_states.push_back(state.depth_stencil);
+        viewports.insert(viewports.end(), state.viewports.begin(), state.viewports.end());
         bindings.emplace_back(state.bindings.resources.begin(), state.bindings.resources.end());
     }
     void Dispatch(const DispatchState& state) override {
@@ -435,6 +437,96 @@ TEST_CASE("Per-face stencil values survive copied commands, rebinds and submissi
         CHECK(draw.back.reference == 0x3f);
         CHECK(draw.back.write_mask == 0xff);
     }
+}
+
+TEST_CASE("Depth ranges and bounds survive copied lists, state binds and a failed submission") {
+    Fixture f;
+    auto depth = kDepth;
+    depth.format = Format::D32Float;
+    const Inputs inputs{.graphics = kGraphics, .depth = Pinned<ImageView>{depth, f.resources.pool}};
+    f.Cmd("BeginRecording");
+    REQUIRE(f.memory.Write(f.kData, std::array{0.75f, 0.25f}));
+    f.Cmd("SetDepthRanges", 0, 1, f.kData);
+    f.Run("nvnCommandBufferSetDepthBounds", {{f.kCb, 1}, {0.375f, 0.625f}});
+    const auto source = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(source, true);
+    f.Cmd("SetViewport", 1, 2, 7, 6);
+    f.Cmd("SetScissor", 2, 3, 5, 4);
+    REQUIRE(f.memory.Write(f.kData, u64{0x88888c409}));
+    f.Cmd("BindDepthStencilState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto initial = f.End();
+    f.Release(source);
+    f.Send(kA, {initial}, {.graphics = kGraphics});
+
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetDepthRange", {{f.kCb}, {0.f, 1.f}});
+    f.Cmd("SetDepthBounds", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{f.End()}));
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Run("nvnCommandBufferSetDepthRange", {{f.kCb}, {0.125f, 1.f}});
+    f.Cmd("SetDepthBounds", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, inputs);
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& states = f.renderer.depth_states;
+    REQUIRE(states.size() == 3);
+    CHECK_FALSE(states[0].depth_bounds);
+    CHECK(states[1].depth_bounds == std::array{0.375f, 0.625f});
+    CHECK(states[1].depth_test == Compare::Less);
+    CHECK_FALSE(states[2].depth_bounds);
+    REQUIRE(f.renderer.viewports.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& v = f.renderer.viewports[i];
+        CHECK(v.x == 1);
+        CHECK(v.y == 2);
+        CHECK(v.width == 7);
+        CHECK(v.height == 6);
+        REQUIRE(v.scissor);
+        CHECK(v.scissor->x == 2);
+        CHECK(v.scissor->y == 3);
+        CHECK(v.scissor->width == 5);
+        CHECK(v.scissor->height == 4);
+        CHECK(v.min_depth == (i == 2 ? 0.125f : 0.75f));
+        CHECK(v.max_depth == (i == 2 ? 1.f : 0.25f));
+    }
+}
+
+TEST_CASE("DrawTexture cannot blit past active depth bounds") {
+    Fixture f;
+    auto depth = kDepth;
+    depth.format = Format::D32Float;
+    const ImageView color{{PoolId{9}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    const Inputs inputs{.depth = Pinned<ImageView>{depth, f.resources.pool},
+                        .color = Pinned<ColorTarget>{{color}, f.resources.pool},
+                        .upper_left = true};
+    REQUIRE(f.memory.Write(f.kData, std::array{0.f, 0.f, 8.f, 8.f}));
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetDepthBounds", {{f.kCb, 1}, {0.25f, 0.75f}});
+    f.Cmd("DrawTexture", 789, f.kData, f.kData);
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, inputs);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::InvalidCommand);
+    CHECK(f.resources.lookups == 0);
+}
+
+TEST_CASE("Unrepresentable depth commands fail before changing the list") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    const auto reject = [&](std::string_view name, Frame<u64> frame, Error error = Error::Unsupported) {
+        const auto result = f.recorder.Invoke(name, frame);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == error);
+    };
+    reject("nvnCommandBufferSetDepthRanges", {{f.kCb, 1, 1, f.kData}});
+    reject("nvnCommandBufferSetDepthRanges", {{f.kCb, 0, 2, f.kData}});
+    reject("nvnCommandBufferSetDepthRanges", {{f.kCb, 0, 1, 0x4ffc}}, Error::InvalidMemory);
+    reject("nvnCommandBufferSetDepthRange", {{f.kCb}, {-1.f, 1.f}});
+    reject("nvnCommandBufferSetDepthBounds", {{f.kCb, 1}, {1.f, 0.f}});
+    CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
 }
 
 TEST_CASE("Depth and stencil writes advance the attachment generation but read-only draws do not") {

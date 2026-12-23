@@ -92,6 +92,24 @@ TEST_CASE("Stencil charges each selected face and raster setters retain their op
     CHECK(offset.clamp == .125f);
 }
 
+TEST_CASE("A32 depth range and bounds commands charge by slot and enable") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetDepthRange", {{f.kBuffer}, {1.f, 0.f}});
+    f.Counts(28, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array{0.25f, 0.75f}));
+    f.Cmd("SetDepthRanges", 0, 1, f.kData);
+    f.Counts(56, 16);
+    f.Run("nvnCommandBufferSetDepthBounds", {{f.kBuffer, 1}, {0.5f, 0.5f}});
+    f.Counts(72, 16);
+    f.Cmd("SetDepthBounds", 0);
+    f.Counts(76, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 4);
+}
+
 TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
     Fixture<> f;
     f.Init();

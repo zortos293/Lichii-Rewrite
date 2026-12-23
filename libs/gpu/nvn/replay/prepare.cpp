@@ -504,6 +504,22 @@ struct Builder {
         return {};
     }
 
+    Status Record(const SetViewportDepthRange& command) {
+        for (auto* view : {&queue.viewport, &state.viewport}) {
+            if (!*view) {
+                view->emplace();
+            }
+            (*view)->min_depth = command.range[0];
+            (*view)->max_depth = command.range[1];
+        }
+        return {};
+    }
+
+    Status Record(const SetDepthBounds& command) {
+        queue.depth_bounds = command.bounds;
+        return {};
+    }
+
     Status Record(const BindDepthStencil& bind) {
         queue.depth_stencil = bind.state;
         return {};
@@ -656,6 +672,7 @@ struct Builder {
             draw.depth_stencil = queue.depth_stencil;
             queue.front.Apply(draw.depth_stencil.front);
             queue.back.Apply(draw.depth_stencil.back);
+            draw.depth_stencil.depth_bounds = queue.depth_bounds;
             if (depth->format != Format::D24UnormS8Uint && depth->format != Format::D32FloatS8Uint) {
                 draw.depth_stencil.stencil_test = false;
             }
@@ -934,7 +951,7 @@ struct Builder {
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||
-                             queue.depth_stencil.stencil_test))) {
+                             queue.depth_stencil.stencil_test || queue.depth_bounds))) {
             return UnsupportedTextureDraw();
         }
         if (state.viewport && state.viewport->scissor) {

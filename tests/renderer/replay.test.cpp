@@ -710,6 +710,94 @@ TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
     }
 }
 
+TEST_CASE("Depth bounds use stored D32F after earlier writes and count only passing samples") {
+    constexpr u64 depth_offset = kTarget + kHeight * kPitch;
+    Fixture f;
+    constexpr std::array initial{0.f, 0.25f, 0.75f, 1.f};
+    REQUIRE(f.gpu->WillWrite({kBase + depth_offset, kHeight * kPitch}));
+    for (u32 y = 0; y < kHeight; ++y) {
+        for (u32 x = 0; x < kWidth; ++x) {
+            REQUIRE(f.arena->Write(kBase + depth_offset + y * kPitch + x * 4, initial[x % 4]));
+        }
+    }
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    const Program program{ProgramKey{1}, {}};
+    RegisterTriangle(*f.gpu, program, sizeof(push), 0.125f);
+    const auto color = f.Image(Format::Rgba8Unorm);
+    const auto depth = f.Image(Format::D32Float, depth_offset);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetViewport", {{kCb, 0, 0, kWidth, kHeight}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 4, 0, 1, kHeight}});
+    f.Invoke("nvnCommandBufferSetDepthRange", {{kCb}, {0.5f, 0.5f}});
+    REQUIRE(f.memory.Write(kData, u64{0x88888c40a}));
+    f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 2, 0, kWidth - 2, kHeight}});
+    f.Invoke("nvnCommandBufferSetDepthBounds", {{kCb, 1}, {0.25f, 0.75f}});
+    REQUIRE(f.memory.Write(kData, u64{0x88888c409}));
+    f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+    REQUIRE(f.memory.Write(kData, std::array{0.f, 1.f}));
+    f.Invoke("nvnCommandBufferSetDepthRanges", {{kCb, 0, 1, kData}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    f.Invoke("nvnCommandBufferSetDepthBounds", {{kCb, 0}, {0.5f, 1.f}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 3, 0, 1, kHeight}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    const auto sent =
+        f.Send({.graphics = nvn::Pipeline{program, {}, std::as_bytes(std::span{push}), sizeof(push)},
+                .depth = depth,
+                .color = nvn::Pinned<ColorTarget>{{color.value}, color.owner}});
+    REQUIRE(f.replay->Pump() == 1);
+    f.Retire(sent);
+    u64 samples{};
+    for (u32 y = 0; y < kHeight; ++y) {
+        for (u32 x = 0; x < kPitch / 4; ++x) {
+            CAPTURE(x, y);
+            const auto offset = y * kPitch + x * 4;
+            const bool written = x == 4 && Red(x, y);
+            const auto stored = written ? 0.5f : x < kWidth ? initial[x % 4] : 0.f;
+            const bool bounded = Red(x, y) && stored >= 0.25f && stored <= 0.75f;
+            const bool unbounded = x == 3 && Red(x, y);
+            samples += u64{written} + u64{bounded} + u64{unbounded};
+            REQUIRE(f.arena->Read<u32>(kBase + kTarget + offset) ==
+                    ((bounded || unbounded) ? 0xff0000ffu : 0u));
+            REQUIRE(f.arena->Read<f32>(kBase + depth_offset + offset) == stored);
+        }
+    }
+    CHECK(f.gpu->SamplesPassed(kProducer) == samples);
+    CHECK(std::ranges::count(f.writes, depth_offset, &BufferRange::offset) == 1);
+}
+
+TEST_CASE("The depth bounds fallback rejects writes, stencil and multisampling") {
+    Fixture f;
+    if (f.device->Caps().features.depthBounds) {
+        SKIP("native depth bounds");
+    }
+    const Program program{ProgramKey{1}, {}};
+    RegisterTriangle(*f.gpu, program, 0, 0.125f);
+    const std::array views{Viewport{0, 0, kWidth, kHeight, 0, 1, {}}};
+    const auto color = f.Image(Format::Rgba8Unorm);
+    const std::array colors{std::optional{ColorTarget{color.value}}};
+    DrawState state{.submission = {},
+                    .bindings = {program, {}, {}},
+                    .colors = colors,
+                    .depth = f.Image(Format::D32Float, kTarget + kHeight * kPitch).value,
+                    .viewports = views};
+    state.depth_stencil.depth_bounds = std::array{0.f, 1.f};
+    SECTION("depth writes") {
+        state.depth_stencil.depth_write = true;
+    }
+    SECTION("stencil") {
+        state.depth_stencil.stencil_test = true;
+    }
+    SECTION("multiple samples") {
+        state.depth->samples = 4;
+    }
+    f.gpu->Draw(state, {Topology::Triangles, Direct{3}});
+    REQUIRE(f.gpu->Failure());
+    CHECK(f.gpu->Failure()->operation == "depth bounds");
+}
+
 constexpr u64 Constant(u32 reg, u64 bank, u64 word) {
     return 0x4c98078000070000 | bank << 34 | word << 20 | reg;
 }

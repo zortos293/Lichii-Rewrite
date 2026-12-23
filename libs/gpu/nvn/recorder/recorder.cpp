@@ -162,6 +162,12 @@ Cost Count(const SetSampleMask&) {
 Cost Count(const SetStencil& set) {
     return {4u * static_cast<u32>(std::popcount(set.faces))};
 }
+Cost Count(const SetViewportDepthRange&) {
+    return {28};
+}
+Cost Count(const SetDepthBounds& command) {
+    return {command.bounds ? 16u : 4u};
+}
 Cost Count(const BindDepthStencil&) {
     return {8};
 }
