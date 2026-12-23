@@ -140,7 +140,9 @@ struct Builder {
                 auto evaluation = (*queue.stages)[kEvaluationStage];
                 if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
                     state.color->image.format != Format::Rgba8Unorm ||
-                    (state.depth && state.depth->format != Format::D32Float) || !state.viewport) {
+                    (state.depth && state.depth->format != Format::D32Float &&
+                     state.depth->format != Format::D24UnormS8Uint) ||
+                    !state.viewport) {
                     return std::unexpected(MissingResource);
                 }
                 if (inputs.upper_left) {
@@ -498,6 +500,17 @@ struct Builder {
 
     Status Record(const BindColor& bind) {
         queue.blend = bind.blend;
+        queue.fragment.alpha_test = bind.alpha_test;
+        return {};
+    }
+
+    Status Record(const SetAlphaRef& command) {
+        queue.fragment.alpha_reference = command.reference;
+        return {};
+    }
+
+    Status Record(const SetBlendColor& command) {
+        queue.fragment.blend_constant = command.rgba;
         return {};
     }
 
@@ -531,6 +544,55 @@ struct Builder {
         queue.raster.polygon = bind.polygon;
         queue.raster.cull = bind.cull;
         queue.raster.clockwise = bind.clockwise;
+        queue.offset_enabled = bind.offset;
+        return {};
+    }
+
+    Status Record(const SetPolygonOffsetClamp& set) {
+        queue.offset = set;
+        return {};
+    }
+
+    Status Record(const SetSampleMask& set) {
+        queue.raster.sample_mask = set.mask;
+        return {};
+    }
+
+    Status Record(const SetStencil& set) {
+        const auto update = [&](StencilValues& face) {
+            switch (set.field) {
+            case SetStencil::Field::CompareMask:
+                face.compare_mask = set.value;
+                break;
+            case SetStencil::Field::WriteMask:
+                face.write_mask = set.value;
+                break;
+            case SetStencil::Field::Reference:
+                face.reference = set.value;
+                break;
+            }
+        };
+        if (set.faces & 1) {
+            update(queue.front);
+        }
+        if (set.faces & 2) {
+            update(queue.back);
+        }
+        return {};
+    }
+
+    Status Record(SetConservative command) {
+        queue.raster.conservative = command.enabled;
+        return {};
+    }
+
+    Status Record(SetDilation command) {
+        queue.raster.dilation = command.dilation;
+        return {};
+    }
+
+    Status Record(SetSubpixelBias command) {
+        queue.raster.subpixel_bias = command.bias;
         return {};
     }
 
@@ -680,7 +742,7 @@ struct Builder {
         const bool evaluation = queue.stages && (*queue.stages)[kEvaluationStage];
         if (patch != evaluation ||
             (patch && (!queue.patch.points || queue.feedback_stride || queue.feedback || draw.byte_count ||
-                       queue.raster.conservative || !std::holds_alternative<Direct>(draw.call.arguments) ||
+                       !std::holds_alternative<Direct>(draw.call.arguments) ||
                        (draw.indices && draw.indices->restart)))) {
             return std::unexpected(InvalidCommand);
         }
@@ -707,16 +769,36 @@ struct Builder {
                 color->alpha = queue.equations->alpha;
             }
         }
+        draw.fragment = queue.fragment;
         draw.raster = queue.raster;
+        const auto* direct = std::get_if<Direct>(&draw.call.arguments);
+        if ((!draw.raster.conservative && draw.raster.subpixel_bias != SubpixelBias{}) ||
+            (draw.raster.conservative &&
+             (draw.call.topology != Topology::Triangles || draw.indices || draw.feedback || draw.byte_count ||
+              !direct || direct->count % 3 || direct->instances != 1 || direct->first_instance))) {
+            Unimplemented("nvnCommandBufferDraw conservative raster");
+            return std::unexpected(InvalidCommand);
+        }
         if (queue.multisample.samples > 1 || (draw.state.color && draw.state.color->image.samples != 1)) {
             Unimplemented("nvnCommandBufferDraw multisample");
             return std::unexpected(InvalidCommand);
+        }
+        if (queue.offset_enabled) {
+            draw.raster.slope_factor = queue.offset.factor;
+            draw.raster.depth_bias = 2 * queue.offset.units;
+            draw.raster.bias_clamp = queue.offset.clamp;
         }
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
         if (const auto& depth = draw.state.depth) {
+            if (queue.depth_bounds && depth->format == Format::D24UnormS8Uint) {
+                Unimplemented("nvnCommandBufferDraw D24S8 depth bounds");
+                return std::unexpected(InvalidCommand);
+            }
             draw.depth_stencil = queue.depth_stencil;
+            queue.front.Apply(draw.depth_stencil.front);
+            queue.back.Apply(draw.depth_stencil.back);
             draw.depth_stencil.depth_bounds = queue.depth_bounds;
             if (depth->format != Format::D24UnormS8Uint && depth->format != Format::D32FloatS8Uint) {
                 draw.depth_stencil.stencil_test = false;
@@ -996,7 +1078,9 @@ struct Builder {
         if (x0 >= x1 || y0 >= y1) {
             return {};
         }
-        if (!inputs.upper_left || queue.raster.discard || queue.blend.value_or(color.blend) ||
+        if (!inputs.upper_left || queue.raster.discard || !(queue.raster.sample_mask & 1) ||
+            queue.raster.conservative || queue.raster.subpixel_bias != SubpixelBias{} ||
+            queue.fragment.alpha_test != Compare::Always || queue.blend.value_or(color.blend) ||
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -64,6 +65,31 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Stencil charges each selected face and raster setters retain their operands") {
+    Fixture<> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetStencilValueMask", 3, 0x1ff);
+    f.Cmd("SetStencilMask", 1, 0x130);
+    f.Cmd("SetStencilRef", 2, 0x13f);
+    f.Cmd("SetStencilRef", 0, 0x80);
+    f.Counts(16, 16);
+    f.Cmd("SetSampleMask", 0xfffffffe);
+    f.Run("nvnCommandBufferSetPolygonOffsetClamp", {{f.kBuffer}, {-2.f, 3.f, .125f}});
+    f.Counts(16 + 16 + 24, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 6);
+    CHECK(std::get<SetStencil>((*list)[0]).value == 0xff);
+    CHECK(std::get<SetStencil>((*list)[1]).value == 0x30);
+    CHECK(std::get<SetStencil>((*list)[2]).value == 0x3f);
+    CHECK(std::get<SetSampleMask>((*list)[4]).mask == 0xfffffffe);
+    const auto& offset = std::get<SetPolygonOffsetClamp>(list->back());
+    CHECK(offset.factor == -2);
+    CHECK(offset.units == 3);
+    CHECK(offset.clamp == .125f);
+}
+
 TEST_CASE("A32 depth range and bounds commands charge by slot and enable") {
     Fixture<u32> f;
     f.Init();
@@ -80,6 +106,48 @@ TEST_CASE("A32 depth range and bounds commands charge by slot and enable") {
     const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
     REQUIRE(records);
     REQUIRE(records->size() == 4);
+}
+
+template <class Word>
+void ConservativeCommands() {
+    Fixture<Word> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetConservativeRasterEnable", 1);
+    f.Counts(24, 16);
+    f.Cmd("SetSubpixelPrecisionBias", 8, 2);
+    f.Counts(152, 16);
+    constexpr std::array values{
+        -1.f, std::numeric_limits<f32>::quiet_NaN(), 0.f, .001f, .25f, .25001f, .5f, .50001f, 5.f};
+    using enum Dilation;
+    constexpr std::array expected{None,
+                                  None,
+                                  None,
+                                  QuarterPixel,
+                                  QuarterPixel,
+                                  HalfPixel,
+                                  HalfPixel,
+                                  ThreeQuarterPixel,
+                                  ThreeQuarterPixel};
+    for (auto value : values) {
+        f.Run("nvnCommandBufferSetConservativeRasterDilate", {{f.kBuffer}, {value}});
+    }
+    f.Cmd("SetConservativeRasterEnable", 0);
+    f.Counts(152 + 24 * (values.size() + 1), 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == values.size() + 3);
+    CHECK(std::get<SetConservative>(list->front()).enabled);
+    CHECK((std::get<SetSubpixelBias>(list->at(1)).bias == SubpixelBias{8, 2}));
+    for (size_t i = 0; i < values.size(); ++i) {
+        CHECK(std::get<SetDilation>(list->at(i + 2)).dilation == expected[i]);
+    }
+    CHECK_FALSE(std::get<SetConservative>(list->back()).enabled);
+}
+
+TEST_CASE("Both guest ABIs quantize dilation and charge independent precision and enable commands") {
+    ConservativeCommands<u32>();
+    ConservativeCommands<u64>();
 }
 
 TEST_CASE("A32 depth visibility adds no guest command or control bytes") {
@@ -217,6 +285,22 @@ TEST_CASE("The coverage table is quantized at bind, removable and inactive witho
     const std::array<u8, 16> expected{0, 0, 1, 8, 16, 16};
     CHECK(std::get<BindCoverage>(list->front()).values == expected);
     CHECK_FALSE(std::get<BindCoverage>(list->back()).values);
+}
+
+TEST_CASE("A32 records blend color and alpha reference at independent command costs") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    const auto bad =
+        f.recorder.Invoke("nvnCommandBufferSetBlendColor", Frame<u32>{{f.kBuffer, f.kBase + 0x4000 - 15}});
+    REQUIRE_FALSE(bad);
+    CHECK(bad.error() == Error::InvalidMemory);
+    f.Counts(0, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array{0.25f, 0.5f, 0.75f, 1.f}));
+    f.Cmd("SetBlendColor", f.kData);
+    f.Counts(20, 16);
+    f.Run("nvnCommandBufferSetAlphaRef", {{f.kBuffer}, {0.125f}});
+    f.Counts(28, 16);
 }
 
 TEST_CASE("State binds preflight whole objects and arrays before charging Switch command bytes") {
@@ -1052,6 +1136,7 @@ TEST_CASE("Failed NVN resolution, unsupported adapters and bad guest ranges stop
     bad("nvnCommandBufferAddControlMemory", {{f.kBuffer, ~u64{}, 1}}, Error::InvalidMemory);
     f.Cmd("BeginRecording");
     bad("nvnCommandBufferBeginRecording", frame, Error::InvalidState);
+    bad("nvnCommandBufferSetStencilRef", {{f.kBuffer, 4, 7}}, Error::Unsupported);
     for (auto mode : {2u, ~0u}) {
         bad("nvnCommandBufferSetProvokingVertexMode", {{f.kBuffer, mode}}, Error::Unsupported);
     }

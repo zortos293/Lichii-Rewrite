@@ -224,6 +224,13 @@ struct BindBlend {
 };
 struct BindColor {
     bool blend;
+    Compare alpha_test;
+};
+struct SetAlphaRef {
+    f32 reference;
+};
+struct SetBlendColor {
+    std::array<f32, 4> rgba;
 };
 struct BindChannelMask {
     u8 mask;
@@ -246,6 +253,18 @@ struct BindPolygon {
     PolygonMode polygon;
     Cull cull;
     bool clockwise;
+    bool offset;
+};
+struct SetPolygonOffsetClamp {
+    f32 factor, units, clamp;
+};
+struct SetSampleMask {
+    u32 mask;
+};
+struct SetStencil {
+    enum class Field { CompareMask, WriteMask, Reference };
+    Field field;
+    u8 faces, value;
 };
 struct BindDepthStencil {
     DepthStencil state;
@@ -255,6 +274,15 @@ struct SetViewportDepthRange {
 };
 struct SetDepthBounds {
     std::optional<std::array<f32, 2>> bounds;
+};
+struct SetConservative {
+    bool enabled;
+};
+struct SetDilation {
+    Dilation dilation;
+};
+struct SetSubpixelBias {
+    SubpixelBias bias;
 };
 struct BindAttributes {
     std::vector<Attribute> attributes;
@@ -302,7 +330,8 @@ using Command = std::variant<
     SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
     SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
     SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle,
-    ResolveDepthBuffer, SetPatchSize, SetInnerLevels, SetOuterLevels>;
+    ResolveDepthBuffer, SetPolygonOffsetClamp, SetSampleMask, SetStencil, SetAlphaRef, SetBlendColor,
+    SetConservative, SetDilation, SetSubpixelBias, SetPatchSize, SetInnerLevels, SetOuterLevels>;
 
 enum class Error {
     UnknownFunction,

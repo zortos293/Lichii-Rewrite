@@ -137,6 +137,9 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
             }
             current.bindings = bindings(programs.graphics, draw->bindings);
             current.raster = draw->raster;
+            current.alpha_test = draw->fragment.alpha_test;
+            current.alpha_reference = draw->fragment.alpha_reference;
+            current.blend_constant = draw->fragment.blend_constant;
             current.depth_stencil = draw->depth_stencil;
             current.attributes = draw->attributes;
             for (auto& stream : draw->streams) {

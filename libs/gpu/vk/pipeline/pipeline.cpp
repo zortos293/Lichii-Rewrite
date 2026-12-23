@@ -335,6 +335,9 @@ struct Pipelines::Cache {
         auto result = std::make_unique<Product>(device);
         if (key.fragment) {
             pipeline::CheckVertexInputs(key.first->words, key.state.inputs);
+            if (key.state.alpha_test != Compare::Always) {
+                pipeline::CheckAlphaTest(key.fragment->words, key.push_bytes);
+            }
         }
         pipeline::CheckFormats(device, key.state);
         const PipelineShader* control{};
@@ -373,10 +376,17 @@ struct Pipelines::Cache {
         } else if (key.fragment) {
             std::array<VkPipelineShaderStageCreateInfo, 4> stages;
             std::size_t count{};
+            const u32 comparison = std::to_underlying(key.state.alpha_test);
+            constexpr VkSpecializationMapEntry entry{pipeline::kAlphaSpecId, 0, sizeof(comparison)};
+            const VkSpecializationInfo alpha{1, &entry, sizeof(comparison), &comparison};
             const auto* fragment = key.state.discard ? nullptr : key.fragment;
             for (const auto* shader : {key.first, control, key.evaluation, fragment}) {
                 if (shader) {
-                    stages[count++] = StageInfo(*shader);
+                    auto& stage = stages[count++];
+                    stage = StageInfo(*shader);
+                    if (shader == fragment && key.state.alpha_test != Compare::Always) {
+                        stage.pSpecializationInfo = &alpha;
+                    }
                 }
             }
             result->pipeline = pipeline::CreateGraphics(device, driver, result->layout, key.state,

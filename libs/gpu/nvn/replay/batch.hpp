@@ -18,6 +18,22 @@ struct PatchState {
     std::array<f32, 4> outer{1, 1, 1, 1};
 };
 
+struct FragmentState {
+    Compare alpha_test{Compare::Always};
+    f32 alpha_reference{};
+    std::array<f32, 4> blend_constant{};
+};
+
+struct StencilValues {
+    u8 compare_mask{0xff}, write_mask{0xff}, reference{};
+
+    void Apply(StencilFace& face) const {
+        face.compare_mask = compare_mask;
+        face.write_mask = write_mask;
+        face.reference = reference;
+    }
+};
+
 struct QueueState {
     bool initial_upper_left{};
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
@@ -33,11 +49,15 @@ struct QueueState {
     u32 row_stride{}, image_stride{};
     std::optional<BindBlend> equations;
     std::optional<bool> blend;
+    FragmentState fragment;
     std::optional<u8> write_mask;
     BindCoverage coverage;
     BindMultisample multisample{};
     std::optional<Pinned<BufferRange>> scratch;
     Raster raster{.provoking_vertex = ProvokingVertex::PreferLast};
+    bool offset_enabled{};
+    SetPolygonOffsetClamp offset{};
+    StencilValues front, back;
     DepthStencil depth_stencil{};
     std::optional<std::array<f32, 2>> depth_bounds;
     std::vector<Attribute> attributes;
@@ -72,6 +92,7 @@ struct Draw {
     std::optional<GraphicsSelection> graphics{};
     std::optional<FeedbackTarget> feedback{};
     std::optional<ReportTarget> byte_count{};
+    FragmentState fragment{};
 };
 
 struct Clear {

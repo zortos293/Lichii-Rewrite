@@ -387,6 +387,41 @@ std::vector<std::byte> Exercise(Device& device, std::span<const std::byte> initi
     return Must(cache->Snapshot());
 }
 
+void CheckAlphaPipelines(Device& device) {
+    auto cache = Must(Pipelines::Open(device));
+    using enum shader::Stage;
+    const auto* vertex = Must(
+        cache->Import(Vertex, *cache->ShaderCaps(Vertex), {{std::begin(kVertex), std::end(kVertex)}, {}}));
+    const auto caps = *cache->ShaderCaps(Fragment);
+    const auto* plain = Must(cache->Import(Fragment, caps, {{std::begin(kRed), std::end(kRed)}, {}}));
+    constexpr std::array<u64, 2> code{0x001fbc00fde007ef, 0xe30000000007000f};
+    std::array<u32, 20> header{0x1462};
+    header[18] = 15;
+    const auto translated = shader::Translate(
+        {shader::GuestIsa::Maxwell, Fragment, std::as_bytes(std::span{code}), header, {}, caps});
+    REQUIRE(translated);
+    const auto* fragment = Must(cache->Import(Fragment, caps, *translated));
+    std::array<std::optional<ColorTarget>, 1> colors{};
+    colors[0].emplace().image.format = Format::Rgba8Unorm;
+    const std::array<std::byte, 128> push{};
+    DrawState draw{.submission = {}, .colors = colors};
+    draw.alpha_test = Compare::Greater;
+    const auto pipeline = [&] { return cache->Graphics(*vertex, *fragment, draw, Topology::Triangles); };
+    REQUIRE_FALSE(pipeline());
+    draw.bindings.push_constants = push;
+    REQUIRE_FALSE(cache->Graphics(*vertex, *plain, draw, Topology::Triangles));
+    draw.alpha_reference = 0.5f;
+    const auto greater = Must(pipeline()).handle;
+    draw.alpha_test = Compare::Always;
+    CHECK(Must(pipeline()).handle != greater);
+    draw.alpha_test = Compare::Greater;
+    draw.alpha_reference = 0.125f;
+    CHECK(Must(pipeline()).handle == greater);
+    draw.blend_constant[0] = 0.75f;
+    CHECK(Must(pipeline()).handle == greater);
+    CHECK(cache->Stats().pipeline_calls == 2);
+}
+
 TEST_CASE("Draws join prewarming and reuse live pipelines, independent of Vulkan cache feedback") {
     std::unique_ptr<xcb_connection_t, decltype(&xcb_disconnect)> connection{xcb_connect(nullptr, nullptr),
                                                                             xcb_disconnect};
@@ -399,6 +434,7 @@ TEST_CASE("Draws join prewarming and reuse live pipelines, independent of Vulkan
     auto open = [&] { return Must(Device::Open(host::XcbSurface{connection.get(), window})); };
     auto device = open();
     REQUIRE(device->Caps().driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE);
+    CheckAlphaPipelines(*device);
     const auto bytes = Exercise(*device, {});
     REQUIRE(bytes.size() >= sizeof(VkPipelineCacheHeaderVersionOne));
     device.reset();

@@ -210,6 +210,20 @@ TEST_CASE("An unsupported recorded clear cannot signal a completed fence") {
     CHECK(f.gpu->Failure()->result == VK_ERROR_FEATURE_NOT_PRESENT);
 }
 
+TEST_CASE("Partial stencil clears cannot overwrite packed depth or unmasked bits") {
+    Fixture f;
+    REQUIRE(f.arena->Write<u32>(kBase + kTarget, 0x123456ab));
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1, 0xff, 0x30}, {1.f}});
+    const auto sent = f.Send({.depth = f.Image(Format::D24UnormS8Uint)});
+    REQUIRE(f.replay->Pump() == 1);
+    CHECK_FALSE(f.gpu->NextCompletion());
+    CHECK_FALSE(f.replay->Finished(sent));
+    REQUIRE(f.gpu->Failure());
+    CHECK(f.gpu->Failure()->result == VK_ERROR_FEATURE_NOT_PRESENT);
+    CHECK(f.arena->Read<u32>(kBase + kTarget) == 0x123456ab);
+}
+
 TEST_CASE("A scissored D32Float clear must cover the full attachment") {
     Fixture f;
     Rect scissor{0, 0, kWidth, kHeight};
@@ -556,6 +570,107 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
     }
 }
 
+TEST_CASE("D24S8 clears and stencil-only draws preserve the other aspect and row padding") {
+    constexpr u64 depth_offset = kTarget + kHeight * kPitch;
+    Fixture f{[&](u64 address, u64) -> std::expected<nvn::Pinned<ImageView>, nvn::Error> {
+        return address == kTarget ? f.Image(Format::Rgba8Unorm)
+                                  : f.Image(Format::D24UnormS8Uint, depth_offset);
+    }};
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    const Program program{ProgramKey{1}, {}};
+    RegisterTriangle(*f.gpu, program, sizeof(push), 0.5f);
+    const auto submit = [&] {
+        const auto sent =
+            f.Send({.graphics = nvn::Pipeline{program, {}, std::as_bytes(std::span{push}), sizeof(push)}});
+        REQUIRE(f.replay->Pump() == 1);
+        f.Retire(sent);
+    };
+    const auto check = [&](u32 depth, u32 outside, u32 inside) {
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kPitch / 4; ++x) {
+                CAPTURE(x, y, depth);
+                const auto stencil = Red(x, y) ? inside : outside;
+                const auto word = x < kWidth ? (depth << 8) | stencil : 0u;
+                REQUIRE(f.arena->Read<u32>(kBase + depth_offset + y * kPitch + x * 4) == word);
+            }
+        }
+    };
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    REQUIRE(f.memory.Write(kData, kTarget));
+    f.Invoke("nvnCommandBufferSetRenderTargets", {{kCb, 1, kData, 0, depth_offset}});
+    f.Invoke("nvnCommandBufferSetViewport", {{kCb, 0, 0, kWidth, kHeight}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1, 0x0f, 0xff}, {1.f}});
+    submit();
+    check(0xffffff, 0x0f, 0x0f);
+
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    constexpr u64 kReplace = 0x88888c44c | (2ull << 23) | (2ull << 35);
+    REQUIRE(f.memory.Write(kData, kReplace));
+    f.Invoke("nvnCommandBufferSetStencilMask", {{kCb, 3, 0x30}});
+    f.Invoke("nvnCommandBufferSetStencilRef", {{kCb, 3, 0xff}});
+    f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 2, 0, kWidth - 2, kHeight}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    submit();
+    check(0xffffff, 0x0f, 0x3f);
+
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 0, 0, kWidth, kHeight}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1}, {0.5f}});
+    submit();
+    check(0x800000, 0x0f, 0x3f);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 0, 0x2d, 0xff}});
+    submit();
+    check(0x800000, 0x2d, 0x2d);
+}
+
+TEST_CASE("D24S8 sample zero and polygon offset units control stored depth across rebinds") {
+    Fixture f;
+    constexpr u64 depth_offset = kTarget + kHeight * kPitch;
+    const Program program{ProgramKey{1}, {}};
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    RegisterTriangle(*f.gpu, program, sizeof(push), .5f);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetViewport", {{kCb, 0, 0, kWidth, kHeight}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1, 0x71, 0xff}, {0.f}});
+    REQUIRE(f.memory.Write(kData, u64{0x88888c40a}));
+    f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+    f.Invoke("nvnCommandBufferSetPolygonOffsetClamp", {{kCb}, {0, 0x1p21f, 0}});
+    f.Invoke("nvnCommandBufferSetScissor", {{kCb, 2, 0, kWidth - 2, kHeight}});
+    const auto draw = [&](u32 polygon, u32 expected) {
+        REQUIRE(f.memory.Write(kData, polygon));
+        f.Invoke("nvnCommandBufferBindPolygonState", {{kCb, kData}});
+        f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+        const auto color = f.Image(Format::Rgba8Unorm);
+        const auto sent =
+            f.Send({.graphics = nvn::Pipeline{program, {}, std::as_bytes(std::span{push}), sizeof(push)},
+                    .depth = f.Image(Format::D24UnormS8Uint, depth_offset),
+                    .color = nvn::Pinned<ColorTarget>{{color.value}, color.owner}});
+        REQUIRE(f.replay->Pump() == 1);
+        f.Retire(sent);
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kWidth; ++x) {
+                CAPTURE(x, y, polygon, expected);
+                const auto word = (Red(x, y) ? expected << 8 : 0u) | 0x71;
+                REQUIRE(f.arena->Read<u32>(kBase + depth_offset + y * kPitch + x * 4) == word);
+            }
+        }
+    };
+    f.Invoke("nvnCommandBufferSetSampleMask", {{kCb, 0xfffe}});
+    draw(0x94, 0);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetSampleMask", {{kCb, 1}});
+    draw(0x34, 0x800000);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    draw(0x94, 0xc00000);
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetPolygonOffsetClamp", {{kCb}, {0, 0x1p22f, .05f}});
+    draw(0x94, 0x8ccccc);
+}
+
 TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
     constexpr u64 depth_offset = kTarget + kHeight * kPitch;
     Fixture f{[&](u64 address, u64 view) -> std::expected<nvn::Pinned<ImageView>, nvn::Error> {
@@ -670,6 +785,36 @@ TEST_CASE("Depth bounds use stored D32F after earlier writes and count only pass
     CHECK(std::ranges::count(f.writes, depth_offset, &BufferRange::offset) == 1);
 }
 
+TEST_CASE("Packed depth bounds fail submission without poisoning the next D24S8 draw") {
+    Fixture f;
+    const Program program{ProgramKey{1}, {}};
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    RegisterTriangle(*f.gpu, program, sizeof(push), 0.5f);
+    const auto color = f.Image(Format::Rgba8Unorm);
+    const nvn::Inputs inputs{.graphics =
+                                 nvn::Pipeline{program, {}, std::as_bytes(std::span{push}), sizeof(push)},
+                             .depth = f.Image(Format::D24UnormS8Uint, kTarget + kHeight * kPitch),
+                             .color = nvn::Pinned<ColorTarget>{{color.value}, color.owner},
+                             .viewport = Viewport{0, 0, kWidth, kHeight, 0, 1, {}}};
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferSetDepthBounds", {{kCb, 1}, {0.25f, 0.75f}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    const std::array lists{nvn::Handle{f.Invoke("nvnCommandBufferEndRecording", {{kCb}})}};
+    const auto rejected = f.replay->Submit(kProducer, f.recorder, lists, inputs);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error() == nvn::ReplayError::InvalidCommand);
+    CHECK(f.replay->Pump() == 0);
+    CHECK_FALSE(f.gpu->Failure());
+
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+    const auto sent = f.Send(inputs);
+    REQUIRE(f.replay->Pump() == 1);
+    f.Retire(sent);
+    CHECK(f.arena->Read<u32>(kBase + kTarget) == 0xff0000ffu);
+}
+
 TEST_CASE("The depth bounds fallback rejects writes, stencil and multisampling") {
     Fixture f;
     if (f.device->Caps().features.depthBounds) {
@@ -691,6 +836,9 @@ TEST_CASE("The depth bounds fallback rejects writes, stencil and multisampling")
     }
     SECTION("stencil") {
         state.depth_stencil.stencil_test = true;
+    }
+    SECTION("a guest stencil plane cannot store the private bounds mask") {
+        state.depth->format = Format::D24UnormS8Uint;
     }
     SECTION("multiple samples") {
         state.depth->samples = 4;
