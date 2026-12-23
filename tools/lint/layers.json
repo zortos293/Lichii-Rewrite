@@ -25,8 +25,10 @@
     "gpu/shader": ["gpu/shader"],
     "gpu/memory": ["cpu/fault"],
     "gpu/media": ["gpu", "gpu/memory"],
-    "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host"],
+    "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host", "host/window/native"],
     "host": ["host/*"],
+    "host/window": ["host/window/native", "session"],
+    "host/window/native": [],
     "debug": ["session", "settings"],
     "mods": ["settings"],
     "online": ["session", "settings"],
@@ -53,6 +55,14 @@
     "Catch2": {
       "headers": "^catch2/",
       "allowed": ["tests"]
+    },
+    "Wayland": {
+      "headers": "^(wayland-client|xdg-shell-client-protocol)\\.h$",
+      "allowed": ["host/window", "tests/host/window"]
+    },
+    "PNG readback": {
+      "headers": "^png\\.h$",
+      "allowed": ["tests/host/window"]
     },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
