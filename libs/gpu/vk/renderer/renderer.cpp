@@ -28,6 +28,52 @@ VkClearColorValue ClearValue(Format format, const ClearColor& color) {
     throw Error{"RGBA8 clear type", VK_ERROR_FEATURE_NOT_PRESENT};
 }
 
+void ResolveColor(Buffers& buffers, const ImageRegion& from, const ImageRegion& to) {
+    const auto whole = [](const ImageRegion& region) {
+        const auto& image = region.image;
+        const auto [x, y, width, height] = region.region;
+        return !image.base_layer && image.layers == 1 && !image.base_mip && image.levels == 1 && !x && !y &&
+               width == image.extent.width && height == image.extent.height;
+    };
+    const auto& source = from.image.storage;
+    const auto& destination = to.image.storage;
+    const auto input = buffers.View(source);
+    const auto previous = buffers.View(destination);
+    const auto read = ImageTransfer::Plan(from.image);
+    const auto write = ImageTransfer::Plan(to.image);
+    if (!whole(from) || !whole(to) || from.image.extent != to.image.extent || !read || !write ||
+        input.empty() || previous.empty() ||
+        (source.pool == destination.pool && source.offset < destination.offset + destination.size &&
+         destination.offset < source.offset + source.size)) {
+        throw Error{"RGBA8 resolve surfaces", VK_ERROR_FEATURE_NOT_PRESENT};
+    }
+    std::vector<std::byte> samples(read->StagingBytes());
+    if (!read->Upload(input, samples)) {
+        throw Error{"read RGBA8 samples", VK_ERROR_UNKNOWN};
+    }
+    const u64 pitch = u64{from.region.width} * 8;
+    std::vector<std::byte> pixels(write->StagingBytes());
+    for (u64 y = 0; y < from.region.height; ++y) {
+        for (u64 x = 0; x < from.region.width; ++x) {
+            for (u32 channel = 0; channel < 4; ++channel) {
+                const auto index = 2 * y * pitch + x * 8 + channel;
+                const auto sum = std::to_integer<u32>(samples[index]) +
+                                 std::to_integer<u32>(samples[index + 4]) +
+                                 std::to_integer<u32>(samples[index + pitch]) +
+                                 std::to_integer<u32>(samples[index + pitch + 4]);
+                const auto nearest_even = (sum + 1 + ((sum / 4) & 1)) / 4;
+                pixels[(y * from.region.width + x) * 4 + channel] = static_cast<std::byte>(nearest_even);
+            }
+        }
+    }
+    const auto range = buffers.Resolve(destination.pool, destination.offset, write->GuestBytes());
+    const auto original = previous.first(write->GuestBytes());
+    std::vector<std::byte> output(original.begin(), original.end());
+    if (!range || !write->Download(pixels, output) || !buffers.Write(*range, output)) {
+        throw Error{"land RGBA8 resolve", VK_ERROR_UNKNOWN};
+    }
+}
+
 } // namespace
 
 VulkanRenderer::VulkanRenderer(std::unique_ptr<Device> device, CheckedMapping mapping)
@@ -233,12 +279,26 @@ void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
             if (!color->mask || right <= x || bottom <= y) {
                 return;
             }
-            BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            auto grid = image;
+            const u32 scale = image.samples == 4 ? 2 : 1;
+            if (scale == 2) {
+                if (image.format != Format::Rgba8Unorm ||
+                    !std::holds_alternative<BlockLinear>(image.layout) ||
+                    width > limits.maxFramebufferWidth / 2 || height > limits.maxFramebufferHeight / 2) {
+                    throw Error{"RGBA8 sample grid", VK_ERROR_FEATURE_NOT_PRESENT};
+                }
+                grid.samples = 1;
+                grid.extent.width *= scale;
+                grid.extent.height *= scale;
+            }
+            BeginTarget(grid, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
             if (x || y || right != width || bottom != height) {
                 target_->Upload(*buffers_, commands_);
             }
-            const VkExtent2D extent{static_cast<u32>(right - x), static_cast<u32>(bottom - y)};
-            target_->BeginColor(commands_, {{x, y}, extent}, &rgba);
+            const VkExtent2D extent{static_cast<u32>(right - x) * scale,
+                                    static_cast<u32>(bottom - y) * scale};
+            const VkOffset2D offset{x * static_cast<i32>(scale), y * static_cast<i32>(scale)};
+            target_->BeginColor(commands_, {offset, extent}, &rgba);
             device_->Api().vkCmdEndRendering(commands_);
             target_->Readback(commands_, color->mask);
             Send(commands_);
@@ -306,6 +366,13 @@ void VulkanRenderer::Copy(const CopyCall& call) {
             check(to);
             if (from.image.extent.depth != 1 || to.image.extent.depth != 1 || call.buffer_row_stride) {
                 throw Error{"2D image blit", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            if (from.image.samples != 1 || to.image.samples != 1) {
+                if (from.image.samples != 4 || to.image.samples != 1 || call.mirror_x || call.mirror_y) {
+                    throw Error{"RGBA8 resolve parameters", VK_ERROR_FEATURE_NOT_PRESENT};
+                }
+                ResolveColor(*buffers_, from, to);
+                return;
             }
             BeginTarget(to.image, 0);
             copy_source_ = std::make_unique<Target>(*device_);

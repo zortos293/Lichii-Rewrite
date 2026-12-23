@@ -208,6 +208,8 @@ struct BindChannelMask {
 };
 struct BindMultisample {
     bool alpha_to_coverage;
+    bool enabled;
+    u32 samples;
 };
 struct BindPolygon {
     PolygonMode polygon;

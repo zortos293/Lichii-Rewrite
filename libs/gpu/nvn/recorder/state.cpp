@@ -79,15 +79,17 @@ Snapshot Depth(u64 bits) {
 }
 
 Snapshot Sampling(u64 bits) {
+    const auto enabled = Field(bits, 0, 8);
+    const auto samples = Field(bits, 8, 8);
     const auto coverage = Field(bits, 16, 8);
     const bool dither = Field(bits, 48, 1);
     const auto raster_samples = Field(bits, 24, 8);
     const auto modulation = Field(bits, 32, 8);
-    if (Field(bits, 0, 8) > 1 || Field(bits, 8, 8) > 1 || coverage > 1 || raster_samples || modulation ||
+    if (enabled > 1 || (samples > 1 && samples != 4) || coverage > 1 || raster_samples || modulation ||
         (coverage && dither) || Field(bits, 49, 4)) {
         return kUnsupported;
     }
-    return BindMultisample{coverage != 0};
+    return BindMultisample{coverage != 0, enabled != 0, samples};
 }
 
 Format VertexFormat(u32 value) {

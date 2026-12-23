@@ -65,6 +65,45 @@ TEST_CASE("Packed D24S8 reserves a depth page without compressing the active tex
     CHECK(DescribeTexture(builder).error() == Error::Unsupported);
 }
 
+TEST_CASE("Four-sample RGBA8 keeps logical bounds and tiles the expanded grid") {
+    const TextureBuilder builder{.target = 5, .format = 0x25, .width = 16, .height = 16, .samples = 4};
+    const auto storage = DescribeTexture(builder);
+    REQUIRE(storage);
+    const auto& image = storage->image;
+    CHECK(image.extent == Extent{16, 16});
+    CHECK(image.samples == 4);
+    CHECK(std::get<BlockLinear>(image.layout) == BlockLinear{2, 0});
+    CHECK(image.storage.size == 4096);
+    CHECK(storage->alignment == 512);
+    CHECK(storage->kind == 0xfe);
+    auto invalid = builder;
+    SECTION("missing samples") {
+        invalid.samples = 0;
+    }
+    SECTION("two samples") {
+        invalid.samples = 2;
+    }
+    SECTION("integer") {
+        invalid.format = 0x27;
+    }
+    SECTION("depth") {
+        invalid.format = 0x34;
+    }
+    SECTION("volume") {
+        invalid.depth = 2;
+    }
+    SECTION("mips") {
+        invalid.levels = 2;
+    }
+    SECTION("linear") {
+        invalid.flags = 0x10;
+    }
+    SECTION("compression") {
+        invalid.flags = TextureBuilder::kCompressible;
+    }
+    CHECK_FALSE(DescribeTexture(invalid));
+}
+
 TEST_CASE("Storage rejects bad extents, mip chains, pitch and unsupported layout features") {
     TextureBuilder b{.format = 0x25, .width = 19, .height = 5};
     b.flags = 0x10;

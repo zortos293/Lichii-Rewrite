@@ -811,6 +811,145 @@ TEST_CASE("A64 Vulkan buffer copies address one array layer or interleaved volum
     CHECK(m.trace.completions == 2);
 }
 
+TEST_CASE("A64 resolves all four stored samples and restores single-sample rendering") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 grid = kSecond + 0x200, many = grid + 0x200;
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 8192});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 16, 12});
+    REQUIRE(m.Call("nvnTextureInitialize", {grid, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 6});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    REQUIRE(m.arena->Write<u32>(kStorage + 508, 0xa5a5a5a5));
+    const auto before = m.trace.Resolve(PoolId{1}, 0, 512);
+    REQUIRE(before);
+    std::array<u32, 16 * 12> samples{};
+    constexpr std::array pattern{0xf9000000u, 0xfb010101u, 0xfd020302u, 0xfe060603u};
+    for (u32 y = 0; y < 12; ++y) {
+        for (u32 x = 0; x < 16; ++x) {
+            samples[y * 16 + x] = pattern[y % 2 * 2 + x % 2] + 4 * (y / 2 * 8 + x / 2);
+        }
+    }
+    REQUIRE(m.arena->Write(kStorage + 0x4000, samples));
+    REQUIRE(m.arena->Write(kBuilder, std::array{0, 0, 0, 16, 12, 1}));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 0x4000, grid, 0, kBuilder});
+    const auto bind = [&](u64 target) {
+        REQUIRE(m.arena->Write(kBuilder, target));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    };
+    const auto clear = [&](std::array<f32, 4> color) {
+        REQUIRE(m.arena->Write(kBuilder, color));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+    };
+    const auto read = [&](u64 texture, u64 offset) {
+        REQUIRE(m.arena->Write(kBuilder, std::array{0, 0, 0, 8, 6, 1}));
+        m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, texture, 0, kBuilder, kGpu + offset});
+    };
+    bind(many);
+    m.Call("nvnMultisampleStateSetDefaults", {kBuilder});
+    m.Call("nvnMultisampleStateSetSamples", {kBuilder, 4});
+    m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferDownsample", {kCommand, many, kFirst});
+    read(kFirst, 0x5000);
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 2, 1, 3, 4});
+    clear({1, 0, 0, 1});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    m.Call("nvnTextureViewSetDefaults", {kBuilder});
+    m.Call("nvnCommandBufferDownsampleTextureView", {kCommand, many, kBuilder, kFirst, kBuilder});
+    read(kFirst, 0x5100);
+    REQUIRE(m.arena->Write(kBuilder, std::array{0, 0, 0, 16, 12, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, grid, 0, kBuilder, kGpu + 0x6000});
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 0, 0, 8, 6});
+    clear({0, 1, 0, 1});
+    m.Call("nvnCommandBufferTiledDownsample", {kCommand, many, kFirst});
+    read(kFirst, 0x5200);
+    REQUIRE(m.arena->Write(kBuilder, std::array{0, 0, 0, 8, 6, 1}));
+    REQUIRE(m.arena->Write(kBuilder + 32, std::array{1.f, 0.f, 1.f, 0.f}));
+    m.Call("nvnCommandBufferClearTexture", {kCommand, many, 0, kBuilder, kBuilder + 32, 6});
+    m.Call("nvnTextureViewSetDefaults", {kBuilder});
+    m.Call("nvnCommandBufferTiledDownsampleTextureView", {kCommand, many, kBuilder, kFirst, kBuilder});
+    read(kFirst, 0x5300);
+    m.Call("nvnMultisampleStateSetDefaults", {kBuilder});
+    m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+    bind(kSecond);
+    clear({1, 0, 1, 1});
+    read(kSecond, 0x5400);
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 2220);
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnTextureFinalize", {many});
+    m.Call("nvnTextureFinalize", {grid});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    const auto after = m.trace.Resolve(PoolId{1}, 0, 512);
+    REQUIRE(after);
+    CHECK(after->generation > before->generation);
+    m.trace.renderer->WillRead({kStorage, 512});
+    CHECK(m.arena->Read<u32>(kStorage) == 0xffff0000u);
+    CHECK(m.arena->Read<u32>(kStorage + 508) == 0xa5a5a5a5u);
+    const auto inside = [](u32 x, u32 y) { return x >= 2 && x < 5 && y >= 1 && y < 5; };
+    for (u32 i = 0; i < samples.size(); ++i) {
+        const auto expected = inside(i % 16 / 2, i / 32) ? 0xff0000ffu : samples[i];
+        REQUIRE(m.arena->Read<u32>(kStorage + 0x6000 + i * 4) == expected);
+    }
+    for (u32 i = 0; i < 48; ++i) {
+        const auto average = 0xfc020202u + 4 * i;
+        const auto pixel = kStorage + 0x5000 + i * 4;
+        REQUIRE(m.arena->Read<u32>(pixel) == average);
+        REQUIRE(m.arena->Read<u32>(pixel + 0x100) == (inside(i % 8, i / 8) ? 0xff0000ffu : average));
+        REQUIRE(m.arena->Read<u32>(pixel + 0x200) == 0xff00ff00u);
+        REQUIRE(m.arena->Read<u32>(pixel + 0x300) == 0xffff0000u);
+        REQUIRE(m.arena->Read<u32>(pixel + 0x400) == 0xffff00ffu);
+    }
+}
+
+TEST_CASE("Vulkan rejects malformed four-sample resolves before writing") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    const auto source = m.trace.Resolve(PoolId{1}, 0, 1024);
+    const auto destination = m.trace.Resolve(PoolId{1}, 4096, 512);
+    REQUIRE(source);
+    REQUIRE(destination);
+    ImageRegion from{{*source, Format::Rgba8Unorm, {8, 6}, BlockLinear{1, 0}}, {0, 0, 8, 6}};
+    from.image.samples = 4;
+    ImageRegion to{{*destination, Format::Rgba8Unorm, {8, 6}, BlockLinear{}}, {0, 0, 8, 6}};
+    CopyCall copy{};
+    SECTION("mirrored") {
+        copy.mirror_y = true;
+    }
+    SECTION("filtered") {
+        copy.linear_filter = true;
+    }
+    SECTION("partial") {
+        from.region.width = to.region.width = 4;
+    }
+    SECTION("scaled") {
+        to.image.extent.height = to.region.height = 2;
+    }
+    SECTION("aliased") {
+        to.image.storage = *source;
+    }
+    SECTION("stale") {
+        ++from.image.storage.generation;
+    }
+    SECTION("multisample destination") {
+        to.image.samples = 4;
+    }
+    copy.source = from;
+    copy.destination = to;
+    REQUIRE(m.arena->Write<u32>(kStorage, 0xffffffffu));
+    std::memset(m.arena->Base() + kStorage + 4096, 0xa5, 512);
+    m.trace.renderer->Copy(copy);
+    REQUIRE(m.trace.renderer->Failure());
+    CHECK_FALSE(m.trace.renderer->NextCompletion());
+    CHECK(m.arena->Read<u32>(kStorage) == 0xffffffffu);
+    CHECK(m.arena->Read<u32>(kStorage + 4096) == 0xa5a5a5a5u);
+}
+
 TEST_CASE("Vulkan refuses invalid buffer layouts without writing the destination") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);

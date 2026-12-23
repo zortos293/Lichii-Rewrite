@@ -1695,12 +1695,99 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
                               {"BindDepthStencilState", 0ULL},
                               {"BindMultisampleState", 0x4000000000001ULL},
                               {"BindMultisampleState", 0x1000000010001ULL},
-                              {"BindMultisampleState", 0x401ULL}}) {
+                              {"BindMultisampleState", 0x201ULL},
+                              {"BindMultisampleState", 0x801ULL}}) {
         REQUIRE(m.arena->Write(state, bits));
         reject(name, state);
     }
     REQUIRE(m.arena->Write(state, std::array<u32, 2>{0x22, 0xff}));
     reject("BindVertexAttribState", 2, state);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("A64 validates multisample state at consumption and rolls back the whole submission") {
+    Machine m;
+    CreateTargets(m);
+    constexpr u64 many = kSecond + 0x200;
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 8192});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto bind = [&](u64 target) {
+        REQUIRE(m.arena->Write(kBuilder, target));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    };
+    const auto clear = [&] {
+        REQUIRE(m.arena->Write(kBuilder, std::array{1.f, 0.f, 1.f, 1.f}));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+    };
+    bind(kFirst);
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 0, 0, 8, 6});
+    clear();
+    REQUIRE(m.arena->Write(kBuilder, 0x401ULL));
+    m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+    SECTION("four samples with a single-sample target") {
+        clear();
+    }
+    SECTION("default state with a multisample target") {
+        bind(many);
+        m.Call("nvnMultisampleStateSetDefaults", {kBuilder});
+        m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+        clear();
+    }
+    SECTION("disabled multisampling with four samples") {
+        bind(many);
+        REQUIRE(m.arena->Write(kBuilder, 0x400ULL));
+        m.Call("nvnCommandBufferBindMultisampleState", {kCommand, kBuilder});
+        clear();
+    }
+    SECTION("multisample geometry") {
+        bind(many);
+        m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error);
+    m.Drain();
+    CHECK(m.trace.completed.empty());
+    CHECK(m.trace.colors.empty());
+}
+
+TEST_CASE("A64 refuses invalid downsample pairs and ordinary copies of multisample storage") {
+    Machine m;
+    CreateTargets(m);
+    constexpr u64 many = kSecond + 0x200, alias = many + 0x200, small = alias + 0x200;
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 512});
+    REQUIRE(m.Call("nvnTextureInitialize", {alias, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 4, 3});
+    REQUIRE(m.Call("nvnTextureInitialize", {small, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto reject = [&](std::string_view name, std::array<u64, 8> args) {
+        CAPTURE(name, args);
+        m.Run(m.Lookup(name), args);
+        CHECK(m.error == Error::Unsupported);
+    };
+    reject("nvnCommandBufferDownsample", {kCommand, kFirst, kSecond});
+    reject("nvnCommandBufferDownsample", {kCommand, kFirst, many});
+    reject("nvnCommandBufferDownsample", {kCommand, many, many});
+    reject("nvnCommandBufferDownsample", {kCommand, many, kFirst});
+    reject("nvnCommandBufferDownsample", {kCommand, many, alias});
+    reject("nvnCommandBufferTiledDownsample", {kCommand, small, kSecond});
+    m.Call("nvnTextureViewSetDefaults", {kBuilder});
+    m.Call("nvnTextureViewSetLevels", {kBuilder, 0, 1});
+    reject("nvnCommandBufferDownsampleTextureView", {kCommand, many, kBuilder, kSecond, 0});
+    reject("nvnCommandBufferTiledDownsampleTextureView", {kCommand, many, 0, kSecond, kBuilder});
+    REQUIRE(m.arena->Write(kBuilder, std::array{0, 0, 0, 8, 6, 1}));
+    reject("nvnCommandBufferCopyTextureToBuffer", {kCommand, many, 0, kBuilder, kGpu + 8192});
+    reject("nvnCommandBufferCopyBufferToTexture", {kCommand, kGpu + 8192, many, 0, kBuilder});
+    reject("nvnCommandBufferCopyTextureToTexture", {kCommand, many, 0, kBuilder, kSecond, 0, kBuilder});
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
 }
 

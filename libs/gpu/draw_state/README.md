@@ -37,6 +37,14 @@ no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
 bias. `border_color` holds four floating-point components in RGBA order. It
 defaults to transparent black and applies to axes that use `ClampToBorder`.
 
+# Alpha test
+
+`DrawState::alpha_test` compares the fragment's first color output alpha
+against `alpha_reference` before blending. A failed comparison discards
+the fragment. The default `Always` ignores the reference, which starts at
+zero. A renderer that cannot perform an active test must reject the draw.
+Changing the reference does not change the comparison or blend state.
+
 # Flat shading
 
 `Raster::provoking_vertex` selects which vertex supplies flat fragment inputs.

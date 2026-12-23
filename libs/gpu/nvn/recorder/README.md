@@ -61,6 +61,14 @@ clears and explicit texture clears take a nonempty four-bit mask. The recorder
 copies all four components with their original type. A texture clear also retains
 its own in-bounds rectangle and surface. It does not bind that surface for later draws.
 
+A color-only RGBA8 UNORM target can also have four samples. Replay checks the
+multisample enable and count at the clear, so either state can be rebound first.
+Draws still require a single sample. The [four downsample calls](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1578-L1602)
+record a 200-byte image copy with both leases. Tiled and untiled calls have
+the same result. They require null or default views, a four-sample source and
+a disjoint single-sample destination with the same RGBA8 format and extent.
+Ordinary texture copies still reject multisampled endpoints.
+
 The [reference clear records](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1603-L1674)
 charge 48 bytes for a float target, 32 for an integer target or buffer fill and
 128 for a texture including its snapshot. A buffer fill requires a word-aligned
@@ -144,7 +152,7 @@ for the range call. These are [reference charges](https://github.com/scarletnx/S
 
 Only target zero is active. The recorder rejects other blend targets, advanced blending,
 logic operations other than copy, alpha comparisons other than always,
-multiple samples, separate raster sample counts, coverage modulation, coverage-to-color,
+sample counts other than zero, one or four, separate raster sample counts, coverage modulation, coverage-to-color,
 coverage truncation, active alpha-to-coverage dithering and programmable sample locations or grids.
 Unused sample positions and disabled advanced-blend parameters have no effect. Unsupported
 enumerants fail the bind instead of selecting a default.

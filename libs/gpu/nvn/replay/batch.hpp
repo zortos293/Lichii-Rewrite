@@ -37,6 +37,7 @@ struct QueueState {
     std::optional<bool> blend;
     std::optional<u8> write_mask;
     BindCoverage coverage;
+    BindMultisample multisample{};
     std::optional<Pinned<BufferRange>> scratch;
     Raster raster{};
     bool offset_enabled{};
