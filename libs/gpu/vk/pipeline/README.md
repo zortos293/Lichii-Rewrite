@@ -48,7 +48,7 @@ not the level values. On a miss, the pipeline checks the interstage locations an
 component limits before generating a [pass-through control stage](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/tess_passthrough.c).
 Each invocation copies its position and the float4 varyings read by evaluation.
 Invocation zero copies two inner levels from push bytes 56–63 and four outer levels
-from bytes 64–79. Guest control shaders, patch restart, feedback, per-patch user
+from bytes 64–79. Guest control shaders, point mode, patch restart, feedback, per-patch user
 varyings and other per-vertex built-ins are not supported on this path.
 
 The graphics path rejects other topologies, multiviewport, conservative

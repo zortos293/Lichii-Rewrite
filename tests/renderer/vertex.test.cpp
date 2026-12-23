@@ -13,6 +13,7 @@
 
 #include "stream.frag.inc"
 #include "stream.patch.vert.inc"
+#include "stream.point.tese.inc"
 #include "stream.tese.inc"
 #include "stream.vert.inc"
 
@@ -188,6 +189,16 @@ TEST_CASE("A generated control stage forwards positions, attributes and six inde
         gpu.Draw(scene.state, {Topology::Patches, scene.draw});
         REQUIRE(gpu.Failure());
         CHECK(gpu.Failure()->operation == "tessellation stage interface");
+        scene.CheckPixels(0);
+    }
+    SECTION("point mode without point size") {
+        const Program point{ProgramKey{9}, hashes};
+        REQUIRE(gpu.RegisterPatches(point, vertex, stage(kPointEvaluation), fragment, 80));
+        scene.state.bindings = {point, {}, std::as_bytes(std::span{push})};
+        push.fill(1);
+        gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+        REQUIRE(gpu.Failure());
+        CHECK(gpu.Failure()->operation == "tessellation point mode");
         scene.CheckPixels(0);
     }
     SECTION("rejected evaluation module") {

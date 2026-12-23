@@ -80,6 +80,10 @@ Interface Inspect(std::span<const u32> words, shader::Stage stage) {
         if (op == OpFunction) {
             break;
         }
+        if (evaluation && op == OpExecutionMode && count >= 3 &&
+            static_cast<spv::ExecutionMode>(words[2]) == spv::ExecutionMode::PointMode) {
+            throw Error{"tessellation point mode", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
         if (op == OpDecorate && count >= 3) {
             const auto decoration = static_cast<Decoration>(words[2]);
             if (decoration == Decoration::Location && count == 4) {
