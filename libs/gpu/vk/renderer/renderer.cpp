@@ -334,7 +334,7 @@ void VulkanRenderer::Present(const PresentCall& call) {
         display_ = call.display;
         const auto& [x, y, width, height] = call.crop;
         if (call.image.format != Format::Rgba8Unorm || call.color_space != ColorSpace::Srgb ||
-            call.interval != 1 || x < 0 || y < 0 || !width || !height ||
+            (call.interval != 1 && call.interval != 2) || x < 0 || y < 0 || !width || !height ||
             u64(x) + width > call.image.extent.width || u64(y) + height > call.image.extent.height) {
             throw Error{"SDR RGBA8 present crop", VK_ERROR_FEATURE_NOT_PRESENT};
         }
@@ -348,7 +348,11 @@ void VulkanRenderer::Present(const PresentCall& call) {
         target_->Upload(*buffers_, commands_);
         target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         Send(commands_);
-        const auto result = device_->PresentImage(pixels_, {target_->Image(), {{x, y}, {width, height}}});
+        const PresentImageSource source{target_->Image(), {{x, y}, {width, height}}};
+        auto result = device_->PresentImage(pixels_, source);
+        if (call.interval == 2 && result == Presentation::Presented) {
+            result = device_->PresentImage(pixels_, source);
+        }
         if (!result) {
             throw result.error();
         }

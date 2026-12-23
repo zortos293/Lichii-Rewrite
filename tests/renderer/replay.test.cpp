@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <tuple>
 
 namespace lichii::gpu {
 namespace {
@@ -29,6 +30,7 @@ struct Fixture final : nvn::Resources {
     std::unique_ptr<os::memory::Arena> arena =
         os::memory::Arena::Create(32, {.observer = &changes, .direct_cpu = true});
     std::optional<os::memory::Pins> mapping;
+    vk::Device* device{};
     std::unique_ptr<vk::VulkanRenderer> gpu;
     std::unique_ptr<nvn::Replay> replay;
     std::array<std::byte, 0x4000> bytes{};
@@ -49,6 +51,7 @@ struct Fixture final : nvn::Resources {
         auto opened = vk::Device::Open(host::XcbSurface{display.get(), window});
         REQUIRE(opened);
         REQUIRE((*opened)->Caps().driver.driverID == VK_DRIVER_ID_MESA_LLVMPIPE);
+        device = opened->get();
         const auto page = arena->HostPage();
         REQUIRE(arena->Map(kBase, page, os::MemoryType::Normal, os::MemoryPermission::ReadWrite).Ok());
         auto renderer = vk::VulkanRenderer::Create(
@@ -255,6 +258,87 @@ TEST_CASE("An unissued source cannot be presented") {
     f.gpu->Present({{kProducer, SubmissionId{1}}, DisplayId{1}, image.value, {0, 0, kWidth, kHeight}});
     CHECK(f.gpu->Failure());
     CHECK_FALSE(f.gpu->LastPresent());
+}
+
+struct PresentProbe {
+    explicit PresentProbe(vk::Device& device)
+        : api(const_cast<VolkDeviceTable&>(device.Api())), original(api) {
+        g_active = this;
+        api.vkCreateSwapchainKHR = Create;
+        api.vkQueuePresentKHR = Present;
+        api.vkCmdBlitImage = Blit;
+    }
+    ~PresentProbe() {
+        api = original;
+        g_active = nullptr;
+    }
+
+    static VkResult Create(VkDevice device, const VkSwapchainCreateInfoKHR* info,
+                           const VkAllocationCallbacks* alloc, VkSwapchainKHR* swapchain) {
+        g_active->modes.push_back(info->presentMode);
+        return g_active->original.vkCreateSwapchainKHR(device, info, alloc, swapchain);
+    }
+    static VkResult Present(VkQueue queue, const VkPresentInfoKHR* info) {
+        auto& probe = *g_active;
+        const auto result = probe.original.vkQueuePresentKHR(queue, info);
+        return ++probe.presents == probe.out_of_date && result == VK_SUCCESS ? VK_ERROR_OUT_OF_DATE_KHR
+                                                                             : result;
+    }
+    static void Blit(VkCommandBuffer commands, VkImage src, VkImageLayout src_layout, VkImage dst,
+                     VkImageLayout dst_layout, u32 count, const VkImageBlit* regions, VkFilter filter) {
+        for (u32 i = 0; i < count; ++i) {
+            const auto& [a, b] = regions[i].srcOffsets;
+            g_active->blits.emplace_back(src, a.x, a.y, b.x, b.y);
+        }
+        g_active->original.vkCmdBlitImage(commands, src, src_layout, dst, dst_layout, count, regions, filter);
+    }
+
+    static inline PresentProbe* g_active;
+    VolkDeviceTable& api;
+    VolkDeviceTable original;
+    u32 presents{}, out_of_date{};
+    std::vector<VkPresentModeKHR> modes;
+    std::vector<std::tuple<VkImage, i32, i32, i32, i32>> blits;
+};
+
+TEST_CASE("Interval two needs both cropped FIFO presents before reporting success") {
+    Fixture f;
+    PresentProbe probe{*f.device};
+    const Submission sent{kProducer, SubmissionId{1}};
+    f.gpu->Submit(sent);
+    REQUIRE(f.gpu->NextCompletion().value().has_value());
+    f.gpu->Resize({kWidth, kHeight});
+    const auto image = f.Image(Format::Rgba8Unorm);
+    const PresentCall call{sent, DisplayId{1}, image.value, {3, 2, 10, 6}, ColorSpace::Srgb, 2};
+    SECTION("One upload supplies two identical source blits") {
+        f.gpu->Present(call);
+        REQUIRE_FALSE(f.gpu->Failure());
+        CHECK(f.gpu->LastPresent() == vk::Presentation::Presented);
+        CHECK(probe.modes == std::vector{VK_PRESENT_MODE_FIFO_KHR});
+        CHECK(probe.presents == 2);
+        REQUIRE(probe.blits.size() == 2);
+        CHECK(probe.blits[0] == probe.blits[1]);
+        const auto& [source, x, y, right, bottom] = probe.blits[0];
+        CHECK(source != VK_NULL_HANDLE);
+        CHECK(std::array{x, y, right, bottom} == std::array{3, 2, 13, 8});
+    }
+    SECTION("A simulated out-of-date result stops the pair and forces recreation") {
+        SECTION("First present") {
+            probe.out_of_date = 1;
+        }
+        SECTION("Second present") {
+            probe.out_of_date = 2;
+        }
+        f.gpu->Present(call);
+        REQUIRE_FALSE(f.gpu->Failure());
+        CHECK(f.gpu->LastPresent() == vk::Presentation::Retry);
+        CHECK(probe.presents == probe.out_of_date);
+        f.gpu->Present(call);
+        REQUIRE_FALSE(f.gpu->Failure());
+        CHECK(f.gpu->LastPresent() == vk::Presentation::Presented);
+        CHECK(probe.presents == probe.out_of_date + 2);
+        CHECK(probe.modes == std::vector{VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_FIFO_KHR});
+    }
 }
 
 constexpr u64 kSchedule = 0x001fbc00fde007ef;

@@ -304,8 +304,8 @@ bool Guest::Complete(Submission submission) {
     if (present_failed_ || resources_.Failed() || !replay_.Complete(submission)) {
         return false;
     }
-    if (window_ && window_->pending && window_->pending->queue == submission.queue &&
-        window_->pending->id == submission.id) {
+    if (window_ && window_->pending && window_->pending->submission.queue == submission.queue &&
+        window_->pending->submission.id == submission.id) {
         present_failed_ = !Present();
     }
     return !present_failed_;

@@ -228,16 +228,24 @@ Pass a `WindowSystem` only when presentation is available. Its resolver reads th
 native object through checked guest memory and returns the signed ID of a live
 opening. The adapter never interprets it as a host handle. Initialization fixes the
 opening and pins each distinct, non-overlapping RGBA8 texture. Builder setters copy
-up to four texture addresses, not the guest array pointer. A builder can describe
-other intervals, but only interval one and full-image SDR presentation are supported.
+up to four texture addresses, not the guest array pointer. Initialize at interval one.
+The live window accepts intervals one and two and positive, in-bounds SDR crops.
+Until a crop is set the getter returns four zeros and presentation uses the whole image.
 
 `WindowAcquireTexture` and `QueueAcquireTexture` rotate through the active slots.
+Changing the active count limits future acquisitions to the first N slots, not
+presentations of slots already acquired. Zero or excess counts select all slots.
 Only free slots are returned, so a supplied sync is already satisfied. An invalid
 output address consumes no slot. `QueuePresentTexture` accepts an acquired slot and
-returns a `Wait` for an ordered submission. On completion the adapter refreshes
+snapshots the crop and interval, then returns a `Wait` for an ordered submission.
+On completion the adapter refreshes
 the image generation and calls `WindowSystem::Present`. Only success releases that
 slot. Stop on failure. Finalization can release a stale opening, but not an in-flight
 presentation. Never reuse a resolved ID across VI close and reopen.
+
+The Vulkan backend uses strict FIFO. For interval two it submits the same cropped
+source twice and waits for both blit fences. VI receives one notification only if
+both presents succeed. The fences establish source reuse, not scanout timing.
 
 ## Reproduce the guest boundary
 
