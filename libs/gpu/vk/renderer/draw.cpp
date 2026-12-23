@@ -3,6 +3,7 @@
 #include "gpu/vk/renderer/target.hpp"
 
 #include <algorithm>
+#include <format>
 
 namespace lichii::gpu::vk {
 namespace {
@@ -20,23 +21,34 @@ VkViewport Validate(const Viewport& v, const VkPhysicalDeviceLimits& limits) {
 
 } // namespace
 
-std::expected<void, Error> VulkanRenderer::RegisterGraphics(Program program, const shader::Translated& vertex,
-                                                            const shader::Translated& fragment,
-                                                            u32 push_bytes) {
+std::optional<shader::HostCaps> VulkanRenderer::ShaderCaps(shader::Stage stage) const {
     CheckOwner();
-    if (programs_.contains(program.key) || !vertex.resources.empty() || !fragment.resources.empty() ||
-        push_bytes > 128 || push_bytes % sizeof(u32)) {
-        return std::unexpected(Error{"new descriptor-free graphics program", VK_ERROR_FEATURE_NOT_PRESENT});
+    return pipelines_->ShaderCaps(stage);
+}
+
+std::expected<void, std::string> VulkanRenderer::RegisterGraphics(Program program,
+                                                                  const shader::Translated& vertex,
+                                                                  const shader::Translated& fragment,
+                                                                  u32 push_bytes) {
+    CheckOwner();
+    if (programs_.contains(program.key)) {
+        return std::unexpected("program key already registered");
     }
-    const auto vs =
-        pipelines_->Import(shader::Stage::Vertex, Caps().ShaderCaps(VK_SHADER_STAGE_VERTEX_BIT), vertex);
+    if (!vertex.resources.empty() || !fragment.resources.empty()) {
+        return std::unexpected("graphics descriptors unsupported");
+    }
+    if (push_bytes > 128 || push_bytes % sizeof(u32)) {
+        return std::unexpected("invalid graphics push constant range");
+    }
+    const auto vs = pipelines_->Import(shader::Stage::Vertex, *ShaderCaps(shader::Stage::Vertex), vertex);
     if (!vs) {
-        return std::unexpected(vs.error());
+        return std::unexpected(std::format("vertex: {} ({})", vs.error().operation, int(vs.error().result)));
     }
-    const auto fs = pipelines_->Import(shader::Stage::Fragment,
-                                       Caps().ShaderCaps(VK_SHADER_STAGE_FRAGMENT_BIT), fragment);
+    const auto fs =
+        pipelines_->Import(shader::Stage::Fragment, *ShaderCaps(shader::Stage::Fragment), fragment);
     if (!fs) {
-        return std::unexpected(fs.error());
+        return std::unexpected(
+            std::format("fragment: {} ({})", fs.error().operation, int(fs.error().result)));
     }
     programs_.emplace(program.key,
                       Stages{*vs, *fs, push_bytes, {program.shaders.begin(), program.shaders.end()}});

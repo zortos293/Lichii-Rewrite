@@ -1,8 +1,10 @@
 #pragma once
 
 #include "gpu/draw_state/draw_state.hpp"
+#include "gpu/shader/translator.hpp"
 
 #include <expected>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,6 +26,11 @@ public:
     virtual void LandWrites(GuestRange range) = 0;
     virtual void WillRead(GuestRange range) = 0;
     virtual void Unmap(GuestRange range) = 0;
+
+    [[nodiscard]] virtual std::optional<shader::HostCaps> ShaderCaps(shader::Stage stage) const = 0;
+    [[nodiscard]] virtual std::expected<void, std::string>
+    RegisterGraphics(Program program, const shader::Translated& vertex, const shader::Translated& fragment,
+                     u32 push_bytes) = 0;
 
     virtual void Draw(const DrawState& state, const DrawCall& call) = 0;
     virtual void Dispatch(const DispatchState& state) = 0;

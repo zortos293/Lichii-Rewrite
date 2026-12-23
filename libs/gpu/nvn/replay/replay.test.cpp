@@ -58,6 +58,11 @@ struct Trace final : Renderer {
     std::vector<std::vector<Binding>> bindings;
     std::vector<ShaderHash> hashes;
 
+    std::optional<shader::HostCaps> ShaderCaps(shader::Stage) const override { FAIL(); }
+    std::expected<void, std::string> RegisterGraphics(Program, const shader::Translated&,
+                                                      const shader::Translated&, u32) override {
+        FAIL();
+    }
     void Draw(const DrawState& state, const DrawCall& call) override {
         events.emplace_back("draw");
         CHECK(state.submission.queue == kA);

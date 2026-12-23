@@ -91,6 +91,18 @@ enabled, then specialize with the actual host capabilities before creating a pip
 the specialized module by code, header, stage, ISA, translator revision, facts, caps and any
 constant words read during translation. A program key alone does not identify a pipeline.
 
+Query `Renderer::ShaderCaps(stage)` on the renderer thread. No value means the renderer
+cannot import that stage. Use the returned capabilities for that stage on that renderer,
+not defaults or the capabilities of another stage. Pass the trusted vertex and fragment
+specializations to `Renderer::RegisterGraphics` before drawing. `Translated` contains
+neither the capabilities used to produce it nor the required push size. The caller must
+know the shader's push layout and supply the complete byte range, including gaps.
+
+Registration borrows both modules and the ordered shader hashes for the call. A successful
+key names that specialization and push range for the renderer's lifetime. Reuse the key
+and hashes on draws, not on another registration. A refusal leaves existing registrations
+unchanged and does not reserve a new key. It is not permission to draw the previous program.
+
 ScarletNX shares image types between bindings. The adapter rebuilds storage image and pointer
 types by shape **and format** and checks the remaining formatless reads and writes separately.
 This lets two images use different formats even if both store unsigned integers. A missing

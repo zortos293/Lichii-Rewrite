@@ -22,7 +22,7 @@
     "os": ["os/*", "cpu", "cpu/fault", "gpu", "host", "settings"],
     "os/fs/vfs": ["os/*", "host/persistence"],
     "os/kernel/sched": ["os/*", "cpu", "cpu/fault", "gpu", "host", "host/thread", "settings"],
-    "gpu": ["gpu/draw_state"],
+    "gpu": ["gpu/draw_state", "gpu/shader"],
     "gpu/draw_state": [],
     "gpu/image": ["gpu/draw_state"],
     "gpu/nvn": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/nvn/*", "gpu/shader"],
