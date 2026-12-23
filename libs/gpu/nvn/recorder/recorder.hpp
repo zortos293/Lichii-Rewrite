@@ -238,16 +238,14 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command =
-    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
-                 UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, gpu::ClearColor,
-                 SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
-                 EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
-                 BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
-                 BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-                 SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition,
-                 ClearTexture, ClearBuffer>;
+using Command = std::variant<
+    DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindCoverage, SetScratch,
+    BindTextures, DeferredBindings, BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets,
+    SetViewport, SetScissor, gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages,
+    DrawTexture, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
+    BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,
+    BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect, SetPrimitiveRestart,
+    ResetSamples, Report, SetRenderEnable, SetRenderCondition, ClearTexture, ClearBuffer>;
 
 enum class Error {
     UnknownFunction,
