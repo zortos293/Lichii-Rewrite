@@ -31,9 +31,9 @@ public:
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
     [[nodiscard]] std::optional<Pinned<SampledImage>> Texture(u64) override { return {}; }
     [[nodiscard]] bool Failed() const { return failed_; }
+    u64 Generation(BufferRange range) override;
 
 private:
-    u64 Generation(BufferRange range) override;
     void Written(BufferRange) override {}
 
     struct Mapping {

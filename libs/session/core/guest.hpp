@@ -19,7 +19,7 @@ struct GuestOptions {
 
 class Guest {
 public:
-    Guest();
+    explicit Guest(LxSurface surface = {});
     ~Guest();
 
     std::optional<Fatal> Start(const Boot& boot, std::shared_ptr<os::service::ServiceRegistry> services,
@@ -34,6 +34,7 @@ public:
 private:
     std::optional<Fatal> StartImage(std::shared_ptr<os::service::ServiceRegistry> services);
     struct Run;
+    LxSurface surface_;
     std::vector<u8> source_;
     u32 memory_gb_{};
     bool amberlith_ = false;

@@ -53,11 +53,12 @@ struct Lease {
     Uploads* staging{};
 };
 
-class Owner final : public nvn::Memory::Mapping, public nvn::Mappings {
+class Owner final : public nvn::Memory::Mapping, public nvn::Mappings, public nvn::WindowSystem {
 public:
-    Owner(Arena& arena, unsigned bits, u64 base, std::unique_ptr<memory::Tracker> tracker)
-        : arena_(arena), limit_(u64{1} << bits) {
-        auto device = vk::Device::OpenHeadless();
+    Owner(Arena& arena, unsigned bits, u64 base, std::unique_ptr<memory::Tracker> tracker,
+          os::service::vi::Display& display, host::Window* window)
+        : arena_(arena), limit_(u64{1} << bits), display_(display), window_(window) {
+        auto device = window ? vk::Device::Open(window->Native()) : vk::Device::OpenHeadless();
         if (!device) {
             throw Failure(device.error());
         }
@@ -68,7 +69,7 @@ public:
             throw Failure(renderer.error());
         }
         renderer_ = std::move(*renderer);
-        driver_.emplace(base, 8, nvn::Memory{0, {}, this}, *renderer_, *this);
+        driver_.emplace(base, 8, nvn::Memory{0, {}, this}, *renderer_, *this, window ? this : nullptr);
         if (driver_->Bootstrap() != base + Graphics::Redirect().entry_offset) {
             throw std::runtime_error{"invalid NVN bootstrap"};
         }
@@ -113,6 +114,33 @@ public:
     }
 
 private:
+    std::optional<i32> ResolveWindow(nvn::Memory memory, u64 native) const override {
+        struct LibnxWindow {
+            u32 magic, padding;
+            u8 created, initialized;
+            u16 reserved;
+            i32 binder;
+        };
+        static_assert(offsetof(LibnxWindow, binder) == 12);
+        const auto object = memory.Read<LibnxWindow>(native);
+        if (native % 8 || !object || object->magic != 0x6e69574e || object->created != 1 ||
+            object->initialized != 1 || !display_.FindWindow(object->binder)) {
+            return {};
+        }
+        return object->binder;
+    }
+
+    bool Present(i32 binder, const PresentCall& call) override {
+        if (!display_.FindWindow(binder)) {
+            return false;
+        }
+        const auto& state = window_->State();
+        renderer_->Resize({state.width, state.height});
+        renderer_->Present(call);
+        Check();
+        return renderer_->LastPresent() == vk::Presentation::Presented && display_.Presented(binder);
+    }
+
     void Check() {
         if (renderer_->Failure()) {
             throw Failure(*renderer_->Failure());
@@ -220,6 +248,8 @@ private:
 
     Arena& arena_;
     const u64 limit_;
+    os::service::vi::Display& display_;
+    host::Window* window_;
     u64 next_va_{1ULL << 32};
     u64 upload_id_{std::numeric_limits<u64>::max()};
     u64 next_upload_{arena_.Regions().kernel.End()};
@@ -238,8 +268,9 @@ os::loader::NroRedirect Graphics::Redirect() {
 }
 
 Graphics::Graphics(const os::loader::Loaded& image, os::Ref<os::Process> process,
-                   os::service::ServiceRegistry& services)
-    : base_(image.thunk_base), bits_(image.title.address_bits), process_(std::move(process)) {
+                   os::service::ServiceRegistry& services, LxSurface surface)
+    : base_(image.thunk_base), bits_(image.title.address_bits), process_(std::move(process)),
+      surface_(surface) {
     if (base_) {
         auto& arena = dynamic_cast<Arena&>(process_->Memory());
         tracker_ = memory::Tracker::Create({arena.CpuBase(), bits_}, arena.HostPage());
@@ -247,6 +278,27 @@ Graphics::Graphics(const os::loader::Loaded& image, os::Ref<os::Process> process
             throw std::runtime_error{"cannot register GPU memory tracker"};
         }
         display_ = os::service::vi::Register(services);
+        if (surface_.kind != LX_SURFACE_NONE) {
+            refresh_ = std::jthread{[this](std::stop_token stop) {
+                using Clock = std::chrono::steady_clock;
+                constexpr auto period = std::chrono::nanoseconds{1'000'000'000 / 60};
+                auto next = Clock::now();
+                while (!stop.stop_requested()) {
+                    next += period;
+                    std::this_thread::sleep_until(next);
+                    display_->Vsync();
+                    if (next + period < Clock::now()) {
+                        next = Clock::now();
+                    }
+                }
+            }};
+            owner_ = std::thread{[this] { Serve(); }};
+            done_.acquire();
+            if (!failure_.empty()) {
+                owner_.join();
+                throw std::runtime_error{failure_};
+            }
+        }
     }
 }
 
@@ -279,16 +331,52 @@ os::svc::Thunks Graphics::Calls() {
 
 void Graphics::Serve() {
     std::optional<Owner> owner;
+    host::Window window{[&](host::WindowEvent event) {
+        if (event == host::WindowEvent::SurfaceLost || event == host::WindowEvent::CloseRequested) {
+            owner.reset();
+            closed_ = true;
+        }
+    }};
+    const bool windowed = surface_.kind != LX_SURFACE_NONE;
+    if (windowed) {
+        try {
+            if (!window.SetSurface(surface_)) {
+                failure_ = "NVN window unavailable";
+            }
+        } catch (const std::exception& error) {
+            failure_ = error.what();
+        }
+        done_.release();
+        if (!failure_.empty()) {
+            return;
+        }
+    }
+    auto poll = std::chrono::steady_clock::now();
     for (;;) {
-        ready_.acquire();
+        if (windowed && !closed_) {
+            if (std::chrono::steady_clock::now() >= poll) {
+                window.Poll();
+                poll = std::chrono::steady_clock::now() + std::chrono::milliseconds{8};
+            }
+            if (!ready_.try_acquire_until(poll)) {
+                continue;
+            }
+        } else {
+            ready_.acquire();
+        }
         if (!request_) {
+            owner.reset();
+            window.LoseSurface();
             return;
         }
         if (failure_.empty()) {
             try {
                 if (!owner) {
-                    owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_,
-                                  std::move(tracker_));
+                    if (closed_) {
+                        throw std::runtime_error{"NVN window unavailable"};
+                    }
+                    owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_),
+                                  *display_, windowed ? &window : nullptr);
                 }
                 owner->Call(*request_);
             } catch (const std::exception& error) {

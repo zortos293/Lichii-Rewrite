@@ -114,6 +114,156 @@ struct Trace final : Renderer, Mappings {
 
 using Machine = GuestMachine<Trace>;
 
+struct Screen final : WindowSystem {
+    static constexpr u64 kNative = kData + 0x7000;
+    i32 binder = 7;
+    std::vector<PresentCall> shown;
+
+    std::optional<i32> ResolveWindow(Memory, u64 native) const override {
+        if (native != kNative) {
+            return {};
+        }
+        return binder;
+    }
+
+    bool Present(i32 id, const PresentCall& call) override {
+        if (id != binder) {
+            return false;
+        }
+        shown.push_back(call);
+        return true;
+    }
+};
+
+constexpr u64 kWindow = kData + 0xa000, kIndex = kWindow + 0x400, kList = kWindow + 0x500;
+
+void BuildWindow(Machine& m, u64 device, std::array<u64, 2> textures) {
+    REQUIRE(m.arena->Write(kList, textures));
+    m.Call("nvnWindowBuilderSetDefaults", {kBuilder});
+    m.Call("nvnWindowBuilderSetDevice", {kBuilder, device});
+    m.Call("nvnWindowBuilderSetNativeWindow", {kBuilder, Screen::kNative});
+    m.Call("nvnWindowBuilderSetTextures", {kBuilder, 2, kList});
+    REQUIRE(m.arena->Write(kList, std::array<u64, 2>{}));
+    CHECK(m.Call("nvnWindowBuilderGetTexture", {kBuilder, 1}) == textures[1]);
+    CHECK(m.Call("nvnWindowBuilderGetNumTextures", {kBuilder}) == 2);
+    CHECK(m.Call("nvnWindowBuilderGetDevice", {kBuilder}) == device);
+    CHECK(m.Call("nvnWindowBuilderGetNativeWindow", {kBuilder}) == Screen::kNative);
+}
+
+TEST_CASE("Window rotation and pins follow completed queue markers, not guest object lifetimes") {
+    Screen screen;
+    Machine m{&screen};
+    CreateTargets(m);
+    BuildWindow(m, kDevice, {kFirst, kSecond});
+    const auto initialize = m.Lookup("nvnWindowInitialize");
+    m.Call("nvnWindowBuilderSetPresentInterval", {kBuilder, 2});
+    CHECK(m.Call("nvnWindowBuilderGetPresentInterval", {kBuilder}) == 2);
+    m.Run(initialize, {kWindow, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnWindowBuilderSetPresentInterval", {kBuilder, 1});
+    REQUIRE(m.Call("nvnWindowInitialize", {kWindow, kBuilder}) == 1);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    SECTION("The last live window blocks device teardown even after VI closes") {
+        m.Call("nvnCommandBufferFinalize", {kCommand});
+        m.Call("nvnQueueFinalize", {kQueue});
+        ++screen.binder;
+        m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+        REQUIRE(m.error == Error::InvalidState);
+        m.Call("nvnWindowFinalize", {kWindow});
+        CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Call("nvnDeviceFinalize", {kDevice});
+        return;
+    }
+    const auto acquire = m.Lookup("nvnWindowAcquireTexture");
+    m.Run(acquire, {kWindow, kSync, kIndex});
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Run(acquire, {kWindow, kSync, kStack - 2});
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(m.Call("nvnWindowAcquireTexture", {kWindow, kSync, kIndex}) == 0);
+    CHECK(m.arena->Read<u32>(kIndex) == 0);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 0);
+    CHECK(m.Call("nvnQueueWaitSync", {kQueue, kSync}) == 1);
+    m.Run(m.Lookup("nvnQueuePresentTexture"), {kQueue, kWindow, 1});
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.Call("nvnQueueAcquireTexture", {kQueue, kWindow, kIndex}) == 0);
+    CHECK(m.arena->Read<u32>(kIndex) == 1);
+    m.Run(acquire, {kWindow, 0, kIndex});
+    CHECK(m.error == Error::InvalidState);
+    Frame<u64> frame{{kQueue, kWindow, 0}};
+    m.pins.emplace(*m.arena);
+    auto result = m.guest.Invoke(Function::QueuePresentTexture, frame);
+    m.pins.reset();
+    REQUIRE(result);
+    REQUIRE(*result);
+    REQUIRE((m.guest.Pump() == 1u));
+    CHECK(screen.shown.empty());
+    CHECK_FALSE(m.guest.Resume(**result, frame, false));
+    m.Run(m.Lookup("nvnWindowFinalize"), {kWindow});
+    CHECK(m.error == Error::InvalidState);
+    const auto completed = m.trace.NextCompletion();
+    REQUIRE(completed);
+    SECTION("Only the same VI opening may receive a queued image") {
+        ++screen.binder;
+        CHECK_FALSE(m.guest.Complete(*completed));
+        CHECK_FALSE(m.guest.Resume(**result, frame, false));
+        CHECK(screen.shown.empty());
+    }
+    SECTION("Lost storage is not displayed") {
+        m.trace.unavailable = true;
+        CHECK_FALSE(m.guest.Complete(*completed));
+        CHECK(screen.shown.empty());
+    }
+    SECTION("Completion refreshes the generation and frees exactly one slot") {
+        m.trace.generation = 8;
+        REQUIRE(m.guest.Complete(*completed));
+        REQUIRE(m.guest.Resume(**result, frame, false));
+        REQUIRE(screen.shown.size() == 1);
+        CHECK(screen.shown.front().image.storage.generation == 8);
+        CHECK(screen.shown.front().image.storage.offset == 0);
+        CHECK(m.Call("nvnWindowAcquireTexture", {kWindow, 0, kIndex}) == 0);
+        CHECK(m.arena->Read<u32>(kIndex) == 0);
+        m.Call("nvnQueuePresentTexture", {kQueue, kWindow, 1});
+        REQUIRE(screen.shown.size() == 2);
+        CHECK(screen.shown.back().image.storage.offset == 4096);
+        m.Call("nvnWindowFinalize", {kWindow});
+        CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Run(acquire, {kWindow, 0, kIndex});
+        CHECK(m.error == Error::InvalidObject);
+    }
+}
+
+TEST_CASE("Amberlith's compiled Acquire rotates a supplied window", "[.amberlith]") {
+    constexpr u64 image = 0x400000, acquire = image + 0xe4320;
+    constexpr u64 window = image + 0x186b7e8, device = image + 0x186ca08, target = image + 0x1871da8;
+    Screen screen;
+    Machine m{&screen};
+    m.trace.pool_spacing = 0x10000;
+    BringUp(m);
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, device});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, device});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 64, 64});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    BuildWindow(m, device, {target, kSecond});
+    REQUIRE(m.Call("nvnWindowInitialize", {window, kBuilder}) == 1);
+    m.calls.clear();
+    REQUIRE(m.Run(acquire, {kName, kIndex, 256}) == 0);
+    REQUIRE_FALSE(m.error);
+    REQUIRE(m.Run(acquire, {kName, kIndex, 256}) == 1);
+    REQUIRE_FALSE(m.error);
+    CHECK(m.calls == std::vector{Function::QueueAcquireTexture, Function::QueueAcquireTexture});
+    CHECK(screen.shown.empty());
+}
+
 TEST_CASE("A64 guest resolves, records, waits for completion and retires a queue") {
     Machine m;
     m.Start();
