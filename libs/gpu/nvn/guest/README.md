@@ -167,9 +167,15 @@ The six cases cover round trip, image blit, buffer copy, Y-mirrored readback,
 X-mirrored blit and 288-byte readback pitch. The harness checks the guest's
 exact-success report arguments after each Vulkan completion.
 
+The trace test also enters [TextureBuilderCase and TextureViewCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L615-L739)
+at `0xe63b8` and `0xe8098`. The Vulkan test continues with [BringLevels and LevelsCase](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L741-L905)
+at `0xef95c` and `0xea508`. The guest copies different pictures to the 64×64, 32×32 and
+16×16 levels and checks all 24,576 readback bytes, including the 3,072-byte tail.
+
 The default Linux `tests/nvn/readback` needs no NRO. It uses synthetic A64 calls to
 check scissored clears, target switches, strided uploads and mirrored subrectangles
-on lavapipe.
+on lavapipe. A separate array test clears the second layer's middle mip, blits it to
+the first layer and checks the physical bytes of both layers, including untouched mips.
 
 The optional trace also runs the compiled
 [Acquire](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3328-L3343)

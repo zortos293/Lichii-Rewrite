@@ -37,6 +37,7 @@ public:
     [[nodiscard]] Result Initialize(u64 address, const TextureBuilder& builder, const Pool& pool, u64 base,
                                     Resources& resources);
     [[nodiscard]] std::optional<Pinned<ImageView>> Image(u64 address) const;
+    [[nodiscard]] std::expected<Pinned<ImageView>, Error> Surface(u64 address, u64 view) const;
     [[nodiscard]] bool Empty() const { return textures_.empty(); }
 
 private:

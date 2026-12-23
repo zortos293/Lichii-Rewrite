@@ -75,13 +75,15 @@ TEST_CASE("Amberlith CopyCase judges all six readback pools including padding", 
     GuestMachine<Vulkan> m;
     BringUp(m);
     constexpr u64 image = 0x400000;
-    const auto judge = [&](u64 offset, u32 kind) {
+    constexpr u64 bring_levels = 0xef95c, levels_case = 0xea508;
+    const auto judge = [&](u64 offset, u32 kind, u64 heap = 0x11a000) {
         cpu::Registers regs{};
         regs.pc = image + offset;
         regs.sp = kStack - 0x1000;
         regs.x[19] = image + 0x20b000;
         regs.x[22] = kind;
-        regs.x[26] = 0x11a000;
+        regs.x[23] = offset == levels_case ? regs.x[19] : regs.sp + 0x2c0;
+        regs.x[26] = heap;
         regs.x[27] = image + 0x186b000;
         regs.x[28] = regs.sp + 0x670;
         m.calls.clear();
@@ -102,6 +104,17 @@ TEST_CASE("Amberlith CopyCase judges all six readback pools including padding", 
         REQUIRE(m.calls.back() == Function::QueueFinish);
         REQUIRE(m.trace.completions == kind + 1);
     }
+    const auto levels = judge(bring_levels, 0, setup.x[26]);
+    REQUIRE(levels.x[30] == image + 0xf01d8);
+    REQUIRE(levels.x[2] == 1);
+    REQUIRE(std::ranges::count(m.calls, Function::TextureInitialize) == 1);
+    const auto result = judge(levels_case, 0);
+    REQUIRE(result.x[2] == 1);
+    REQUIRE(std::ranges::count(m.calls, Function::TextureViewSetLevels) == 3);
+    REQUIRE(std::ranges::count(m.calls, Function::CommandBufferCopyBufferToTexture) == 3);
+    REQUIRE(std::ranges::count(m.calls, Function::CommandBufferCopyTextureToBuffer) == 3);
+    REQUIRE(m.calls.back() == Function::QueueFinish);
+    REQUIRE(m.trace.completions == 7);
 }
 
 TEST_CASE("A64 subregion copies preserve surrounding texels, pitched rows and guards") {
@@ -151,6 +164,63 @@ TEST_CASE("A64 subregion copies preserve surrounding texels, pitched rows and gu
             CHECK(m.arena->Read<u32>(kStorage + destination + 64 + 4 * (y * 8 + x)) == pixel);
         }
     }
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("A64 views retain exactly one array mip through clear, blit and readback") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 4});
+    m.Call("nvnTextureBuilderSetSize3D", {kBuilder, 64, 64, 2});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 3});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 0});
+    REQUIRE(m.Call("nvnTextureInitialize", {kFirst, kBuilder}) == 1);
+    constexpr u64 source = kBuilder + 16, destination = kBuilder + 32, region = kBuilder + 48;
+    constexpr std::array<u64, 2> pointers{kFirst, source};
+    constexpr std::array<f32, 4> red{1, 0, 0, 1};
+    constexpr std::array<i32, 6> rect{0, 0, 0, 32, 32, 1};
+    auto* bytes = m.arena->Base();
+    std::memset(bytes + kStorage, 0xa5, 0xc000);
+    std::memcpy(bytes + kBuilder, pointers.data(), sizeof(pointers));
+    m.Call("nvnTextureViewSetDefaults", {source});
+    m.Call("nvnTextureViewSetTarget", {source, 1});
+    m.Call("nvnTextureViewSetLevels", {source, 1, 1});
+    m.Call("nvnTextureViewSetLayers", {source, 1, 1});
+    std::memcpy(bytes + destination, bytes + source, 16);
+    m.Call("nvnTextureViewSetLayers", {destination, 0, 1});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, kBuilder + 8});
+    std::memcpy(bytes + kBuilder, red.data(), sizeof(red));
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 32, 32});
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 0, 0, 32, 32});
+    m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    std::memcpy(bytes + region, rect.data(), sizeof(rect));
+    m.Call("nvnCommandBufferCopyTextureToTexture",
+           {kCommand, kFirst, source, region, kFirst, destination, region});
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, destination, region, kGpu + 0xd000});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memset(bytes + kBuilder, 0xee, 96);
+    std::memcpy(bytes + kBuilder, &handle, sizeof(handle));
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, handle});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Drain();
+    REQUIRE(m.trace.completions == 1);
+    for (u32 i = 0; i < 0xc000; i += 4) {
+        const u32 offset = i % 0x6000;
+        const bool selected = offset >= 0x4000 && offset < 0x5000;
+        REQUIRE(m.arena->Read<u32>(kStorage + i) == (selected ? 0xff0000ff : 0xa5a5a5a5));
+    }
+    for (u32 i = 0; i < 0x1000; i += 4) {
+        REQUIRE(m.arena->Read<u32>(kStorage + 0xd000 + i) == 0xff0000ff);
+    }
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Call("nvnQueueFinalize", {kQueue});
     CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
 }
 

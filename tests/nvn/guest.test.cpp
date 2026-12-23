@@ -781,6 +781,40 @@ TEST_CASE("A64 textures retain exact mapped ranges independently of builder, poo
     CHECK(m.Call("nvnTextureBuilderGetMemoryOffset", {b}) == 4096);
     const auto initialize = m.Lookup("nvnTextureInitialize");
 
+    SECTION("View offsets use the parent chain and exclude the texture's pool offset") {
+        constexpr u64 v = tile;
+        m.Call("nvnTextureBuilderSetTarget", {b, 4});
+        m.Call("nvnTextureBuilderSetDepth", {b, 2});
+        REQUIRE(m.Call("nvnTextureBuilderGetStorageSize", {b}) == 49152);
+        REQUIRE(m.Call("nvnTextureInitialize", {texture, b}) == 1);
+        m.Call("nvnTextureViewSetDefaults", {v});
+        CHECK(m.Call("nvnTextureGetViewOffset", {texture, v}) == 0);
+        m.Call("nvnTextureViewSetFormat", {v, 0x9a});
+        m.Call("nvnTextureViewSetTarget", {v, 4});
+        constexpr std::array<u64, 3> offsets{0, 16384, 20480};
+        for (u64 layer : {0u, 1u}) {
+            m.Call("nvnTextureViewSetLayers", {v, layer, 1});
+            for (u64 mip = 0; mip < offsets.size(); ++mip) {
+                m.Call("nvnTextureViewSetLevels", {v, mip, 0});
+                const auto offset = 24576 * layer + offsets[mip];
+                CHECK(m.Call("nvnTextureBuilderGetViewOffset", {b, v}) == offset);
+                CHECK(m.Call("nvnTextureGetViewOffset", {texture, v}) == offset);
+            }
+        }
+        m.Call("nvnTextureViewSetLevels", {v, 2, 2});
+        m.Run(m.Lookup("nvnTextureGetViewOffset"), {texture, v});
+        CHECK(m.error == Error::InvalidState);
+        m.Call("nvnTextureViewSetLevels", {v, 1, 2});
+        m.Call("nvnTextureViewSetLayers", {v, 1, 2});
+        m.Run(m.Lookup("nvnTextureBuilderGetViewOffset"), {b, v});
+        CHECK(m.error == Error::InvalidState);
+        m.Run(m.Lookup("nvnTextureGetViewOffset"), {texture, kStack - 8});
+        CHECK(m.error == Error::InvalidMemory);
+        m.Call("nvnTextureFinalize", {texture});
+        m.Run(m.Lookup("nvnTextureGetViewOffset"), {texture, v});
+        CHECK(m.error == Error::InvalidObject);
+    }
+
     SECTION("Rejected initialization does not publish a handle or leave a pin") {
         for (const auto offset : std::array<u64, 4>{~u64{0}, 1, size - 512, 0x7ffffffffffffe00}) {
             m.Call("nvnTextureBuilderSetStorage", {b, pool, offset});
@@ -901,6 +935,119 @@ TEST_CASE("A64 textures retain exact mapped ranges independently of builder, poo
     }
 }
 
+TEST_CASE("A64 texture views are copied by value and only compare active overrides") {
+    Machine m;
+    m.Start();
+    constexpr u64 v = kStack - 16, other = kBuilder, out = other + 16;
+    auto* bytes = m.arena->Base();
+    std::memset(bytes + v - 1, 0xee, 17);
+    REQUIRE(m.Call("nvnTextureViewSetDefaults", {v}) == v);
+    CHECK(bytes[v - 1] == 0xee);
+    CHECK(std::ranges::all_of(std::span{bytes + v, 16}, [](u8 x) { return !x; }));
+    m.Call("nvnTextureViewSetDefaults", {other});
+    CHECK(m.Call("nvnTextureViewCompare", {v, other}) == 1);
+    std::array<u32, 4> words{};
+    const auto values = [&] {
+        std::memcpy(words.data(), bytes + out, sizeof(words));
+        return words;
+    };
+    std::memset(bytes + out, 0xee, sizeof(words));
+    CHECK(m.Call("nvnTextureViewGetLevels", {v, out, out + 4}) == 0);
+    CHECK(m.Call("nvnTextureViewGetLayers", {v, out + 8, out + 12}) == 0);
+    CHECK(values() == std::array<u32, 4>{});
+    CHECK(m.Call("nvnTextureViewGetTarget", {v, out}) == 0);
+    CHECK(m.Call("nvnTextureViewGetFormat", {v, out}) == 0);
+    CHECK(m.Call("nvnTextureViewGetDepthStencilMode", {v, out}) == 0);
+    CHECK(m.Call("nvnTextureViewGetSwizzle", {v, out, out + 4, out + 8, out + 12}) == 0);
+    m.Call("nvnTextureViewSetTarget", {v, 0});
+    CHECK(m.Call("nvnTextureViewCompare", {v, other}) == 0);
+    m.Call("nvnTextureViewSetTarget", {v, 4});
+    m.Call("nvnTextureViewSetFormat", {v, 0x9a});
+    m.Call("nvnTextureViewSetSwizzle", {v, 3, 5, 0, 1});
+    m.Call("nvnTextureViewSetDepthStencilMode", {v, 1});
+    m.Call("nvnTextureViewSetLevels", {v, 1, 2});
+    m.Call("nvnTextureViewSetLayers", {v, 513, 300});
+    std::memcpy(bytes + other, bytes + v, 16);
+    CHECK(m.Call("nvnTextureViewCompare", {v, other}) == 1);
+    CHECK(m.Call("nvnTextureViewGetLevels", {v, out, out + 4}) == 1);
+    CHECK(m.Call("nvnTextureViewGetLayers", {v, out + 8, out + 12}) == 1);
+    CHECK(values() == std::array<u32, 4>{1, 2, 513, 300});
+    CHECK(m.Call("nvnTextureViewGetDepthStencilMode", {v, out}) == 1);
+    CHECK(m.Call("nvnTextureViewGetFormat", {v, out + 4}) == 1);
+    CHECK(m.Call("nvnTextureViewGetTarget", {v, out + 8}) == 1);
+    CHECK(values() == std::array<u32, 4>{1, 0x9a, 4, 300});
+    CHECK(m.Call("nvnTextureViewGetSwizzle", {v, out, out + 4, out + 8, out + 12}) == 1);
+    CHECK(values() == std::array<u32, 4>{3, 5, 0, 1});
+    m.Run(m.Lookup("nvnTextureViewGetLayers"), {v, out, kStack - 2});
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(values()[0] == 3);
+    m.Run(m.Lookup("nvnTextureViewCompare"), {v, v + 1});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnTextureViewSetDefaults"), {v + 1});
+    CHECK(m.error == Error::InvalidMemory);
+    for (const auto bad : {~u64{}, u64{65536}}) {
+        m.Run(m.Lookup("nvnTextureViewSetLevels"), {v, bad, 1});
+        CHECK(m.error == Error::InvalidState);
+        m.Run(m.Lookup("nvnTextureViewSetLayers"), {v, 0, bad});
+        CHECK(m.error == Error::InvalidState);
+    }
+    m.Run(m.Lookup("nvnTextureViewSetSwizzle"), {v, 2, 3, 4, 6});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureViewSetLevels"), {v, 256, 1});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureViewSetFormat"), {v, 0x10025});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureViewSetTarget"), {v, 257});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnTextureViewSetDepthStencilMode"), {v, 2});
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.Call("nvnTextureViewCompare", {v, other}) == 1);
+    m.Call("nvnTextureViewSetDepthStencilMode", {v, 0});
+    CHECK(m.Call("nvnTextureViewCompare", {v, other}) == 0);
+    m.Call("nvnTextureViewSetDefaults", {v});
+    m.Call("nvnTextureViewSetDefaults", {other});
+    bytes[other + 2] = 3;
+    CHECK(m.Call("nvnTextureViewCompare", {v, other}) == 1);
+}
+
+TEST_CASE("A64 image regions use the selected mip's extent and effective format") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x9a});
+    m.Call("nvnTextureBuilderSetLevels", {kBuilder, 3});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    constexpr u64 view = kBuilder + 32;
+    constexpr std::array<i32, 6> too_wide{0, 0, 0, 5, 3, 1}, fits{0, 0, 0, 4, 3, 1};
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetFormat", {view, 0x25});
+    m.Call("nvnTextureViewSetLevels", {view, 1, 2});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, too_wide.data(), sizeof(too_wide));
+    const auto copy = m.Lookup("nvnCommandBufferCopyTextureToBuffer");
+    m.Run(copy, {kCommand, kSecond, view, kBuilder, kGpu + 8192});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    std::memcpy(m.arena->Base() + kBuilder, fits.data(), sizeof(fits));
+    m.Run(copy, {kCommand, kSecond, view, kBuilder, kGpu + 8192});
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnTextureViewSetDefaults", {view});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Drain();
+    REQUIRE(m.trace.reads.size() == 1);
+    const auto& image = m.trace.reads.front().image;
+    CHECK(image.format == Format::Rgba8Unorm);
+    CHECK(image.extent.width == 4);
+    CHECK(image.extent.height == 3);
+    CHECK(image.storage.offset == 4096 + 512);
+    CHECK(image.storage.size == 512);
+    REQUIRE(m.Image(kSecond));
+    CHECK(m.Image(kSecond)->value.format == Format::Bgra8Unorm);
+    CHECK(m.Image(kSecond)->value.levels == 3);
+}
+
 TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments before recording") {
     Machine m;
     CreateTargets(m);
@@ -910,13 +1057,30 @@ TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments
     CHECK(m.error == Error::InvalidMemory);
     m.Run(set, {kCommand, 2, kBuilder});
     CHECK(m.error == Error::Unsupported);
-    m.Run(set, {kCommand, 1, kBuilder, kBuilder});
+    constexpr u64 view = kBuilder + 32;
+    std::memcpy(m.arena->Base() + kBuilder, &kFirst, sizeof(kFirst));
+    std::memcpy(m.arena->Base() + kBuilder + 8, &view, sizeof(view));
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetFormat", {view, 0x9a});
+    m.Run(set, {kCommand, 1, kBuilder, kBuilder + 8});
     CHECK(m.error == Error::Unsupported);
+    m.Run(set, {kCommand, 1, kBuilder, kStack - 4});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetLayers", {view, 1, 1});
+    m.Run(set, {kCommand, 1, kBuilder, kBuilder + 8});
+    CHECK(m.error == Error::InvalidState);
     m.Run(m.Lookup("nvnCommandBufferClearColor"), {kCommand, 0, kStack - 12, 15});
     CHECK(m.error == Error::InvalidMemory);
     m.Run(m.Lookup("nvnCommandBufferClearColor"), {kCommand, 0, kBuilder, 7});
     CHECK(m.error == Error::Unsupported);
     const auto copy = m.Lookup("nvnCommandBufferCopyTextureToBuffer");
+    m.Run(copy, {kCommand, kFirst, kStack - 8, kBuilder, kGpu});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetLevels", {view, 1, 1});
+    m.Run(copy, {kCommand, kFirst, view, kBuilder, kGpu});
+    CHECK(m.error == Error::InvalidState);
     m.Run(copy, {kCommand, kFirst, 0, kStack - 20, kGpu});
     CHECK(m.error == Error::InvalidMemory);
     const std::array<i32, 6> outside{1, 0, 0, 8, 6, 1};
@@ -988,7 +1152,10 @@ TEST_CASE("A64 copy commands refuse invalid images, flags, overlap and unmapped 
     std::memcpy(m.arena->Base() + kBuilder, region.data(), sizeof(region));
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     const auto upload = m.Lookup("nvnCommandBufferCopyBufferToTexture");
-    m.Run(upload, {kCommand, kGpu, kFirst, kBuilder, kBuilder});
+    constexpr u64 view = kBuilder + 32;
+    m.Call("nvnTextureViewSetDefaults", {view});
+    m.Call("nvnTextureViewSetFormat", {view, 0x9a});
+    m.Run(upload, {kCommand, kGpu, kFirst, view, kBuilder});
     CHECK(m.error == Error::Unsupported);
     m.Run(upload, {kCommand, kGpu, kFirst, 0, kBuilder, 1});
     CHECK(m.error == Error::Unsupported);
@@ -1110,6 +1277,29 @@ TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots thro
         m.Call("nvnQueueFinalize", {kQueue});
         CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
     }
+}
+
+TEST_CASE("Amberlith judges its compiled texture builder and view queries", "[.amberlith]") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    for (u64 offset : {0xe63b8u, 0xe8098u}) {
+        CAPTURE(offset);
+        cpu::Registers regs{};
+        regs.pc = image + offset;
+        regs.sp = kStack - 0x1000;
+        regs.x[23] = regs.x[25] = image + 0x20b000;
+        m.calls.clear();
+        m.RunRegisters(regs);
+        REQUIRE_FALSE(m.error);
+        REQUIRE(regs.x[2] == 1);
+        REQUIRE(regs.x[3] == 1);
+        REQUIRE(regs.x[4] == 0);
+    }
+    REQUIRE(m.calls.size() == 24);
+    CHECK(m.calls.back() == Function::TextureViewCompare);
+    CHECK(std::ranges::count(m.calls, Function::TextureViewCompare) == 4);
 }
 
 TEST_CASE("Amberlith's compiled BringUp creates a pinned target before the first clear", "[.amberlith]") {

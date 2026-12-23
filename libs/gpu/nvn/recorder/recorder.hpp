@@ -21,8 +21,6 @@ struct Pinned {
     std::shared_ptr<const void> owner;
 };
 
-using ImageResolver = std::function<std::optional<Pinned<ImageView>>(u64)>;
-
 struct SetRenderTargets {
     Pinned<ImageView> color;
 };
@@ -102,6 +100,7 @@ enum class Error {
     LimitExceeded
 };
 using Result = std::expected<u64, Error>;
+using ImageResolver = std::function<std::expected<Pinned<ImageView>, Error>(u64 texture, u64 view)>;
 
 struct SnapshotBudget {
     std::size_t commands, upload_bytes;

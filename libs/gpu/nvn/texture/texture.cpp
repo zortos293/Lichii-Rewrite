@@ -4,16 +4,21 @@
 // Copyright (c) 2020 h1k421
 #include "gpu/nvn/texture/texture.hpp"
 
+#include <utility>
+
 #include "gpu/nvn/api/bindings.hpp"
 #include "gpu/nvn/recorder/return.hpp"
+#include "gpu/nvn/texture/view.hpp"
 
 namespace lichii::gpu::nvn {
 namespace {
 
-Result Swizzle(Memory memory, const TextureBuilder& builder, std::array<u64, 4> addresses) {
-    std::array<std::span<std::byte>, 4> outputs{};
+template <std::size_t N, class T>
+Result Outputs(Memory memory, std::array<u64, N> addresses, std::array<T, N> values, bool present,
+               bool optional = false) {
+    std::array<std::span<std::byte>, N> outputs{};
     for (std::size_t i = 0; i < addresses.size(); ++i) {
-        if (addresses[i]) {
+        if (!optional || addresses[i]) {
             outputs[i] = memory.View({addresses[i], sizeof(u32)});
             if (outputs[i].empty()) {
                 return std::unexpected(Error::InvalidMemory);
@@ -22,11 +27,97 @@ Result Swizzle(Memory memory, const TextureBuilder& builder, std::array<u64, 4> 
     }
     for (std::size_t i = 0; i < outputs.size(); ++i) {
         if (!outputs[i].empty()) {
-            const u32 value = builder.swizzle[i];
+            const u32 value = values[i];
             std::memcpy(outputs[i].data(), &value, sizeof(value));
         }
     }
-    return 0;
+    return present;
+}
+
+template <class Binding>
+Result ViewCall(Memory memory, const Binding& args) {
+    using enum Function;
+    using V = TextureView;
+    constexpr auto fn = Binding::kFunction;
+    if constexpr (fn == TextureViewCompare) {
+        const auto a = memory.Read<V>(args.a.address);
+        const auto b = memory.Read<V>(args.b.address);
+        if (!a || !b) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        return *a == *b;
+    } else {
+        const auto address = args.v.address;
+        auto view = fn == TextureViewSetDefaults ? std::optional{V{}} : memory.Read<V>(address);
+        if (!view) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        auto& v = *view;
+        if constexpr (fn == TextureViewGetLevels) {
+            return Outputs(memory, std::array{args.base.address, args.n.address},
+                           std::array{v.level, v.levels}, v.Has(V::kLevels));
+        } else if constexpr (fn == TextureViewGetLayers) {
+            return Outputs(memory, std::array{args.min.address, args.n.address},
+                           std::array{v.layer, v.layers}, v.Has(V::kLayers));
+        } else if constexpr (fn == TextureViewGetFormat) {
+            return Outputs(memory, std::array{args.format.address}, std::array{v.format}, v.Has(V::kFormat));
+        } else if constexpr (fn == TextureViewGetTarget) {
+            return Outputs(memory, std::array{args.target.address}, std::array{v.target}, v.Has(V::kTarget));
+        } else if constexpr (fn == TextureViewGetSwizzle) {
+            return Outputs(memory, {args.r.address, args.g.address, args.b.address, args.a.address},
+                           v.swizzle, v.Has(V::kSwizzle));
+        } else if constexpr (fn == TextureViewGetDepthStencilMode) {
+            return Outputs(memory, std::array{args.mode.address}, std::array{u32{v.set} >> 6},
+                           v.Has(V::kMode));
+        } else if constexpr (fn == TextureViewSetLevels) {
+            if (!std::in_range<u8>(args.base) || !std::in_range<u8>(args.n)) {
+                return std::unexpected(Error::InvalidState);
+            }
+            v.level = static_cast<u8>(args.base);
+            v.levels = static_cast<u8>(args.n);
+            v.set |= V::kLevels;
+        } else if constexpr (fn == TextureViewSetLayers) {
+            if (!std::in_range<u16>(args.min) || !std::in_range<u16>(args.n)) {
+                return std::unexpected(Error::InvalidState);
+            }
+            v.layer = static_cast<u16>(args.min);
+            v.layers = static_cast<u16>(args.n);
+            v.set |= V::kLayers;
+        } else if constexpr (fn == TextureViewSetFormat) {
+            if (!std::in_range<u16>(static_cast<i32>(args.format))) {
+                return std::unexpected(Error::InvalidState);
+            }
+            v.format = static_cast<u16>(args.format);
+            v.set |= V::kFormat;
+        } else if constexpr (fn == TextureViewSetTarget) {
+            if (!std::in_range<u8>(static_cast<i32>(args.target))) {
+                return std::unexpected(Error::InvalidState);
+            }
+            v.target = static_cast<u8>(args.target);
+            v.set |= V::kTarget;
+        } else if constexpr (fn == TextureViewSetSwizzle) {
+            const std::array channels{args.r, args.g, args.b, args.a};
+            for (std::size_t i = 0; i < channels.size(); ++i) {
+                if (static_cast<u32>(channels[i]) > 5) {
+                    return std::unexpected(Error::InvalidState);
+                }
+                v.swizzle[i] = static_cast<u8>(channels[i]);
+            }
+            v.set |= V::kSwizzle;
+        } else if constexpr (fn == TextureViewSetDepthStencilMode) {
+            const auto mode = static_cast<u32>(args.mode);
+            if (mode > 1) {
+                return std::unexpected(Error::InvalidState);
+            }
+            v.set = static_cast<u8>((v.set & 0x3f) | V::kMode | (mode << 6));
+        } else {
+            static_assert(fn == TextureViewSetDefaults);
+        }
+        if (!memory.Write(address, v)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        return 0;
+    }
 }
 
 } // namespace
@@ -90,7 +181,9 @@ template <class Binding>
 Result Textures::Execute(const Binding& args, const Recorder& recorder) {
     using enum Function;
     constexpr auto fn = Binding::kFunction;
-    if constexpr (fn == TextureCompare) {
+    if constexpr (kNames[static_cast<u16>(fn)].starts_with("nvnTextureView")) {
+        return ViewCall(memory_, args);
+    } else if constexpr (fn == TextureCompare) {
         const auto* a = Find(args.a.address);
         const auto* b = Find(args.b.address);
         if (!a || !b) {
@@ -124,8 +217,8 @@ Result Textures::Execute(const Binding& args, const Recorder& recorder) {
             } else if constexpr (fn == TextureGetStorageSize) {
                 return texture->image.value.storage.size;
             } else if constexpr (fn == TextureGetSwizzle) {
-                return Swizzle(memory_, texture->builder,
-                               {args.r.address, args.g.address, args.b.address, args.a.address});
+                return Outputs(memory_, {args.r.address, args.g.address, args.b.address, args.a.address},
+                               texture->builder.swizzle, false, true);
             }
             b = texture->builder;
         } else {
@@ -135,7 +228,8 @@ Result Textures::Execute(const Binding& args, const Recorder& recorder) {
             }
             b = *builder;
             if constexpr (fn == TextureBuilderGetSwizzle) {
-                return Swizzle(memory_, b, {args.r.address, args.g.address, args.bl.address, args.a.address});
+                return Outputs(memory_, {args.r.address, args.g.address, args.bl.address, args.a.address},
+                               b.swizzle, false, true);
             } else if constexpr (fn == TextureBuilderGetPackagedTextureLayout) {
                 if (!memory_.Write(args.layout.address, b.packaged_layout & 0xfffu)) {
                     return std::unexpected(Error::InvalidMemory);
@@ -229,10 +323,22 @@ Result Textures::Execute(const Binding& args, const Recorder& recorder) {
                 return 0;
             }
         } else if constexpr (fn == TextureBuilderGetViewOffset || fn == TextureGetViewOffset) {
-            if (args.v.address) {
-                return std::unexpected(Error::Unsupported);
+            if (!args.v.address) {
+                return 0;
             }
-            return 0;
+            const auto view = memory_.Read<TextureView>(args.v.address);
+            if (!view) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            const auto storage = DescribeTexture(b);
+            if (!storage) {
+                return std::unexpected(storage.error());
+            }
+            const auto selection = view->Select(storage->image);
+            if (!selection) {
+                return std::unexpected(selection.error());
+            }
+            return selection->offset;
         } else if constexpr (fn == TextureBuilderGetDevice) {
             return b.device;
         } else if constexpr (fn == TextureBuilderGetFlags || fn == TextureGetFlags) {
@@ -417,6 +523,34 @@ Result Textures::Invoke(Function fn, Frame<u64>& frame, const Recorder& recorder
         return route(a64::TextureGetWidth{});
     case TextureGetZCullStorageSize:
         return route(a64::TextureGetZCullStorageSize{});
+    case TextureViewCompare:
+        return route(a64::TextureViewCompare{});
+    case TextureViewGetDepthStencilMode:
+        return route(a64::TextureViewGetDepthStencilMode{});
+    case TextureViewGetFormat:
+        return route(a64::TextureViewGetFormat{});
+    case TextureViewGetLayers:
+        return route(a64::TextureViewGetLayers{});
+    case TextureViewGetLevels:
+        return route(a64::TextureViewGetLevels{});
+    case TextureViewGetSwizzle:
+        return route(a64::TextureViewGetSwizzle{});
+    case TextureViewGetTarget:
+        return route(a64::TextureViewGetTarget{});
+    case TextureViewSetDefaults:
+        return route(a64::TextureViewSetDefaults{});
+    case TextureViewSetDepthStencilMode:
+        return route(a64::TextureViewSetDepthStencilMode{});
+    case TextureViewSetFormat:
+        return route(a64::TextureViewSetFormat{});
+    case TextureViewSetLayers:
+        return route(a64::TextureViewSetLayers{});
+    case TextureViewSetLevels:
+        return route(a64::TextureViewSetLevels{});
+    case TextureViewSetSwizzle:
+        return route(a64::TextureViewSetSwizzle{});
+    case TextureViewSetTarget:
+        return route(a64::TextureViewSetTarget{});
     default:
         return std::unexpected(Error::Unsupported);
     }
