@@ -15,6 +15,7 @@
 #include "os/service/acc/register.hpp"
 #include "os/service/aoc/register.hpp"
 #include "os/service/family.hpp"
+#include "os/service/mii/mii.results.hpp"
 #include "os/service/set/set.results.hpp"
 #include "os/service/sm/sm.results.hpp"
 #include "os/service/time/register.hpp"
@@ -285,6 +286,90 @@ TEST_CASE_METHOD(Boot, "account: both selectors, qualified users, domain profile
     CHECK(Call(acc, {.command = 0, .domain = profile, .output = {kBuffer, 128}}) == base);
     CHECK(Send(acc, {4, 8, 0, 0, 2, profile})[10] == 0);
     Call(acc, {.command = 1, .domain = profile}, result::sf::kTargetObjectNotFound);
+}
+
+TEST_CASE_METHOD(Boot, "profile: LoadImage writes one complete 256x256 JPEG of the advertised size") {
+    const auto acc = Open("acc:u0");
+    const auto uid = Call(acc, {4});
+    const auto profile = Child(acc, {5, {uid.begin() + 8, uid.begin() + 12}});
+    const auto size = Call(profile, {10})[8];
+    REQUIRE(size > 4);
+    REQUIRE(size <= 0x20000);
+    REQUIRE(arena->Write<u8>(kBuffer + size - 1, 0x7a));
+    CHECK(Call(profile, {.command = 11, .receive = {{kBuffer, size - 1}}})[8] == size);
+    CHECK(arena->Read<u16>(kBuffer) == 0xd8ff);
+    CHECK(arena->Read<u8>(kBuffer + size - 2) == 0xff);
+    CHECK(arena->Read<u8>(kBuffer + size - 1) == 0x7a);
+    REQUIRE(arena->Write<u8>(kBuffer + size, 0x7b));
+    REQUIRE(Call(profile, {.command = 11, .receive = {{kBuffer, 0x20000}}})[8] == size);
+    CHECK(arena->Read<u8>(kBuffer + size) == 0x7b);
+    CHECK(arena->Read<u16>(kBuffer) == 0xd8ff);
+    CHECK(arena->Read<u16>(kBuffer + size - 2) == 0xd9ff);
+    u32 offset = 2;
+    while (arena->Read<u16>(kBuffer + offset) != 0xc0ff) {
+        REQUIRE(offset + 4 <= size);
+        REQUIRE(arena->Read<u8>(kBuffer + offset) == 0xff);
+        REQUIRE(arena->Read<u8>(kBuffer + offset + 1) != 0xda);
+        offset += 2u + std::byteswap(arena->Read<u16>(kBuffer + offset + 2).value());
+    }
+    REQUIRE(offset + 9 <= size);
+    CHECK(std::byteswap(arena->Read<u16>(kBuffer + offset + 5).value()) == 256);
+    CHECK(std::byteswap(arena->Read<u16>(kBuffer + offset + 7).value()) == 256);
+    REQUIRE(Call(profile, {.command = 11, .receive = {{kBuffer + 0x20000, size}}})[8] == size);
+    CHECK(std::memcmp(arena->Access(kBuffer, size, MemoryPermission::Read),
+                      arena->Access(kBuffer + 0x20000, size, MemoryPermission::Read), size) == 0);
+}
+
+TEST_CASE_METHOD(Boot, "mii: default templates and the empty local database are separate sources") {
+    const auto root = Open("mii:u");
+    const auto db = Child(root, {0, {0}});
+    for (u32 source : {0u, 1u, 2u, 3u}) {
+        CAPTURE(source);
+        CHECK(Call(db, {0, {source}})[8] == 0);
+        CHECK(Call(db, {2, {source}})[8] == (source < 2 ? 0 : 6));
+    }
+    CHECK(Call(db, {1})[8] == 0);
+    constexpr u32 info = 0x58;
+    constexpr u32 element = info + 4;
+    REQUIRE(arena->Write<u32>(kBuffer, 0xabcdef));
+    CHECK(Call(db, {.command = 3, .data = {1}, .receive = {{kBuffer, element}}})[8] == 0);
+    Call(db, {.command = 3, .data = {2}, .receive = {{kBuffer, 6 * element - 1}}},
+         result::mii::kBufferTooSmall);
+    CHECK(arena->Read<u32>(kBuffer) == 0xabcdef);
+    REQUIRE(arena->Write<u32>(kBuffer + 6 * element, 0xcafe));
+    REQUIRE(Call(db, {.command = 3, .data = {2}, .receive = {{kBuffer, 8 * element}}})[8] == 6);
+    CHECK(arena->Read<u32>(kBuffer + 6 * element) == 0xcafe);
+    constexpr u32 second = kBuffer + 0x1000;
+    REQUIRE(Call(db, {.command = 4, .data = {3}, .receive = {{second, 6 * info}}})[8] == 6);
+    using Appearance = std::array<u8, info - 16>;
+    std::array<Appearance, 6> seen{};
+    for (u32 i = 0; i < 6; ++i) {
+        CAPTURE(i);
+        const auto address = kBuffer + i * element;
+        CHECK(arena->Read<u32>(address + info) == 1);
+        const auto built = Call(db, {7, {i}});
+        CHECK(Value<u16>(built, 12) != 0);
+        CHECK(Value<u16>(built, 17) == 0);
+        CHECK((built[9] & 0x00f00000) == 0x00400000);
+        CHECK((built[10] & 0xc0) == 0x80);
+        CHECK(arena->Read<std::array<u32, 4>>(address) != Value<std::array<u32, 4>>(built));
+        const auto appearance = Value<Appearance>(built, 12);
+        CHECK(arena->Read<Appearance>(address + 16) == appearance);
+        CHECK(arena->Read<Appearance>(second + i * info + 16) == appearance);
+        CHECK_FALSE(std::ranges::contains(seen, appearance));
+        seen[i] = appearance;
+    }
+    Call(db, {7, {6}}, result::mii::kInvalid);
+    Call(db, {7, {0xffffffff}}, result::mii::kInvalid);
+    CHECK(Call(db, {0, {3}})[8] == 0);
+    CHECK(Call(Child(Open("mii:e"), {0, {0}}), {2, {1}})[8] == 0);
+    const auto missing = UnimplementedCalls();
+    CHECK_FALSE(std::ranges::contains(missing, "nn::mii::detail::IDatabaseService::IsUpdated",
+                                      &UnimplementedCall::name));
+    CHECK_FALSE(std::ranges::contains(missing, "nn::mii::detail::IDatabaseService::IsFullDatabase",
+                                      &UnimplementedCall::name));
+    Call(root, {99}, result::sf::kUnknownMethodId);
+    Call(db, {6, {0, 0, 0}}, result::sf::kUnknownMethodId);
 }
 
 TEST_CASE_METHOD(Boot, "acc-app: accept the exact save thumbnail size for the selected user only") {

@@ -26,6 +26,10 @@ using namespace result::account;
 
 constexpr Uid kPlayer{{1}};
 constexpr ProfileBase kProfile{kPlayer, 0, {{'P', 'l', 'a', 'y', 'e', 'r'}}};
+constexpr u8 kPicture[] = {
+#embed "player.jpg"
+};
+static_assert(sizeof(kPicture) <= 0x20000);
 
 class Profile final : public IProfile {
 public:
@@ -40,10 +44,13 @@ public:
         return kSuccess;
     }
     Result GetImageSize(u32& size) override {
-        size = 0;
+        size = sizeof(kPicture);
         return kSuccess;
     }
-    Result LoadImage(OutBuffer<u8>, u32& size) override { return GetImageSize(size); }
+    Result LoadImage(OutBuffer<u8> image, u32& size) override {
+        image.WriteAll(kPicture);
+        return GetImageSize(size);
+    }
 };
 
 struct Application {
