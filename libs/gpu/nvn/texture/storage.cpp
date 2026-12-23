@@ -34,6 +34,33 @@ u8 Tile(u32 units) {
     return static_cast<u8>(std::bit_width(std::clamp(units, 1u, 16u)) - 1);
 }
 
+std::optional<u32> FormatWord(Format format, std::array<u8, 4> swizzle) {
+    u32 base{};
+    switch (format) {
+    case Format::Rgba8Unorm:
+        base = 0x58d24908;
+        break;
+    case Format::Bgra8Unorm:
+        base = 0x54e24908;
+        break;
+    case Format::D32Float:
+        base = 0x7017ffaf;
+        break;
+    default:
+        return {};
+    }
+    u32 word = base & 0x7ffff;
+    for (u32 i = 0; i < swizzle.size(); ++i) {
+        const u32 channel = swizzle[i];
+        if (channel > 5) {
+            return {};
+        }
+        const u32 source = channel == 0 ? 0 : channel == 1 ? 7 : (base >> (19 + (channel - 2) * 3)) & 7;
+        word |= source << (19 + i * 3);
+    }
+    return word;
+}
+
 } // namespace
 
 std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
@@ -172,6 +199,69 @@ std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view)
     image.levels = image.layers = 1;
     image.layer_stride = 0;
     return surface;
+}
+
+std::expected<std::array<u32, 8>, Error> Textures::Descriptor(u64 address, u64 view, bool image,
+                                                              const Recorder& recorder) const {
+    using V = TextureView;
+    const auto* texture = Find(address);
+    if (!texture) {
+        return std::unexpected(Error::InvalidObject);
+    }
+    const auto& b = texture->builder;
+    const auto* pool = recorder.FindPool(b.pool);
+    if (!pool || pool->id != b.pool_id) {
+        return std::unexpected(Error::InvalidObject);
+    }
+    const auto v = view ? memory_.Read<V>(view) : std::optional{V{}};
+    if (!v) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+    const auto& parent = texture->image.value;
+    const auto selection = v->Select(parent);
+    if (!selection) {
+        return std::unexpected(selection.error());
+    }
+    const auto target = v->Has(V::kTarget) ? v->target : b.target;
+    const auto format = v->Has(V::kFormat) ? PixelFormat(v->format) : parent.format;
+    const auto word = FormatWord(format, v->Has(V::kSwizzle) ? v->swizzle : b.swizzle);
+    if (!word || (format == Format::D32Float) != (parent.format == Format::D32Float) ||
+        (v->Has(V::kMode) && (v->set >> 6) != 0) || parent.levels > 16 ||
+        (target != b.target && !(b.target == k2DArray && target == k2D && selection->layer_count == 1))) {
+        return std::unexpected(Error::Unsupported);
+    }
+    const u32 layer = v->Has(V::kLayers) ? v->layer : 0;
+    const u64 gpu = texture->gpu_address + layer * parent.layer_stride;
+    if (gpu >> 48) {
+        return std::unexpected(Error::Unsupported);
+    }
+    const auto last = parent.levels - 1;
+    const auto high = v->Has(V::kLevels) && v->levels ? selection->mip + v->levels - 1 : last;
+    const u32 depth = target == k2DArray ? selection->layer_count : parent.extent.depth;
+    std::array<u32, 8> tic{};
+    tic[0] = *word;
+    tic[1] = static_cast<u32>(gpu);
+    tic[2] = static_cast<u32>(gpu >> 32) | ((layer >> 3) & 31) << 16 | (layer >> 8) << 29;
+    tic[4] = (parent.extent.width - 1) | (layer & 7) << 16 | 7u << 29;
+    tic[5] = (parent.extent.height - 1) | (depth - 1) << 16 | 1u << 31;
+    tic[7] = selection->mip | high << 4;
+    if (const auto* linear = std::get_if<Linear>(&parent.layout)) {
+        const u64 pitch = linear->row_pitch >> 5;
+        if (pitch > 0xffff || last) {
+            return std::unexpected(Error::Unsupported);
+        }
+        tic[2] |= 2u << 21;
+        tic[3] = static_cast<u32>(pitch);
+        tic[4] |= 7u << 23;
+    } else {
+        const auto block = std::get<BlockLinear>(parent.layout);
+        const u32 type = target == k2DArray ? 5 : static_cast<u32>(target);
+        tic[2] |= 3u << 21 | u32{image} << 24;
+        tic[3] = u32{block.log2_block_height} << 3 | u32{block.log2_block_depth} << 6 | 7u << 16 | last << 28;
+        tic[4] |= type << 23 | 1u << 27;
+        tic[6] = 2u << 23 | 1u << 25;
+    }
+    return tic;
 }
 
 } // namespace lichii::gpu::nvn
