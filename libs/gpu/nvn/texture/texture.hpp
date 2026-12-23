@@ -32,7 +32,7 @@ struct TextureStorage {
 
 class Textures {
 public:
-    explicit Textures(Memory memory) : memory_{memory} {}
+    Textures(Memory memory, u32 api55_minor) : memory_{memory}, api55_minor_{api55_minor} {}
     [[nodiscard]] Result Invoke(Function fn, Frame<u64>& frame, const Recorder& recorder);
     [[nodiscard]] Result Initialize(u64 address, const TextureBuilder& builder, const Pool& pool, u64 base,
                                     Resources& resources);
@@ -49,10 +49,14 @@ private:
     };
 
     const Texture* Find(u64 address) const;
+    Result NvRmSurface(const Texture& texture, const Pool& pool, u64 output) const;
+    Result Texels(Function fn, const Pool& pool, u64 texture, u64 view, u64 region, u64 data, i64 row,
+                  i64 slice) const;
     template <class Binding>
     Result Execute(const Binding& args, const Recorder& recorder);
 
     Memory memory_;
+    u32 api55_minor_;
     u64 next_{1};
     std::unordered_map<u64, Texture> textures_;
 };

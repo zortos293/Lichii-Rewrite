@@ -46,8 +46,8 @@ Do not retire failed work. Drain or stop the device before discarding replay's l
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
 with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
 descriptor-free compute, and direct non-indexed graphics with one RGBA8 UNORM color
-target, one viewport and no vertex inputs or depth attachment. Images are single-sample
-2D views of the first mip and layer. Presentation uses a nearest blit to a FIFO UNORM
+target, one viewport and no vertex inputs or depth attachment. Rendering and blits use
+single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
 swapchain. No general render-state recording, sampled textures, descriptors, stencil,
 masked color clear, frame capture, guest window calls or production resource
 provider. This path stages each operation separately. It is not a performance baseline.
@@ -55,6 +55,8 @@ provider. This path stages each operation separately. It is not a performance ba
 Buffer uploads gather packed or pitched source rows into the destination's staging
 image before a Vulkan buffer-to-image copy. Readback copies the rectangle into packed
 staging, then writes only the guest texels after its fence, optionally reversing Y.
+For a 3D image, staging holds the whole mip. Upload changes one slice before sending
+the volume to Vulkan. Readback selects one slice with the image's Z offset.
 Equal-sized image rectangles use a nearest Vulkan blit with optional X and Y source
 reversal. Both images stay alive through completion. No scaling, filtered copies,
 mirrored uploads or X-mirrored readbacks.

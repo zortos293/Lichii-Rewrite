@@ -44,9 +44,9 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
     const bool depth = image.format == Format::D32Float;
     const auto plan = ImageTransfer::Plan(image);
     if (!plan || (!depth && image.format != Format::Rgba8Unorm) || image.samples != 1 ||
-        image.extent.depth != 1 || image.base_layer || image.layers != 1 || image.base_mip ||
-        image.levels != 1) {
-        throw Error{"single-sample 2D target", VK_ERROR_FORMAT_NOT_SUPPORTED};
+        (!(usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && image.extent.depth != 1) || image.base_layer ||
+        image.layers != 1 || image.base_mip || image.levels != 1) {
+        throw Error{"single-level target", VK_ERROR_FORMAT_NOT_SUPPORTED};
     }
     transfer_ = *plan;
     if (buffers.View(image.storage).empty()) {
@@ -57,9 +57,9 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
     const auto handle = device_.Handle();
     VkImageCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    info.imageType = VK_IMAGE_TYPE_2D;
+    info.imageType = image.extent.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     info.format = HostFormat(image.format);
-    info.extent = {image.extent.width, image.extent.height, 1};
+    info.extent = {image.extent.width, image.extent.height, image.extent.depth};
     info.mipLevels = info.arrayLayers = 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | usage;
@@ -67,7 +67,8 @@ void Target::Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags 
     Check(device_.Loader().vkGetPhysicalDeviceImageFormatProperties(
               device_.Physical(), info.format, info.imageType, info.tiling, info.usage, 0, &properties),
           "check target usage");
-    if (info.extent.width > properties.maxExtent.width || info.extent.height > properties.maxExtent.height) {
+    if (info.extent.width > properties.maxExtent.width || info.extent.height > properties.maxExtent.height ||
+        info.extent.depth > properties.maxExtent.depth) {
         throw Error{"target size", VK_ERROR_FORMAT_NOT_SUPPORTED};
     }
     image_ = CreateHandle<VkImage>("create target", api.vkCreateImage, handle, &info, nullptr);
@@ -138,8 +139,9 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
     if (source) {
         const auto input = buffers.View(source->buffer);
         const auto row = u64{region.width} * 4;
+        const auto first_row = u64{source->z} * copy_.imageExtent.height + u64(region.y);
         for (u32 y = 0; y < region.height; ++y) {
-            const auto offset = ((u64(region.y) + y) * copy_.imageExtent.width + u64(region.x)) * 4;
+            const auto offset = ((first_row + y) * copy_.imageExtent.width + u64(region.x)) * 4;
             std::ranges::copy(input.subspan(y * source->pitch, row), bytes_.data() + offset);
         }
     }
@@ -196,7 +198,7 @@ void Target::Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, 
 }
 
 void Target::Readback(VkCommandBuffer commands, Rect region, BufferRows destination) {
-    copy_.imageOffset = {region.x, region.y, 0};
+    copy_.imageOffset = {region.x, region.y, static_cast<i32>(destination.z)};
     copy_.imageExtent = {region.width, region.height, 1};
     destination_ = destination;
     Readback(commands);
@@ -225,7 +227,7 @@ void Target::Commit(Buffers& buffers) {
     }
     Check(device_.Api().vkInvalidateMappedMemoryRanges(device_.Handle(), 1, &mapped_), "read target");
     if (destination_) {
-        const auto& [buffer, pitch, mirror_y] = *destination_;
+        const auto& [buffer, pitch, mirror_y, z] = *destination_;
         const auto row = u64{copy_.imageExtent.width} * 4;
         const auto height = copy_.imageExtent.height;
         if (!mirror_y && pitch == row) {

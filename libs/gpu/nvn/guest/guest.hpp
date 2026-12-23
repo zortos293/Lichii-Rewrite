@@ -89,7 +89,7 @@ private:
     Memory memory_;
     Recorder recorder_;
     MappedResources resources_;
-    Textures textures_{memory_};
+    Textures textures_{memory_, api55_minor_};
     Replay replay_;
     DeviceState device_{};
     u32 device_generation_{1};
