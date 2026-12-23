@@ -12,7 +12,7 @@ if command -v apt-get >/dev/null; then
     for component in "$@"; do
         case "$component" in
         # Qt: link-time OpenGL, then what its offscreen and xcb platforms load at run time.
-        linux) packages+=(libgl-dev libopengl-dev libegl-dev libdbus-1-3 libfontconfig1 libglib2.0-0t64
+        linux) packages+=(libgl-dev libopengl-dev libegl-dev libdbus-1-3 libfontconfig1 libglib2.0-0t64 libglib2.0-dev
             libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1
             libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
             libxcb1-dev libxcb-randr0-dev libwayland-dev wayland-protocols glslang-tools

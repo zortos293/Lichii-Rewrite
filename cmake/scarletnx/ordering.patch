@@ -1,0 +1,58 @@
+An LDAXR/STLXR loop alone does not order the store before a later guest LDAR (LDR + DMB ISHLD).
+The five A64 barriers were verified on Cortex-A76 in LIRE-8. Cover the A32 STREX emitter too.
+
+diff --git a/tools/sailgen/arm64_a64.h b/tools/sailgen/arm64_a64.h
+index 581dc91..a9d8ac6 100644
+--- a/tools/sailgen/arm64_a64.h
++++ b/tools/sailgen/arm64_a64.h
+@@ -241,6 +241,7 @@ static inline void sgx_machine_inline(SgXAsm* a, SgXIns* i) {
+         sga_w(b, sga_stlxr(sz, 6, 4, 17));
+         sga_w(b, sge_a64_cbnz(6, (SnxU32)((long long)(loop - b->n) / 4) & 0x7FFFF, 0));
+         sga_status(b, fail, differ);
++        sga_w(b, sge_a64_dmb(11));
+         return;
+     case SGX_M_STXP: /* cpu.h's stxp of doublewords (a pair of words is one doubleword's STX): LDAXP and STLXP */
+         sga_monitor(b, 1, (unsigned)sz, fail);
+@@ -255,6 +256,7 @@ static inline void sgx_machine_inline(SgXAsm* a, SgXIns* i) {
+         sga_w(b, sge_a64_stlxp(4, 17, 5, 6, 1));
+         sga_w(b, sge_a64_cbnz(6, (SnxU32)((long long)(loop - b->n) / 4) & 0x7FFFF, 0));
+         sga_status(b, fail, differ);
++        sga_w(b, sge_a64_dmb(11));
+         return;
+     case SGX_M_CAS: { /* CAS: X0 the old value, X5 stored where it was X4 */
+         size_t out;
+@@ -278,6 +280,7 @@ static inline void sgx_machine_inline(SgXAsm* a, SgXIns* i) {
+                     b->p[skip + 2] = (unsigned char)(w >> 16), b->p[skip + 3] = (unsigned char)(w >> 24);
+             }
+         }
++        sga_w(b, sge_a64_dmb(11));
+         return;
+     }
+     case SGX_M_CASP: { /* CASP of doublewords: X0:X1 the old pair, X6:X7 stored where it was X4:X5 */
+@@ -300,6 +303,7 @@ static inline void sgx_machine_inline(SgXAsm* a, SgXIns* i) {
+                 b->p[skip] = (unsigned char)w, b->p[skip + 1] = (unsigned char)(w >> 8),
+                 b->p[skip + 2] = (unsigned char)(w >> 16), b->p[skip + 3] = (unsigned char)(w >> 24);
+         }
++        sga_w(b, sge_a64_dmb(11));
+         return;
+     }
+     case SGX_M_RMW: { /* the LSE atomics' operations in a load-exclusive loop: X0 the old value, X4 the operand */
+@@ -331,6 +335,7 @@ static inline void sgx_machine_inline(SgXAsm* a, SgXIns* i) {
+         }
+         sga_w(b, sga_stlxr(sz, 7, 6, 17));
+         sga_w(b, sge_a64_cbnz(7, (SnxU32)((long long)(loop - b->n) / 4) & 0x7FFFF, 0));
++        sga_w(b, sge_a64_dmb(11));
+         return;
+     }
+     case SGX_M_CRC: { /* CRC32{B,H,W,X} or CRC32C* X0 = X4 of X5 */
+diff --git a/tools/sailgen/arm64_a32.h b/tools/sailgen/arm64_a32.h
+--- a/tools/sailgen/arm64_a32.h
++++ b/tools/sailgen/arm64_a32.h
+@@ -167,6 +167,7 @@
+             sgx_a32_bind(g, b, fail);
+             sga_w(b, sge_a64_movz(0, 1, 0, 0));
+             sgx_a32_bind(g, b, done);
++            sga_w(b, sge_a64_dmb(11));
+             return;
+         }
+         case SGX_A32_CHECK: sgx_a32_leave(g, b); return;

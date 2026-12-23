@@ -1,4 +1,10 @@
 {
+  "sdl3": {
+    "repo": "libsdl-org/SDL",
+    "version": "release-3.4.22",
+    "hash": "91d24360f561e18ad194620300a32cf741ce026a34849cbd284b4e23cfa72ea50ed7a3fcc783e190751a16897623ae75bd52f492fcffc4865cf1c323a40432b5",
+    "options": ["SDL_STATIC ON", "SDL_SHARED OFF", "SDL_TEST_LIBRARY OFF", "SDL_UNIX_CONSOLE_BUILD ON"]
+  },
   "tomlplusplus": {
     "repo": "marzer/tomlplusplus",
     "version": "v3.4.0",
@@ -11,9 +17,18 @@
   },
   "scarletnx": {
     "repo": "scarletnx/ScarletNX",
-    "options": ["DOWNLOAD_ONLY", "YES"],
     "version": "e1ceb819bd2b48d11322bafc7852584c6c0a5c84",
-    "hash": "ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190"
+    "hash": "ad85cd27e1fc109ac753df0dbc5c3c78ca3aa85f0a440ecfefc0e3abedfaad4f01fdd3b587c9bc7d5d4208da8cf95b77ad52262ec8bddfdcb72839266dab8190",
+    "options": [
+      "SNX_LIBRARY_ONLY ON"
+    ],
+    "patches": [
+      "cmake/scarletnx/confine.patch",
+      "cmake/scarletnx/ordering.patch",
+      "cmake/scarletnx/ounce.patch",
+      "cmake/scarletnx/dispatch.patch",
+      "cmake/scarletnx/library-only.patch"
+    ]
   },
   "SPIRV-Headers": {
     "repo": "KhronosGroup/SPIRV-Headers",
