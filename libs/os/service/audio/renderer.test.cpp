@@ -374,6 +374,69 @@ TEST_CASE_METHOD(Fixture, "mono ADPCM prediction carries across queued waves and
     REQUIRE(std::ranges::all_of(pcm, [](i16 sample) { return !sample; }));
 }
 
+TEST_CASE_METHOD(Fixture, "finite impulse renders the complete FIR tail without counting padding") {
+    u8 quality = 0;
+    std::array<i16, 8> response{5, -69, -32639, 68};
+    SECTION("default") {}
+    SECTION("high") {
+        quality = 1;
+        response = {0, -2, 16, -81, -32767, 134, -47, 12};
+    }
+    Tone(0, 0, 48000, 1000, 0, quality);
+    auto& wave = in.voices[0].wave_buffers[0];
+    wave = {};
+    wave.address = kLeft;
+    wave.size = sizeof(i16);
+    wave.end = 1;
+    wave.ended = 1;
+    REQUIRE(arena->Write(kLeft, i16{-32768}));
+    Start();
+    mixer->Tick();
+    for (u32 i = 0; i < response.size(); ++i) {
+        CAPTURE(i);
+        REQUIRE(pcm[2 * i] == response[i]);
+    }
+    REQUIRE(std::ranges::all_of(std::span{pcm}.subspan(16), [](i16 sample) { return !sample; }));
+    Advance();
+    REQUIRE(arena->Read<u64>(kStatus) == 0);
+    REQUIRE(arena->Read<u32>(kStatus + 8) == 1);
+    REQUIRE(std::ranges::all_of(pcm, [](i16 sample) { return !sample; }));
+}
+
+TEST_CASE_METHOD(Fixture, "a wave arriving after a temporary gap resumes the same voice and counters") {
+    Tone(0, 0, 48000, 1000, 0, 1);
+    auto& v = in.voices[0];
+    auto& first = v.wave_buffers[0];
+    first = {};
+    first.address = kLeft;
+    first.size = 480;
+    first.end = 240;
+    REQUIRE(arena->Write(kLeft + 478, i16{-32768}));
+    Start();
+    mixer->Tick();
+    v.wave_buffer_count = 0;
+    Advance();
+    REQUIRE(arena->Read<u64>(kStatus) == 240);
+    REQUIRE(arena->Read<u32>(kStatus + 8) == 1);
+    REQUIRE(pcm[6] == -32767);
+    auto& second = v.wave_buffers[1];
+    second = {};
+    second.address = kRight;
+    second.size = sizeof(i16);
+    second.end = 1;
+    v.wave_buffer_count = 1;
+    v.wave_buffer_index = 1;
+    REQUIRE(arena->Write(kRight, i16{16384}));
+    Advance();
+    REQUIRE(arena->Read<u64>(kStatus) == 240);
+    REQUIRE(arena->Read<u32>(kStatus + 8) == 1);
+    REQUIRE(pcm[8] == 16384);
+    Advance();
+    REQUIRE(arena->Read<u64>(kStatus) == 241);
+    REQUIRE(arena->Read<u32>(kStatus + 8) == 2);
+    REQUIRE(std::ranges::all_of(pcm, [](i16 sample) { return !sample; }));
+}
+
 TEST_CASE_METHOD(Fixture, "float PCM loops clip at the device boundary and reject a short wave") {
     Tone(0, 0, 48000, 1000, 0.25, 1);
     auto& voice = in.voices[0];

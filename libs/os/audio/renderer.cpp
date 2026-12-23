@@ -91,7 +91,14 @@ f32 Renderer::Adpcm::Decode(const Wave& wave, u32 index, bool first) {
 bool Renderer::Voice::Decode() {
     auto& wave = waves[slot];
     if (wave.bytes.empty()) {
-        return false;
+        bool pending = false;
+        for (u32 ch = 0; ch < info.channel_count; ++ch) {
+            auto& samples = history[ch];
+            std::shift_left(samples.begin(), samples.end(), 1);
+            samples.back() = 0;
+            pending |= std::ranges::any_of(samples, [](f32 value) { return value != 0; });
+        }
+        return pending;
     }
     auto& w = wave.info;
     const bool region = loops && w.loop_end;
