@@ -31,6 +31,9 @@ Cost Count(const DispatchCompute&) {
 Cost Count(const Barrier&) {
     return {12};
 }
+Cost Count(const SyncCommand&) {
+    return {16};
+}
 Cost Count(const SetRenderTargets&) {
     return {96};
 }

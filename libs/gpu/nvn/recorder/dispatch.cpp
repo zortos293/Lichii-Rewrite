@@ -220,6 +220,19 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, DispatchCompute{args.x, args.y, args.z});
         } else if constexpr (fn == CommandBufferBarrier) {
             return Append(buffer, Barrier{args.bits});
+        } else if constexpr (fn == CommandBufferFenceSync || fn == CommandBufferWaitSync) {
+            if constexpr (fn == CommandBufferFenceSync) {
+                if (static_cast<i32>(args.condition) != 0 || args.flags) {
+                    return Unsupported(fn);
+                }
+            }
+            const auto* sync = FindSync(args.sync.address);
+            if (!sync) {
+                return std::unexpected(Error::InvalidObject);
+            }
+            constexpr auto kind =
+                fn == CommandBufferFenceSync ? SyncCommand::Kind::Fence : SyncCommand::Kind::Wait;
+            return Append(buffer, SyncCommand{kind, args.sync.address, sync->id});
         } else if constexpr (fn == CommandBufferSetRenderTargets) {
             if (args.n != 1 || args.depth.address || args.depth_view.address) {
                 return Unsupported(fn);
@@ -410,6 +423,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferDrawElementsBaseVertex{}, a64::CommandBufferDrawElementsBaseVertex{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
+    route(a32::CommandBufferFenceSync{}, a64::CommandBufferFenceSync{});
+    route(a32::CommandBufferWaitSync{}, a64::CommandBufferWaitSync{});
     route(a32::CommandBufferSetRenderTargets{}, a64::CommandBufferSetRenderTargets{});
     route(a32::CommandBufferSetViewport{}, a64::CommandBufferSetViewport{});
     route(a32::CommandBufferSetScissor{}, a64::CommandBufferSetScissor{});

@@ -11,6 +11,7 @@ namespace {
 
 void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     const auto submission = batch.submission;
+    const auto& programs = *batch.programs;
     const auto refresh = [&](BufferRange& range) { range.generation = resources.Generation(range); };
     const auto bindings = [&](const detail::Shaders& shaders, std::vector<Binding>& values) {
         for (auto& value : values) {
@@ -44,7 +45,7 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     for (auto& command : batch.commands) {
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
             auto current = state(draw->state);
-            current.bindings = bindings(batch.graphics, draw->bindings);
+            current.bindings = bindings(programs.graphics, draw->bindings);
             current.indices = draw->indices;
             if (current.indices) {
                 refresh(current.indices->buffer);
@@ -53,10 +54,10 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             if (draw->state.color && draw->state.color->write_mask) {
                 resources.Written(draw->state.color->image.storage);
             }
-            written(batch.graphics, draw->bindings);
+            written(programs.graphics, draw->bindings);
         } else if (auto* dispatch = std::get_if<detail::Dispatch>(&command)) {
-            renderer.Dispatch({submission, bindings(batch.compute, dispatch->bindings), dispatch->groups});
-            written(batch.compute, dispatch->bindings);
+            renderer.Dispatch({submission, bindings(programs.compute, dispatch->bindings), dispatch->groups});
+            written(programs.compute, dispatch->bindings);
         } else if (auto* clear = std::get_if<detail::Clear>(&command)) {
             const auto current = state(clear->state);
             renderer.Clear(current, clear->call);
@@ -140,20 +141,29 @@ std::expected<Submission, ReplayError> Replay::Submit(QueueId queue, const Recor
     }
     const Submission submission{queue, SubmissionId{stream.promised + 1}};
     auto state = stream.state;
-    auto batch = detail::Prepare(submission, recorder, handles, inputs, resources_, state);
-    if (!batch) {
-        return std::unexpected(batch.error());
+    auto plan = detail::Prepare(submission, recorder, handles, inputs, resources_, state);
+    if (!plan) {
+        return std::unexpected(plan.error());
     }
-    stream.pending.push_back(std::move(*batch));
+    const auto tail = plan->batches.back().submission;
+    for (auto& batch : plan->batches) {
+        stream.pending.push_back(std::move(batch));
+    }
     stream.state = std::move(state);
-    ++stream.promised;
-    return submission;
+    stream.promised = static_cast<u64>(tail.id);
+    for (const auto& [sync, fence] : plan->fences) {
+        sync->fence = fence;
+    }
+    return tail;
 }
 
 std::size_t Replay::Pump() {
     std::size_t count{};
     for (auto& [_, stream] : queues_) {
         while (!stream.pending.empty()) {
+            if (!stream.issued.empty() && stream.issued.back().fenced) {
+                break;
+            }
             auto& batch = stream.pending.front();
             if (!std::ranges::all_of(batch.waits, [this](Submission wait) { return Finished(wait); })) {
                 break;

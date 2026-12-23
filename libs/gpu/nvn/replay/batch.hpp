@@ -16,6 +16,7 @@ struct Rendering {
     std::optional<ImageView> depth;
     std::optional<ColorTarget> color;
     std::optional<Viewport> viewport;
+    Lease depth_owner, color_owner;
 };
 
 struct Draw {
@@ -42,16 +43,26 @@ struct Shaders {
     std::vector<std::size_t> writes;
 };
 
+struct Programs {
+    Shaders graphics, compute;
+};
+
 struct Batch {
     Submission submission;
     std::vector<Submission> waits;
-    Shaders graphics, compute;
+    std::shared_ptr<Programs> programs;
     std::vector<std::variant<Draw, Dispatch, Clear, CopyCall, BarrierKind>> commands;
     std::vector<Lease> leases;
+    bool fenced{};
 };
 
-[[nodiscard]] std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder& recorder,
-                                                        std::span<const Handle> handles, const Inputs& inputs,
-                                                        Resources& resources, QueueState& queue);
+struct Plan {
+    std::vector<Batch> batches;
+    std::map<Sync*, Submission> fences;
+};
+
+[[nodiscard]] std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& recorder,
+                                                       std::span<const Handle> handles, const Inputs& inputs,
+                                                       Resources& resources, QueueState& queue);
 
 } // namespace lichii::gpu::nvn::detail

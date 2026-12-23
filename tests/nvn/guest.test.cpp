@@ -390,6 +390,166 @@ TEST_CASE("Queue waits survive sync reuse and cannot retire without renderer com
     CHECK(m.Call("nvnQueueFinish", {kQueue}) == kQueue);
 }
 
+void CompleteNext(Machine& m) {
+    const auto next = m.trace.NextCompletion();
+    REQUIRE(next);
+    REQUIRE(m.guest.Complete(*next));
+}
+
+TEST_CASE("A recorded fence and wait bind in command order, including on resubmission") {
+    Machine m;
+    CreateTargets(m);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    CHECK(m.Call("nvnCommandBufferFenceSync", {kCommand, kSync, 0, 0}) == kCommand);
+    CHECK(m.Call("nvnCommandBufferWaitSync", {kCommand, kSync}) == kCommand);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 32);
+    const auto inner = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &inner, sizeof(inner));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCallCommands", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 3);
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, inner});
+    m.Call("nvnQueueFlush", {kQueue});
+    CHECK(m.trace.barriers == 0);
+    REQUIRE(m.trace.issued.size() == 1);
+    CHECK_FALSE(m.guest.Complete({QueueId{1}, SubmissionId{2}}));
+    CompleteNext(m);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 2);
+    REQUIRE((m.guest.Pump() == 2u));
+    CHECK(m.trace.barriers == 1);
+    CHECK(m.trace.waits == 1);
+    CompleteNext(m);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 2);
+    CompleteNext(m);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 0);
+    m.Drain();
+    CHECK(m.trace.barriers == 2);
+    CHECK(m.trace.waits == 2);
+}
+
+TEST_CASE("An invalid suffix cannot publish a recorded fence or consume a queue value") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto fence = m.Lookup("nvnCommandBufferFenceSync");
+    m.Run(fence, {kCommand, kSync, 1, 0});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(fence, {kCommand, kSync, 0, 1});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(fence, {kCommand, kFirst, 0, 0});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnCommandBufferFenceSync", {kCommand, kSync, 0, 0});
+    SECTION("invalid command") {
+        m.Call("nvnCommandBufferBarrier", {kCommand, 0x100});
+    }
+    SECTION("finalized and reinitialized sync") {
+        m.Call("nvnSyncFinalize", {kSync});
+        REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    REQUIRE(m.error);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 3);
+    CHECK((m.guest.Pump() == 0u));
+    m.Call("nvnQueueFenceSync", {kQueue, kSync, 0, 0});
+    m.Drain();
+    REQUIRE(m.trace.completed.size() == 1);
+    CHECK(m.trace.completed.front().id == SubmissionId{1});
+}
+
+TEST_CASE("A recorded wait does not stall earlier commands or follow a reused producer") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr auto producer = kStorage;
+    REQUIRE(m.Call("nvnQueueInitialize", {producer, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    m.Call("nvnCommandBufferWaitSync", {kCommand, kSync});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    CHECK(m.error == Error::InvalidState);
+    CHECK((m.guest.Pump() == 0u));
+    const std::array future{Submission{QueueId{1}, SubmissionId{1}}};
+    m.inputs.waits = future;
+    m.Call("nvnQueueSubmitCommands", {producer, 0, 0});
+    m.inputs = {};
+    m.Call("nvnQueueFenceSync", {producer, kSync, 0, 0});
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnSyncFinalize", {kSync});
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    REQUIRE((m.guest.Pump() == 1u));
+    CHECK(m.trace.barriers == 1);
+    CompleteNext(m);
+    REQUIRE((m.guest.Pump() == 1u));
+    CHECK(m.trace.barriers == 1);
+    CompleteNext(m);
+    m.Drain();
+    CHECK(m.trace.barriers == 2);
+    CHECK(m.trace.waits == 2);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 3);
+}
+
+TEST_CASE("Without OpenGL, sync interop returns the driver failure and preserves outputs") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 sentinel = 0x5a5a5a5a5a5a5a5a;
+    std::memcpy(m.arena->Base() + kSync, &sentinel, sizeof(sentinel));
+    CHECK(m.Call("nvnSyncInitializeFromFencedGLSync", {kSync, kDevice, 1, kBuilder}) == 0);
+    CHECK(m.arena->Read<i32>(kBuilder) == 4);
+    CHECK(m.arena->Read<u64>(kSync) == sentinel);
+    CHECK(m.Call("nvnSyncInitializeFromFencedGLSync", {kSync, kDevice, 1, 0}) == 0);
+    m.Run(m.Lookup("nvnSyncInitializeFromFencedGLSync"), {kSync, kDevice, 1, kStack - 2});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    std::memcpy(m.arena->Base() + kBuilder, &sentinel, sizeof(sentinel));
+    CHECK(m.Call("nvnSyncCreateGLSync", {kSync, kBuilder}) == 4);
+    CHECK(m.arena->Read<u64>(kBuilder) == sentinel);
+}
+
+TEST_CASE("Generation loss after a completed in-list fence cannot signal the tail") {
+    Machine m;
+    CreateTargets(m);
+    constexpr auto tail = kSync + 0x100;
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    REQUIRE(m.Call("nvnSyncInitialize", {tail, kDevice}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    m.Call("nvnCommandBufferFenceSync", {kCommand, kSync, 0, 0});
+    const u32 payload = 0x12345678;
+    std::memcpy(m.arena->Base() + kBuilder, &payload, sizeof(payload));
+    m.Call("nvnCommandBufferUpdateUniformBuffer", {kCommand, kGpu, 128, 20, 4, kBuilder});
+    m.Call("nvnCommandBufferFenceSync", {kCommand, tail, 0, 0});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    REQUIRE((m.guest.Pump() == 1u));
+    CompleteNext(m);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 0);
+    CHECK(m.Call("nvnSyncWait", {tail, 0}) == 2);
+    m.trace.unavailable = true;
+    CHECK_FALSE(m.guest.Pump());
+    CHECK(m.guest.Storage().Failed());
+    CHECK(m.trace.signals == 1);
+    CHECK(m.trace.issued.empty());
+    CHECK_FALSE(m.guest.Complete({QueueId{1}, SubmissionId{2}}));
+    CHECK_FALSE(m.trace.staging.expired());
+}
+
 TEST_CASE("Guest permissions are checked across calls, including command payload pages") {
     Machine m;
     m.Start();

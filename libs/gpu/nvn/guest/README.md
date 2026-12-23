@@ -92,7 +92,21 @@ target or program from a title. Use a new program key per specialization.
 `QueueSubmitCommands` snapshots recordings. `QueueFlush` pumps ready work; it
 does not signal completion. `QueueFenceSync` fences the queue's current tail,
 including an empty submission for a new queue. `QueueWaitSync` inserts a GPU
-dependency. `QueueFinish` and a nonzero `SyncWait` can return a `Wait`. Park that
+dependency.
+
+`CommandBufferFenceSync` records an all-GPU-commands fence with zero flags.
+`CommandBufferWaitSync` records a dependency. Neither changes the sync at record
+time. Submission checks the original sync identity and resolves each wait in list
+order, including earlier fences in nested lists. A sync can be fenced after the
+wait is recorded but must have a producer or an available window slot by the
+time the wait is submitted. A CPU wait on an unfenced sync returns `FAILED` (3).
+After submission, finalizing or reusing a sync cannot redirect captured waits.
+
+There is no OpenGL context. Following the [API 55.8 no-OpenGL case](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1160-L1190),
+import returns false and writes status 4 if requested. Export returns 4. Neither
+creates a sync or writes a handle.
+
+`QueueFinish` and a nonzero `SyncWait` can return a `Wait`. Park that
 CPU thread, releasing its core. A missing timeout means a queue marker; a sync timeout
 is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
 

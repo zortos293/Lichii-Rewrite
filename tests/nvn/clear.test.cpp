@@ -197,6 +197,94 @@ TEST_CASE("Submitted A64 buffer slices keep pool storage until Vulkan writeback"
     CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
 }
 
+TEST_CASE("An in-list fence exposes the first Vulkan copy before the second copy issues") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr auto tail = kSync + 0x100;
+    for (auto sync : {kSync, tail}) {
+        REQUIRE(m.Call("nvnSyncInitialize", {sync, kDevice}) == 1);
+    }
+    auto* bytes = m.arena->Base() + kStorage;
+    std::memset(bytes, 0x5c, 256);
+    std::memset(bytes + 256, 0xaa, 256);
+    std::memset(bytes + 512, 0, 256);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu, kGpu + 512, 256});
+    m.Call("nvnCommandBufferFenceSync", {kCommand, kSync, 0, 0});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + 256, kGpu + 512, 256});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnQueueFenceSync", {kQueue, tail, 0, 0});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Call("nvnQueueFlush", {kQueue});
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 2);
+    m.pins.emplace(*m.arena);
+    Frame<u64> frame{{kSync, 10000000000}};
+    const auto wait = m.guest.Invoke(Function::SyncWait, frame);
+    m.pins.reset();
+    REQUIRE(wait);
+    REQUIRE(*wait);
+    CHECK_FALSE(m.guest.Resume(**wait, frame, false));
+    const auto first = m.trace.NextCompletion();
+    REQUIRE(first);
+    CHECK_FALSE(m.guest.Resume(**wait, frame, false));
+    REQUIRE(m.guest.Complete(*first));
+    REQUIRE(m.guest.Resume(**wait, frame, false));
+    CHECK(frame.core[0] == 1);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 0);
+    CHECK(m.Call("nvnSyncWait", {tail, 0}) == 2);
+    CHECK_FALSE(m.trace.NextCompletion());
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    CHECK(std::memcmp(bytes, bytes + 512, 256) == 0);
+    m.Run(m.Lookup("nvnQueueFinalize"), {kQueue});
+    CHECK(m.error == Error::InvalidState);
+    CHECK(m.Call("nvnSyncWait", {tail, ~u64{0}}) == 1);
+    CHECK(m.trace.completions == 2);
+    CHECK(std::memcmp(bytes + 256, bytes + 512, 256) == 0);
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Call("nvnQueueFinalize", {kQueue});
+}
+
+TEST_CASE("An unsupported Vulkan suffix cannot retire a second in-list fence") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr auto tail = kSync + 0x100;
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    REQUIRE(m.Call("nvnSyncInitialize", {tail, kDevice}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1, 0, 0}, 0.625f);
+    m.Call("nvnCommandBufferFenceSync", {kCommand, kSync, 0, 0});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1, 1, 0xff}, 0.25f);
+    m.Call("nvnCommandBufferFenceSync", {kCommand, tail, 0, 0});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    {
+        const auto buffer = m.guest.Storage().Buffer(kGpu, 256);
+        REQUIRE(buffer);
+        const ImageView depth{buffer->value, Format::D32Float, {8, 8}, Linear{32}};
+        m.inputs.depth = Pinned<ImageView>{depth, buffer->owner};
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        m.inputs = {};
+    }
+    REQUIRE((m.guest.Pump() == 1u));
+    const auto first = m.trace.NextCompletion();
+    REQUIRE(first);
+    REQUIRE(m.guest.Complete(*first));
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 0);
+    CHECK(m.Call("nvnSyncWait", {tail, 0}) == 2);
+    REQUIRE((m.guest.Pump() == 1u));
+    REQUIRE(m.trace.renderer->Failure());
+    CHECK_FALSE(m.trace.renderer->NextCompletion());
+    CHECK(m.Call("nvnSyncWait", {tail, 0}) == 2);
+    for (u64 offset = 0; offset < 256; offset += 4) {
+        CHECK(m.arena->Read<f32>(kStorage + offset) == 0.625f);
+    }
+}
+
 TEST_CASE("A64 subregion copies preserve surrounding texels, pitched rows and guards") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);

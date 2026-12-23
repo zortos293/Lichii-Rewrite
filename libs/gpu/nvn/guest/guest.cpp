@@ -18,6 +18,7 @@ constexpr u32 kRet = 0xd65f03c0;
 constexpr u64 kStride = 2 * sizeof(u32);
 constexpr u64 kDevice = 0x4e564e44;
 constexpr u32 kHandleLimit = 1 << 18;
+constexpr i32 kNoOpenGlInterop = 4;
 
 enum class DeviceInfo : u32 {
     Major = 0,
@@ -121,7 +122,10 @@ std::span<const u32> Guest::Code() {
 Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings,
              WindowSystem* display)
     : code_base_{code_base}, api55_minor_{api55_minor}, memory_{memory},
-      recorder_{memory, {}, [this](u64 address, u64 view) { return textures_.Surface(address, view); }},
+      recorder_{memory,
+                {},
+                [this](u64 address, u64 view) { return textures_.Surface(address, view); },
+                [this](u64 address) { return FindSync(address); }},
       resources_{mappings}, replay_{renderer, resources_}, display_(display) {}
 
 u64 Guest::Address(Function fn) const {
@@ -180,7 +184,7 @@ Guest::Queue* Guest::FindQueue(u64 address) {
     return &it->second;
 }
 
-Guest::Sync* Guest::FindSync(u64 address) {
+Sync* Guest::FindSync(u64 address) {
     const auto it = syncs_.find(address);
     if (it == syncs_.end() || memory_.Read<u64>(address) != it->second.id) {
         return nullptr;
@@ -565,6 +569,19 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             return std::unexpected(result.error());
         }
         return give(*result);
+    } else if constexpr (fn == SyncInitializeFromFencedGLSync) {
+        if (!Device(args.d.address) || syncs_.contains(args.s.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        if (args.status.address && !memory_.Write(args.status.address, kNoOpenGlInterop)) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        return give(0);
+    } else if constexpr (fn == SyncCreateGLSync) {
+        if (!FindSync(args.s.address)) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        return give(kNoOpenGlInterop);
     } else if constexpr (fn == SyncInitialize) {
         if (!Device(args.d.address) || syncs_.contains(args.s.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -802,6 +819,10 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::QueueWaitSync{});
     case SyncInitialize:
         return route(a64::SyncInitialize{});
+    case SyncInitializeFromFencedGLSync:
+        return route(a64::SyncInitializeFromFencedGLSync{});
+    case SyncCreateGLSync:
+        return route(a64::SyncCreateGLSync{});
     case SyncFinalize:
         return route(a64::SyncFinalize{});
     case SyncWait:

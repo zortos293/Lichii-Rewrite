@@ -7,7 +7,7 @@ The renderer and resource provider must outlive replay. Neither may call back in
 ## Submit and retire
 
 1. `Open` each queue with a distinct queue ID and syncpoint. IDs stay reserved until teardown.
-2. `Submit` takes handles in order and returns a fence (`Submission`). The first value on each
+2. `Submit` takes handles in order and returns the tail fence (`Submission`). The first value on each
    queue is 1. Empty submissions can carry waits and signal a fence without drawing.
 3. `Pump` issues ready work in FIFO order per queue. A wait can name a future submission on
    another open queue. Only that stream stalls. For example, submit A:1 waiting for B:1,
@@ -20,6 +20,13 @@ The renderer and resource provider must outlive replay. Neither may call back in
 5. `Close` releases persistent bindings on an idle queue. It refuses to strand a wait for a
    future signal. Completed fences remain queryable. Drain issued work before destruction,
    or stop the device before discarding replay on failure.
+
+An in-list fence ends a batch. Later commands on that queue cannot issue before
+the owner retires the fence. A wait after work starts another batch, so the prefix
+can run even if the wait blocks. One submit can therefore consume several consecutive
+queue values. Waits snapshot the latest preceding promise, not the last use of
+that sync in the list. Only after validation of the entire expansion does replay
+publish the final promise for each sync. It keeps no guest sync pointers afterward.
 
 Submission snapshots each reachable recording once. An explicit stack expands calls in place,
 including calls preserved by `CopyCommands`. The owned renderer commands, shader hashes, waits,
@@ -59,7 +66,7 @@ renderer. They exercise direct arrays, indexed base-vertex draws, compute dispat
 clear, barriers, combined textures, uniform and storage buffers, inline uniform updates and
 nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `All`.
 
-No guest queue, sync, event or window API is wired here. There is no guest CPU wait, event
+The [guest adapter](../guest/README.md) owns the queue and sync ABI. Replay has no guest CPU wait, event
 polling, present, program switch, vertex layout or general graphics state recording.
 Replay applies recorded row strides in queue order, including nested lists.
 Each copy keeps the pitch active at that point. A rejected submission leaves the

@@ -52,6 +52,10 @@ Charges follow the reference's aligned records, not hardware measurements:
 24 bytes for a row-stride setter, 32 for buffer copies, 120 for transfers between
 a buffer and an image, and 200 for two images. Each image snapshot costs 40 bytes.
 
+Each recorded sync fence or wait costs 16 command bytes. The resolver checks the
+sync at recording and submission. The list stores only its guest address and serial,
+not a pointer or the fence value from recording time.
+
 `Snapshot(handle)` copies one closed list. Before returning from submission, replay must snapshot
 each `Call::target` as well, stop on invalid handles, and retain the copies until completion.
 `CopyCommands` copies records, including inline data, but preserves nested calls as calls. No
