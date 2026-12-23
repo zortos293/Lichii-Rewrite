@@ -12,8 +12,9 @@ namespace lichii::cpu {
 // What Process::Create returns, with the parts that only libs/cpu uses.
 class RecompiledProcess : public Process {
 public:
-    static std::expected<std::unique_ptr<RecompiledProcess>, std::string>
-    Create(const ProcessConfig& config, u64 jit_budget = 256 * 1024 * 1024);
+    static constexpr u64 kJitBudget = 256 * 1024 * 1024;
+    static std::expected<std::unique_ptr<RecompiledProcess>, std::string> Create(const ProcessConfig& config,
+                                                                                 u64 jit_budget = kJitBudget);
 
     virtual u64 Generation() const = 0;
     // Take ownership only on success. Read Generation before copying the inputs.
