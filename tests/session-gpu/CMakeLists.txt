@@ -7,4 +7,8 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(tests/session-gpu/graphics PROPERTIES
     ENVIRONMENT "VK_DRIVER_FILES=${LICHII_LAVAPIPE_ICD}"
     FAIL_REGULAR_EXPRESSION "Validation Error;SYNC-HAZARD" TIMEOUT 60)
+  if(LICHII_AMBERLITH_NRO)
+    configure_file("${LICHII_AMBERLITH_NRO}" amberlith.nro COPYONLY)
+    add_test(NAME tests/session-gpu/exports COMMAND test-tests-session-gpu-graphics "[.exports]")
+  endif()
 endif()

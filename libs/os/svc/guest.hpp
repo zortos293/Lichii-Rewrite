@@ -16,8 +16,11 @@ struct Thunks {
     std::function<bool(cpu::Registers&)> invoke{};
 
     bool Matches(u64 next_pc, u32 svc) const {
+        if (!invoke || svc != number || next_pc < 4 || next_pc - 4 < address || size < 8) {
+            return false;
+        }
         const u64 offset = next_pc - 4 - address;
-        return invoke && svc == number && next_pc >= 4 && offset < size && offset % 8 == 0;
+        return offset <= size - 8 && offset % 8 == 0;
     }
 };
 

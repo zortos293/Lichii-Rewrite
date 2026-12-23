@@ -184,6 +184,12 @@ cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
                 return kernel_.thunks.invoke(registers) ? kSuccess : kInvalidState;
             });
             if (!result.Ok()) {
+                if (result == kBusy) {
+                    const std::scoped_lock lock{kernel_.mutex};
+                    if (kernel_.stopped) {
+                        return cpu::Next::Exit;
+                    }
+                }
                 return Raise(registers, {cpu::Exception::Kind::Breakpoint, cpu::Access::Execute, number,
                                          registers.pc - 4});
             }

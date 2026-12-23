@@ -11,6 +11,7 @@ mod:
 bootstrap:
     brk #1
 entry:
+    ldr w28, mode
     svc #0x4e56
     cbz x0, fail
     adr x1, other
@@ -25,6 +26,8 @@ entry:
     cbnz x0, fail
 
     adr x0, resolver
+    cmp w28, #3
+    csel x0, xzr, x0, eq
     bl bootstrap
     mov x19, x0
     adr x20, builder
@@ -94,6 +97,10 @@ entry:
     mov x0, x20
     mov x1, x26
     mov x2, #0x10000
+    cmp w28, #1
+    cinc x1, x1, eq
+    sub x3, x2, #1
+    csel x2, x3, x2, eq
     blr x16
     adr x1, pool_init
     bl lookup
@@ -148,6 +155,16 @@ entry:
     ldr w2, payload
     cmp w1, w2
     b.ne fail
+    cmp w28, #2
+    b.ne release
+    svc #0x4e57
+loop:
+    adr x1, finish
+    bl lookup
+    mov x0, x22
+    blr x16
+    b loop
+release:
     adr x1, pool_close
     bl lookup
     mov x0, x24
@@ -158,9 +175,12 @@ entry:
     svc #2
     cbnz x0, fail
     adr x1, progress
+    mov w0, #1
+    stlr w0, [x1]
 check:
     ldar w0, [x1]
-    cbz w0, check
+    cmp w0, #2
+    b.ne check
     svc #7
 fail:
     brk #2
@@ -171,7 +191,7 @@ lookup:
     mov x16, x0
     ret x17
 other:
-    mov x19, #64
+    mov x19, #0
 repeat:
     mov x0, #0
     svc #0x21
@@ -180,10 +200,11 @@ repeat:
     lsl x1, x1, #21
     svc #1
     cbnz x0, fail
-    subs x19, x19, #1
-    b.ne repeat
+    add x19, x19, #1
     adr x1, progress
-    mov w0, #1
+    ldar w0, [x1]
+    cbz w0, repeat
+    mov w0, #2
     stlr w0, [x1]
     svc #0xa
 
@@ -218,6 +239,8 @@ finish: .asciz "nvnQueueFinish"
 pool_close: .asciz "nvnMemoryPoolFinalize"
 .balign 4
 payload: .word 0x6543abcd
+.org 0x1fffc
+mode: .word 0
 .org 0x20000
 dynamic:
     .quad 4, hash - .text, 5, strings - .text, 6, symbols - .text
