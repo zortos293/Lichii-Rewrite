@@ -240,6 +240,104 @@ TEST_CASE("Amberlith svc: heap, code, read-only data and the two-page stack view
     query(source, 5, 0, 3);
 }
 
+TEST_CASE("Transfer memory validates every page before changing permissions") {
+    Caller caller;
+    auto& process = caller.thread->Owner();
+    constexpr auto kTransfers = LimitableResource::TransferMemories;
+    REQUIRE(process.Limits().SetLimit(kTransfers, 1));
+    constexpr u64 kPage = memory::kPage;
+    const auto reject = [&](u64 address, u64 size, u32 permission, Result expected) {
+        CAPTURE(address, size, permission);
+        const auto result = caller.Call(0x15, {0, address, size, permission});
+        CHECK(result[0] == expected.raw);
+        CHECK(result[1] == 0);
+        CHECK(process.Limits().Current(kTransfers) == 0);
+        CHECK(process.Handles().Count() == 1);
+    };
+    reject(kData + 1, 0, 2, kInvalidAddress);
+    reject(kData, 0, 2, kInvalidSize);
+    reject(kData, kPage + 1, 0, kInvalidSize);
+    reject(0 - kPage, kPage, 0, kInvalidCurrentMemory);
+    reject(caller.arena->Size(), kPage, 0, kInvalidCurrentMemory);
+    for (u32 invalid : {2u, 4u, 5u, 0x10000000u, 0xffffffffu}) {
+        reject(kData, kPage, invalid, kInvalidNewMemoryPermission);
+    }
+    reject(kCode, kPage, 0, kInvalidCurrentMemory);
+    reject(kData + 0xf000, 2 * kPage, 0, kInvalidCurrentMemory);
+    caller.Check(2, {kData + kPage, kPage, 1});
+    reject(kData, 2 * kPage, 0, kInvalidCurrentMemory);
+    CHECK(caller.arena->Query(kData + kPage).permission == MemoryPermission::Read);
+    caller.Check(2, {kData + kPage, kPage, 3});
+    caller.Check(3, {kData + kPage, kPage, memory::kUncached, memory::kUncached});
+    reject(kData, 2 * kPage, 0, kInvalidCurrentMemory);
+    CHECK(caller.arena->Query(kData + kPage).attribute == memory::kUncached);
+    caller.Check(3, {kData + kPage, kPage, memory::kUncached, 0});
+    memory::Pins pins{*caller.arena};
+    REQUIRE(pins.Access(kData + kPage, 1, MemoryPermission::Read));
+    reject(kData, 2 * kPage, 0, kBusy);
+    CHECK(caller.arena->Query(kData).size == 0x10000);
+    CHECK(caller.arena->Write(kData, 42u));
+}
+
+TEST_CASE("Transfer locks and resource usage follow the last reference, not the original handle") {
+    constexpr auto kTransfers = LimitableResource::TransferMemories;
+    constexpr auto kPage = memory::kPage;
+    for (auto permission : {MemoryPermission::None, MemoryPermission::Read, MemoryPermission::ReadWrite}) {
+        CAPTURE(permission);
+        Caller caller;
+        auto& process = caller.thread->Owner();
+        auto& memory = *caller.arena;
+        REQUIRE(process.Limits().SetLimit(kTransfers, 2));
+        REQUIRE(memory.Write(kData, 42u));
+        const auto result = caller.Call(0x15, {0, kData, kPage, std::to_underlying(permission)});
+        REQUIRE(result[0] == 0);
+        const Handle handle{static_cast<u32>(result[1])};
+        auto copy = process.Handles().Find<TransferMemory>(handle);
+        REQUIRE(copy);
+        CHECK(&copy->Owner() == &process);
+        CHECK(copy->Address() == kData);
+        CHECK(copy->Size() == kPage);
+        CHECK(copy->OwnerPermission() == permission);
+        CHECK(memory.Query(kData).type == MemoryType::CodeData);
+        CHECK(memory.Query(kData).permission == permission);
+        CHECK(memory.Query(kData).attribute == memory::kLocked);
+        CHECK(memory.Read<u32>(kData).has_value() == (permission != MemoryPermission::None));
+        CHECK(memory.Write(kData, 43u) == (permission == MemoryPermission::ReadWrite));
+        caller.Check(0x15, {0, kData, kPage, 3}, kInvalidCurrentMemory);
+        caller.Check(0x16, {handle.value});
+        CHECK(process.Limits().Current(kTransfers) == 1);
+        caller.Check(2, {kData, kPage, 3}, kInvalidCurrentMemory);
+        caller.Check(3, {kData, kPage, memory::kUncached, memory::kUncached}, kInvalidCurrentMemory);
+        CHECK(memory.Unmap(kData, kPage) == kInvalidCurrentMemory);
+        const auto next = caller.Call(0x15, {0, kData + kPage, kPage, std::to_underlying(permission)});
+        REQUIRE(next[0] == 0);
+        caller.Check(0x15, {0, kData + 2 * kPage, kPage, 0}, kLimitReached);
+        CHECK(process.Limits().Current(kTransfers) == 2);
+        copy = nullptr;
+        CHECK(process.Limits().Current(kTransfers) == 1);
+        CHECK(memory.Query(kData).attribute == 0);
+        CHECK(memory.Read<u32>(kData) == (permission == MemoryPermission::ReadWrite ? 43u : 42u));
+        CHECK(memory.Write(kData, 44u));
+        CHECK(memory.Query(kData + kPage).attribute == memory::kLocked);
+        caller.Check(0x16, {next[1]});
+        CHECK(process.Limits().Current(kTransfers) == 0);
+        CHECK(memory.Query(kData).size == 0x10000);
+    }
+}
+
+TEST_CASE("Failed transfer handle insertion restores the source and returns the reservation") {
+    Caller caller{true, 1};
+    auto& limits = caller.thread->Owner().Limits();
+    REQUIRE(limits.SetLimit(LimitableResource::TransferMemories, 1));
+    REQUIRE(caller.arena->Write(kData, 42u));
+    caller.Check(0x15, {0, kData, 0x1000, 0}, kOutOfHandles);
+    CHECK(limits.Current(LimitableResource::TransferMemories) == 0);
+    CHECK(caller.arena->Query(kData).size == 0x10000);
+    CHECK(caller.arena->Query(kData).attribute == 0);
+    CHECK(caller.arena->Read<u32>(kData) == 42u);
+    CHECK(caller.arena->Write(kData, 43u));
+}
+
 TEST_CASE("Failed allocation and pointer validation leave no handles or writes") {
     Caller caller{true, 2};
     caller.Check(0x45, {}, kOutOfHandles);

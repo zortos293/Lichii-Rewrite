@@ -6,6 +6,63 @@ namespace {
 
 using namespace lichii::test::a64;
 
+TEST_CASE("A64 lends heap pages to nvdrv until the copied transfer reference closes") {
+    constexpr std::array code{AddImmediate(1, 23, 0),
+                              Svc(1),
+                              Store(0, 20),
+                              AddImmediate(19, 1, 0),
+                              Movz(2, 0x1000),
+                              Movz(3, 0),
+                              Svc(0x15),
+                              Store(0, 20, 8),
+                              AddImmediate(24, 1, 0),
+                              Store(1, 21, 16),
+                              AddImmediate(0, 21, 0),
+                              Movz(1, 0x1000),
+                              AddImmediate(2, 22, 0),
+                              Svc(0x22),
+                              Store(0, 20, 16),
+                              AddImmediate(0, 24, 0),
+                              Svc(0x16),
+                              Store(0, 20, 24),
+                              AddImmediate(0, 20, 0x100),
+                              AddImmediate(2, 19, 0),
+                              Svc(6),
+                              Store(0, 20, 32),
+                              AddImmediate(0, 22, 0),
+                              Svc(0x16),
+                              Store(0, 20, 40),
+                              Store(22, 19),
+                              Svc(7)};
+    Program program{code};
+    auto& process = *program.process;
+    auto session = MakeRef<ipc::Session>(program.registry->Open("nvdrv", process));
+    const auto driver = process.Handles().Add(std::move(session)).value();
+    constexpr u64 kMessage = kData + 0x1000;
+    constexpr std::array<u32, 13> request{
+        4, 0x80000009, 4, kCurrentProcess.value, 0, 0, 0, 0, 0x49434653, 0, 3, 0, 0x1000};
+    REQUIRE(process.Memory().Write(kMessage, request));
+    program.initial.x[21] = kMessage;
+    program.initial.x[22] = driver.value;
+    program.initial.x[23] = 2 << 20;
+    program.Run();
+    REQUIRE_FALSE(program.guest->Fault());
+    REQUIRE(program.Read(0) == 0);
+    REQUIRE(program.Read(8) == 0);
+    REQUIRE(program.Read(16) == 0);
+    CHECK(program.Read(0x1010) == 0x4f434653);
+    CHECK(program.Read(0x1018) == 0);
+    CHECK(program.Read(0x1020) == 0);
+    CHECK(program.Read(24) == 0);
+    REQUIRE(program.Read(32) == 0);
+    CHECK(program.Read(0x108) == 0x1000);
+    CHECK(program.Read(0x110) == (u64{memory::kLocked} << 32 | std::to_underlying(MemoryType::Normal)));
+    CHECK(program.Read(0x118) == 0);
+    CHECK(program.Read(40) == 0);
+    CHECK(process.Memory().Read<u64>(program.Read(0x100)) == driver.value);
+    CHECK(process.Limits().Current(LimitableResource::TransferMemories) == 0);
+}
+
 TEST_CASE("Recompiled A64 enters with real TLS and reaches sm: through both IPC buffers") {
     constexpr std::array code{Store(1, 20),
                               kReadTls,

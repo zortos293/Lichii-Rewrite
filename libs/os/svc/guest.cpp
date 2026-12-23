@@ -40,6 +40,10 @@ Result Guest::Start(cpu::Registers initial, i32 priority, i32 core) {
     if (!limits.Limit(LimitableResource::Events) && !limits.SetLimit(LimitableResource::Events, 800)) {
         return kLimitReached;
     }
+    if (!limits.Limit(LimitableResource::TransferMemories) &&
+        !limits.SetLimit(LimitableResource::TransferMemories, 200)) {
+        return kLimitReached;
+    }
     std::random_device random;
     for (auto& word : kernel.entropy) {
         word = (u64{random()} << 32) | random();

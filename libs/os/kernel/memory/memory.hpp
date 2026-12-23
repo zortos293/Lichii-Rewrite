@@ -94,6 +94,8 @@ public:
 
     Result MapShared(Ref<SharedMemory> memory, u64 address, u64 size, MemoryPermission permission);
     Result UnmapShared(const SharedMemory& memory, u64 address, u64 size);
+    std::expected<Ref<TransferMemory>, Result> CreateTransferMemory(Process& owner, Region source,
+                                                                    MemoryPermission permission);
 
 private:
     friend class Pins;

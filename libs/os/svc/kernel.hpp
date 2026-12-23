@@ -104,6 +104,7 @@ private:
     Result UnmapPhysicalMemory(Thread&, u64 address, u64 size) override;
     Result MapSharedMemory(Thread&, Handle, u64 address, u64 size, MemoryPermission) override;
     Result UnmapSharedMemory(Thread&, Handle, u64 address, u64 size) override;
+    Result CreateTransferMemory(Thread&, Handle&, u64 address, u64 size, MemoryPermission) override;
     Result QueryMemory(Thread&, u64 destination, u32& page, u64 address) override;
     Result GetInfo(Thread&, u64&, InfoType type, Handle, u64 subtype) override;
     Result GetResourceLimitLimitValue(Thread&, i64&, Handle, LimitableResource) override;

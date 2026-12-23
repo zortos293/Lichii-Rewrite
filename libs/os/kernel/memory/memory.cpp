@@ -7,6 +7,7 @@
 #include "os/kernel/memory/tables.hpp"
 
 #include <bit>
+#include <new>
 
 namespace lichii::os::memory {
 using namespace result::svc;
@@ -15,6 +16,29 @@ namespace {
 constexpr u64 kMiB = 1 << 20;
 constexpr u64 kGiB = 1 << 30;
 constexpr auto kPhysical = LimitableResource::PhysicalMemory;
+constexpr auto kTransfers = LimitableResource::TransferMemories;
+
+class Loan final : public TransferMemory {
+public:
+    using TransferMemory::TransferMemory;
+
+    ~Loan() override {
+        if (locked) {
+            const Region source{Address(), Size()};
+            const std::scoped_lock lock{locked->mutex};
+            Change change{locked->options.observer, {source}};
+            LICHII_ASSERT(locked->Protect(source, Permission::ReadWrite));
+            locked->Edit(source, [](Block& b) {
+                b.permission = Permission::ReadWrite;
+                b.attribute = 0;
+            });
+            static_cast<void>(change.Done());
+        }
+        Owner().Limits().Release(kTransfers, 1);
+    }
+
+    Tables* locked = nullptr;
+};
 
 u64 Pool(const Options& options) {
     if (options.platform == Platform::Switch2) {
@@ -399,6 +423,51 @@ Result Arena::Protect(u64 address, u64 size, Permission permission) {
     }
     t.Edit(r, [&](Block& b) { b.permission = permission; });
     return change.Done();
+}
+
+std::expected<Ref<TransferMemory>, Result> Arena::CreateTransferMemory(Process& owner, Region source,
+                                                                       Permission permission) {
+    auto& t = *tables_;
+    if (&owner.Memory() != this) {
+        return std::unexpected{result::svc::kInvalidHandle};
+    }
+    if (auto result = t.Check(source); !result.Ok()) {
+        return std::unexpected{result};
+    }
+    if (permission != Permission::None && permission != Permission::Read &&
+        permission != Permission::ReadWrite) {
+        return std::unexpected{kInvalidNewMemoryPermission};
+    }
+    if (!owner.Limits().Reserve(kTransfers, 1)) {
+        return std::unexpected{kLimitReached};
+    }
+    Ref<Loan> loan{new (std::nothrow) Loan(Ref<Process>{&owner}, source.address, source.size, permission)};
+    if (!loan) {
+        owner.Limits().Release(kTransfers, 1);
+        return std::unexpected{kOutOfResource};
+    }
+    const std::scoped_lock lock{t.mutex};
+    const auto type = t.At(source.address)->second.type;
+    if (!t.All(source, [type](const Block& b) {
+            return b.type == type && CanProtect(b) && b.attribute == 0 &&
+                   b.permission == Permission::ReadWrite;
+        })) {
+        return std::unexpected{kInvalidCurrentMemory};
+    }
+    if (t.Pinned(source)) {
+        return std::unexpected{kBusy};
+    }
+    Change change{t.options.observer, {source}};
+    if (!t.Protect(source, permission)) {
+        return std::unexpected{kOutOfMemory};
+    }
+    t.Edit(source, [permission](Block& b) {
+        b.permission = permission;
+        b.attribute = kLocked;
+    });
+    loan->locked = &t;
+    static_cast<void>(change.Done());
+    return loan;
 }
 
 Result Arena::SetAttribute(u64 address, u64 size, u32 mask, u32 value) {
