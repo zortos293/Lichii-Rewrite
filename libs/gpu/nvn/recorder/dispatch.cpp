@@ -371,6 +371,32 @@ Result Recorder::Execute(const Binding& args) {
                 draw.count = DrawIndirect::Count{args.count, args.max, args.stride};
             }
             return Append(buffer, draw);
+        } else if constexpr (fn == CommandBufferSetDepthRange || fn == CommandBufferSetDepthRanges) {
+            std::array<f32, 2> range;
+            if constexpr (fn == CommandBufferSetDepthRanges) {
+                if (args.first != 0 || args.n != 1) {
+                    return Unsupported(fn);
+                }
+                const auto values = memory_.Read<std::array<f32, 2>>(args.ranges.address);
+                if (!values) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                range = *values;
+            } else {
+                range = {args.n, args.f};
+            }
+            if (!(0 <= range[0] && range[0] <= 1 && 0 <= range[1] && range[1] <= 1)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetViewportDepthRange{range});
+        } else if constexpr (fn == CommandBufferSetDepthBounds) {
+            if (!args.on) {
+                return Append(buffer, SetDepthBounds{});
+            }
+            if (!(0 <= args.min && args.min <= args.max && args.max <= 1)) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetDepthBounds{std::array{args.min, args.max}});
         } else if constexpr (fn == CommandBufferSetRenderEnable) {
             return Append(buffer, SetRenderEnable{args.on});
         } else if constexpr (fn == CommandBufferSetRenderEnableConditional) {
@@ -740,6 +766,9 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});
     route(a32::CommandBufferBindPolygonState{}, a64::CommandBufferBindPolygonState{});
     route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
+    route(a32::CommandBufferSetDepthRange{}, a64::CommandBufferSetDepthRange{});
+    route(a32::CommandBufferSetDepthRanges{}, a64::CommandBufferSetDepthRanges{});
+    route(a32::CommandBufferSetDepthBounds{}, a64::CommandBufferSetDepthBounds{});
     route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});

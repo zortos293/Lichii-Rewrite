@@ -23,6 +23,24 @@ VkViewport Validate(const Viewport& v, const VkPhysicalDeviceLimits& limits) {
     return {v.x, v.y, v.width, v.height, v.min_depth, v.max_depth};
 }
 
+std::optional<std::array<f32, 2>> UseStencilBounds(DrawState& pipeline) {
+    auto& ds = pipeline.depth_stencil;
+    const auto bounds = ds.depth_bounds;
+    if (!bounds) {
+        return {};
+    }
+    const auto [low, high] = *bounds;
+    if (!pipeline.depth || pipeline.depth->format != Format::D32Float || pipeline.depth->samples != 1 ||
+        ds.depth_write || ds.stencil_test || !(0 <= low && low <= high && high <= 1)) {
+        throw Error{"depth bounds", VK_ERROR_FEATURE_NOT_PRESENT};
+    }
+    pipeline.depth->format = Format::D32FloatS8Uint;
+    ds.depth_bounds.reset();
+    ds.stencil_test = true;
+    ds.front = ds.back = StencilFace{.compare = Compare::Equal, .reference = 1, .write_mask = 0};
+    return bounds;
+}
+
 } // namespace
 
 std::optional<shader::HostCaps> VulkanRenderer::ShaderCaps(shader::Stage stage) const {
@@ -139,6 +157,8 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         auto topology = call.topology;
         auto pipeline_state = state;
+        const auto stencil_bounds =
+            Caps().features.depthBounds ? std::nullopt : UseStencilBounds(pipeline_state);
         if (indirect && (topology == Topology::Quads || topology == Topology::TriangleStrip)) {
             if (pipeline_state.indices) {
                 pipeline_state.indices->restart.reset();
@@ -167,7 +187,8 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
         }
         if (state.depth) {
             depth_target_ = std::make_unique<Target>(*device_);
-            depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+            depth_target_->Create(*buffers_, *state.depth, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                  stencil_bounds);
             depth_target_->Upload(*buffers_, commands_);
         }
         target_->Upload(*buffers_, commands_);
