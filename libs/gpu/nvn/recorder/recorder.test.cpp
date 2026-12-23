@@ -64,6 +64,56 @@ struct Fixture {
     }
 };
 
+TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
+    Fixture<> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    constexpr u64 end = f.kBase + 0x4000;
+    for (auto name : {"nvnCommandBufferBindUniformBuffers", "nvnCommandBufferBindUniformBuffersDeferred",
+                      "nvnCommandBufferBindTextures", "nvnCommandBufferBindTexturesDeferred"}) {
+        CAPTURE(name);
+        f.Run(name, {{f.kBuffer, 1, 0, 0, 0}});
+        for (auto args : {Frame<u64>{{f.kBuffer, 1, 0, 2, 0}}, Frame<u64>{{f.kBuffer, 1, 0, 2, ~u64{3}}}}) {
+            CHECK_FALSE(f.recorder.Invoke(name, args));
+        }
+    }
+    f.Counts(64, 16);
+    CHECK_FALSE(
+        f.recorder.Invoke("nvnCommandBufferBindUniformBuffers", Frame<u64>{{f.kBuffer, 0, 0, 2, end - 31}}));
+    CHECK_FALSE(
+        f.recorder.Invoke("nvnCommandBufferBindTextures", Frame<u64>{{f.kBuffer, 0, 0, 2, end - 15}}));
+    f.Counts(64, 16);
+    f.Run("nvnCommandBufferBindUniformBuffers", {{f.kBuffer, 0, 2, 2, f.kData}});
+    f.Run("nvnCommandBufferBindUniformBuffersDeferred", {{f.kBuffer, 1, 0, 2, f.kData}});
+    f.Run("nvnCommandBufferBindTextures", {{f.kBuffer, 1, 30, 2, f.kData}});
+    f.Run("nvnCommandBufferBindTexturesDeferred", {{f.kBuffer, 1, 1, 2, f.kData}});
+    f.Counts(256, 16);
+    f.Run("nvnCommandBufferBindTexturesDeferred", {{f.kBuffer, 5, 0, 2, f.kData}});
+    f.Counts(304, 80);
+    f.Run("nvnCommandBufferBindUniformBuffersDeferred", {{f.kBuffer, 5, 0, 2, f.kData}});
+    f.Counts(336, 160);
+}
+
+TEST_CASE("The coverage table is quantized at bind, removable and inactive without modulation") {
+    Fixture<> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    constexpr std::array<f32, 16> values{-1, 0, 0.04f, 0.5f, 1, 2};
+    REQUIRE(f.memory.Write(f.kData, values));
+    f.Cmd("BindCoverageModulationTable", f.kData);
+    REQUIRE(f.memory.Write(f.kData, std::array<u64, 3>{1ULL << 32}));
+    CHECK_FALSE(f.recorder.Invoke("nvnCommandBufferBindCoverageModulationTable",
+                                  Frame<u64>{{f.kBuffer, f.kBase + 0x4000 - 63}}));
+    f.Cmd("BindCoverageModulationTable", 0);
+    f.Counts(28, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    const std::array<u8, 16> expected{0, 0, 1, 8, 16, 16};
+    CHECK(std::get<BindCoverage>(list->front()).values == expected);
+    CHECK_FALSE(std::get<BindCoverage>(list->back()).values);
+}
+
 TEST_CASE("State binds preflight whole objects and arrays before charging Switch command bytes") {
     Fixture<> f;
     f.Init();

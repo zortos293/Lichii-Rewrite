@@ -66,6 +66,15 @@ its active attributes against the work limit. These are host limits, not NVN mem
   size instead. Each draw or dispatch resolves them during submission and pins the current
   physical range in that batch. A later remap cannot redirect submitted work.
   Zero-sized buffer binds remove a slot. A missing required binding fails submission.
+- Immediate and deferred uniform and combined texture arrays feed the same slots as
+  single binds. `Submit` reads each deferred array under the guest memory pin when it
+  prepares that bind. The queue retains the resulting values, not the array address.
+  Changing the array affects a later submission of the list, not earlier submitted
+  draws or a later draw that only inherits the slots. There is no GPU-time reread
+  after an in-list wait or a GPU write to the array.
+- `Resources::Address` resolves the scratch pool by ID. The returned buffer lease must
+  match the recorded pool, offset and size. Replacing scratch releases the queue's
+  lease, but submitted work keeps the previous lease until completion.
 - `Generation` queries the pinned range by pool identity, not by guest address. `Written` records
   a copy, clear, attachment or shader storage write in replay order. Advance generations for overlapping
   ranges only. This is not a notice of GPU completion. Mapping, CPU coherence and landing GPU

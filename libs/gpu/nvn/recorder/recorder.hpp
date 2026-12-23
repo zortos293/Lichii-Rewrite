@@ -126,6 +126,23 @@ struct BindBuffer {
     i32 stage, index;
     u64 address, size;
     bool storage;
+    bool plural{};
+};
+struct BindTextures {
+    i32 stage, first;
+    std::vector<u64> handles;
+};
+struct DeferredBindings {
+    i32 stage, first;
+    bool textures;
+    GuestRange source;
+};
+struct BindCoverage {
+    std::optional<std::array<u8, 16>> values;
+};
+struct SetScratch {
+    PoolId pool;
+    u64 offset, size;
 };
 struct BindBlend {
     BlendEquation color, alpha;
@@ -172,9 +189,10 @@ struct Call {
     Handle target;
 };
 using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                             BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport,
-                             SetScissor, ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage,
-                             CopyImages, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
+                             BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture,
+                             BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor,
+                             ClearColorF, SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages,
+                             SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
                              BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams,
                              BindVertexBuffers, SetDescriptorPool, BindProgram, DrawElements>;
 
@@ -232,6 +250,9 @@ public:
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle,
                                                                       SnapshotBudget& remaining) const;
     [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
+    [[nodiscard]] std::span<const std::byte> ReadBindings(const DeferredBindings& bind) const {
+        return bind.source.size ? memory_.ReadBytes(bind.source) : std::span<const std::byte>{};
+    }
     [[nodiscard]] Sync* FindSync(u64 address) const { return sync_ ? sync_(address) : nullptr; }
     [[nodiscard]] const PoolEvent* FindEvent(u64 address) const { return event_ ? event_(address) : nullptr; }
     [[nodiscard]] std::optional<DescriptorRange> FindDescriptors(DescriptorKind kind, u64 address) const {
@@ -265,7 +286,7 @@ private:
         bool started{}, pending{}, block{}, spilled{}, overwritten{};
     };
     struct Buffer {
-        u64 address, id;
+        u64 address, id, device;
         PoolId pool{};
         Window command{}, control{};
         u64 callback{}, data{};
@@ -282,6 +303,7 @@ private:
     template <class Word>
     Result Dispatch(Function fn, const Frame<Word>& frame, u64* x0);
     std::expected<Command, Error> ReadState(Function fn, u64 address, i32 count = 1, i32 first = 0) const;
+    Result BindArray(Buffer& buffer, Function fn, i32 stage, i32 first, i32 count, u64 address);
     Result AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size);
     Result AddControl(Buffer& buffer, GuestRange range);
     bool Release(Handle handle);

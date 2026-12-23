@@ -84,7 +84,7 @@ and its header do not fit in 24 bytes, so the recorder keeps that record in owne
 
 `CommandBufferBind*State` reads the whole [guest object](../guest/README.md#fixed-function-and-vertex-state)
 or array before charging the command buffer. The recording owns the decoded values. Editing a
-state, reusing its stack address or changing an array of buffer ranges cannot change the list.
+state, reusing its stack address or changing an immediate array cannot change the list.
 The six scalar binds cost 40 bytes for blend, 12 for color, 20 for channel masks, 40 for
 multisample, 20 for polygon and 8 for depth/stencil. Switch 1 attribute and stream binds
 cost 68 and `64 + 4n` bytes. Vertex buffer binds cost 24 for the single call or `16 + 16n`
@@ -102,6 +102,26 @@ Arrays replace up to 32 attributes and 16 streams. Format zero leaves a location
 RGB32 float, RGBA8 UNORM/SNORM/uint/sint and RGBA16 float/uint/sint. See the
 [format table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic_format.inc)
 and [enum credits](../replay/README.md#references). Buffer binds replace only the named slots.
+
+## Uniform and texture arrays
+
+`BindUniformBuffers` copies pairs of 64-bit GPU addresses and byte sizes. `BindTextures`
+copies 64-bit combined handles. Both arrays start at a guest **CPU** address. The deferred
+variants keep that address through `EndRecording`, `CallCommands` and `CopyCommands`.
+[Replay](../replay/README.md#supply-resources) reads those arrays anew on each submission.
+The device advertises [14 uniform and 32 texture slots per stage](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L80-L85).
+
+The [reference recorder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2122-L2244)
+charges 32 bytes per immediate uniform range, 32 for a nonempty deferred range list,
+and `32 + 8n` for either texture array. Compute adds 24 control bytes per range or
+16 per handle. A zero count changes no slots and reads no pointer.
+
+[Amberlith's plural path](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/drawpath_nvn.c#L430-L453)
+also sets an inactive coverage table and reserves a 4 KiB scratch page. A table costs 24
+bytes, or 4 to disable it. Replay keeps the [16 quantized entries](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1760-L1768);
+active modulation still fails at the multisample bind. Scratch selection records the checked
+pool ID, 4 KiB-aligned offset and byte size. It does not implement shader accesses to that
+storage. Virtual scratch pools are unsupported.
 
 ## References
 

@@ -77,7 +77,28 @@ Cost Count(const SetDescriptorPool&) {
     return {0};
 }
 Cost Count(const BindBuffer& bind) {
+    if (bind.plural) {
+        return {32, bind.stage == kCompute ? 0x18u : 0u};
+    }
     return bind.stage == kCompute ? Cost{0, 0x18} : Cost{20};
+}
+Cost TextureCost(i32 stage, u64 count) {
+    return {32 + 8 * count, stage == kCompute ? 0x10 * count : 0};
+}
+Cost Count(const BindTextures& bind) {
+    return TextureCost(bind.stage, bind.handles.size());
+}
+Cost Count(const DeferredBindings& bind) {
+    if (bind.textures) {
+        return TextureCost(bind.stage, bind.source.size / sizeof(u64));
+    }
+    return {32, bind.stage == kCompute ? 0x18 * (bind.source.size / sizeof(VertexRange)) : 0};
+}
+Cost Count(const BindCoverage& table) {
+    return {table.values ? 24u : 4u};
+}
+Cost Count(const SetScratch&) {
+    return {0};
 }
 Cost Count(const BindBlend&) {
     return {40};
@@ -390,6 +411,8 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
                 bytes = streams->streams.size() * sizeof(StreamLayout);
             } else if (const auto* buffers = std::get_if<BindVertexBuffers>(spill)) {
                 bytes = buffers->ranges.size() * sizeof(VertexRange);
+            } else if (const auto* textures = std::get_if<BindTextures>(spill)) {
+                bytes = textures->handles.size() * sizeof(u64);
             }
             if (!budget.Charge(0, bytes)) {
                 return std::unexpected(Error::LimitExceeded);

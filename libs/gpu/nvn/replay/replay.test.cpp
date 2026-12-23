@@ -232,6 +232,61 @@ TEST_CASE("Recorded D32F follows its color slot until rebind and stays pinned th
     }
 }
 
+TEST_CASE("Array binds snapshot immediate values and reread deferred guest arrays on each submission") {
+    Fixture f;
+    constexpr auto ranges = f.kData + 8, handles = f.kData + 48;
+    constexpr std::array layout{
+        Descriptor{{ResourceKind::Uniform, 0, 2}, 0, 0}, Descriptor{{ResourceKind::Uniform, 0, 3}, 0, 1},
+        Descriptor{{ResourceKind::Texture, 1, 7}, 1, 2}, Descriptor{{ResourceKind::Texture, 1, 8}, 1, 3}};
+    const Inputs inputs{.graphics = Pipeline{kGraphics.program, layout}};
+    const auto write = [&](u64 offset, u64 handle) {
+        REQUIRE(f.memory.Write(
+            ranges, std::array{VertexRange{kGpu + offset, 16}, VertexRange{kGpu + offset + 32, 24}}));
+        REQUIRE(f.memory.Write(handles, std::array<u64, 2>{789, handle}));
+    };
+    write(0, 789);
+    f.Cmd("BeginRecording");
+    f.Cmd("BindUniformBuffers", 0, 2, 2, ranges);
+    f.Cmd("BindTextures", 1, 7, 2, handles);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Cmd("BindUniformBuffersDeferred", 0, 2, 2, ranges);
+    f.Cmd("BindTexturesDeferred", 1, 7, 2, handles);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto list = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(list, true);
+    const auto copy = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("BindUniformBuffers", 0, 2, 0, 0);
+    f.Cmd("BindTexturesDeferred", 1, 7, 0, 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto inherited = f.End();
+    write(128, 789);
+    f.Send(kA, {list}, inputs);
+    write(256, 789);
+    f.Send(kA, {copy}, inputs);
+    write(384, 999);
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{list}, inputs));
+    CHECK_FALSE(f.replay.Submit(kB, f.recorder, std::array{inherited}, inputs));
+    f.Send(kA, {inherited}, inputs);
+    REQUIRE(f.replay.Pump() == 3);
+    constexpr std::array offsets{0u, 128u, 0u, 256u, 256u};
+    REQUIRE(f.renderer.bindings.size() == offsets.size());
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+        const auto& bindings = f.renderer.bindings[i];
+        REQUIRE(bindings.size() == 4);
+        CHECK(std::get<BufferRange>(bindings[0].resource).offset == offsets[i]);
+        CHECK(std::get<BufferRange>(bindings[1].resource).offset == offsets[i] + 32);
+        CHECK(std::get<SampledImage>(bindings[2].resource).image == kDepth);
+        CHECK(std::get<SampledImage>(bindings[3].resource).image == kDepth);
+    }
+    REQUIRE(f.memory.Write(ranges, VertexRange{}));
+    f.Cmd("BeginRecording");
+    f.Cmd("BindUniformBuffersDeferred", 0, 2, 1, ranges);
+    f.Send(kA, {f.End()});
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{inherited}, inputs));
+}
+
 TEST_CASE("Color-only draws suppress depth and stencil without erasing the queue's bind") {
     Fixture f;
     constexpr u64 defaults = 0x88888c40a;

@@ -14,6 +14,7 @@ struct DescriptorPools {
 class Resources {
 public:
     virtual ~Resources() = default;
+    virtual std::optional<u64> Address(PoolId) const { return {}; }
     virtual std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) = 0;
     virtual bool IsVirtual(u64, u64) const { return false; }
     virtual bool ValidTextureHandle(u64 handle) const { return (handle >> 32) == 0; }
