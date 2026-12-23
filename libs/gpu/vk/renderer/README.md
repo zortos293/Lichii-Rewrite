@@ -68,7 +68,7 @@ Copyright 2026 the ScarletNX contributors.
 
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
 with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
-descriptor-free compute, and direct indexed or non-indexed graphics with one RGBA8 UNORM color
+descriptor-free compute, and direct or indirect graphics with one RGBA8 UNORM color
 target, an optional equal-sized D32Float attachment, one signed viewport and
 optional vertex streams. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
@@ -110,6 +110,18 @@ and `count` count indices. The renderer scans only that subrange, skips enabled 
 markers and checks each unsigned index plus the signed base before fetching attributes.
 It binds the original pool buffer without widening or rebasing the data. U8 requires
 [device support](../device/README.md#choosing-a-device). U16 and U32 use the core types.
+
+`Indirect` uses the same checked vertex path. After previous work drains, the renderer
+reads the live command words on the CPU and issues ordinary Vulkan draws in order.
+It reads at most `max_count` records, skips zero counts and zero instances, and uploads
+only the selected index bytes. Nonzero base instances require shader draw parameters.
+This is not a native Vulkan multi-draw or a general GPU-resident argument path.
+
+Indirect quads expand into two triangles per complete group of four, with a 64 MiB
+limit on generated indices per call. A restart discards an unfinished group. An
+indirect triangle strip splits at each enabled restart value before adding the base
+vertex. Only runs of three or more indices draw. The queue retains the generated
+index buffer until its fence signals.
 
 `tests/renderer/vertex` uses synthetic GLSL and a headless lavapipe device.
 It checks triangle coverage, scissor, winding, depth and attribute values in

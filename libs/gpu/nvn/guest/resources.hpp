@@ -38,6 +38,7 @@ public:
     [[nodiscard]] bool MapVirtual(PoolId id, u64 offset, u64 size, const Pool* physical, u64 source);
     [[nodiscard]] std::optional<Pinned<ShaderRange>> Shader(u64 address, u64 size);
     [[nodiscard]] std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override;
+    [[nodiscard]] std::optional<Pinned<BufferRange>> IndexRange(u64 address) override;
     [[nodiscard]] bool IsVirtual(u64 address, u64 size) const override;
     [[nodiscard]] std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override;
     [[nodiscard]] bool Register(PoolId pool, u64 offset, DescriptorWords words, DescriptorValue value,
@@ -70,6 +71,7 @@ private:
     };
     using Table = std::map<u64, Mapping>;
     [[nodiscard]] Table::const_iterator Find(u64 address, u64 size) const;
+    [[nodiscard]] std::optional<Pinned<BufferRange>> Resident(u64 address, std::optional<u64> size);
     [[nodiscard]] std::optional<Pinned<BufferRange>> Pin(const Mapping& mapping, u64 offset, u64 size);
     [[nodiscard]] std::optional<Pinned<const Registration*>> Slot(const DescriptorRange& range, u32 id);
     Mappings& mappings_;

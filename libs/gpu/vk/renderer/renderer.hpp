@@ -12,6 +12,7 @@
 namespace lichii::gpu::vk {
 
 class Target;
+class HostBuffer;
 
 class VulkanRenderer final : public Renderer, public memory::MappingObserver {
 public:
@@ -84,6 +85,7 @@ private:
     };
     const Stages& Lookup(const Bindings& bindings, bool graphics) const;
     void Bind(Pipeline pipeline, const Bindings& bindings, VkPipelineBindPoint point);
+    void DrawIndirect(DrawState state, Topology topology, const Indirect& args);
 
     const std::thread::id owner_{std::this_thread::get_id()};
     std::unique_ptr<Device> device_;
@@ -98,6 +100,7 @@ private:
     VkFence fence_{};
     bool pending_{};
     std::unique_ptr<Target> target_, depth_target_, copy_source_;
+    std::unique_ptr<HostBuffer> quad_indices_;
     std::map<SyncpointId, u64> signals_;
     std::deque<Submission> issued_;
     std::map<QueueId, SubmissionId> completed_;

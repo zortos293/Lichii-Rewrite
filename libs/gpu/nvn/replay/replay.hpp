@@ -16,6 +16,7 @@ public:
     virtual ~Resources() = default;
     virtual std::optional<u64> Address(PoolId) const { return {}; }
     virtual std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) = 0;
+    virtual std::optional<Pinned<BufferRange>> IndexRange(u64) { return {}; }
     virtual bool IsVirtual(u64, u64) const { return false; }
     virtual bool ValidTextureHandle(u64 handle) const { return (handle >> 32) == 0; }
     virtual std::optional<Pinned<SampledImage>> Texture(u64 handle, const DescriptorPools& pools) = 0;

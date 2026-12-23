@@ -1017,6 +1017,45 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 direct indexed draws cover comple
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 indirect draws consume late arguments and earlier copies") {
+    constexpr u64 indices = 0x7000, source = 0x7100, arrays = 0x7200, elements = 0x7300;
+    REQUIRE(m.arena->Write(kStorage + indices, std::array<u16, 4>{0xffff, 2, 4, 3}));
+    REQUIRE(m.arena->Write(kStorage + source, std::array<u32, 4>{3, 1, 0, 4}));
+    REQUIRE(m.arena->Write(kStorage + arrays, std::array<u32, 4>{}));
+    REQUIRE(m.arena->Write(kStorage + elements, std::array<u32, 5>{}));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + source, kGpu + arrays, 16});
+    SECTION("single") {
+        m.Call("nvnCommandBufferDrawArraysIndirect", {kCommand, 4, kGpu + arrays});
+        m.Call("nvnCommandBufferDrawElementsIndirect", {kCommand, 4, 1, kGpu + indices, kGpu + elements});
+    }
+    SECTION("a previous copy changes the count from zero to one") {
+        constexpr u64 count = 0x7400;
+        REQUIRE(m.arena->Write(kStorage + count, 0u));
+        REQUIRE(m.arena->Write(kStorage + elements + 20, std::array<u32, 5>{3, 1, ~0u, 0, 0}));
+        m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + source + 4, kGpu + count, 4});
+        m.Call("nvnCommandBufferMultiDrawArraysIndirectCount",
+               {kCommand, 4, kGpu + arrays, kGpu + count, 2, 16});
+        m.Call("nvnCommandBufferMultiDrawElementsIndirectCount",
+               {kCommand, 4, 1, kGpu + indices, kGpu + elements, kGpu + count, 2, 20});
+    }
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(handle);
+    REQUIRE_FALSE(m.error);
+    REQUIRE(m.arena->Write(kStorage + elements, std::array<u32, 5>{3, 1, 1, 0xffffffffu, 6}));
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 1);
+    for (u32 pixel = 0; pixel < 48; ++pixel) {
+        CAPTURE(pixel);
+        CHECK(m.arena->Read<u32>(kStorage + 0x8000 + pixel * 4) == 0xff0000ffu);
+    }
+}
+
 TEST_CASE("A scissored clear preserves surrounding pixels across a target switch and packed subcopies") {
     GuestMachine<Vulkan> m;
     RecordColors(m);
