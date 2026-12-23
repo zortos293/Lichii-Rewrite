@@ -462,6 +462,21 @@ struct Builder {
         return {};
     }
 
+    Status Record(SetRasterizerDiscard discard) {
+        queue.raster.discard = discard.enabled;
+        return {};
+    }
+
+    Status Record(SetDepthClamp clamp) {
+        queue.raster.depth_clamp = clamp.enabled;
+        return {};
+    }
+
+    Status Record(SetProvokingVertex vertex) {
+        queue.raster.provoking_vertex = vertex.mode;
+        return {};
+    }
+
     Status Record(const BindPolygon& bind) {
         queue.raster.polygon = bind.polygon;
         queue.raster.cull = bind.cull;
@@ -923,7 +938,7 @@ struct Builder {
         if (x0 >= x1 || y0 >= y1) {
             return {};
         }
-        if (!inputs.upper_left || queue.blend.value_or(color.blend) ||
+        if (!inputs.upper_left || queue.raster.discard || queue.blend.value_or(color.blend) ||
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||

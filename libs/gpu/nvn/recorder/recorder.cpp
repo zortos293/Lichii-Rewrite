@@ -155,6 +155,15 @@ Cost Count(const BindChannelMask&) {
 Cost Count(const BindMultisample&) {
     return {40};
 }
+Cost Count(const SetRasterizerDiscard&) {
+    return {4};
+}
+Cost Count(const SetDepthClamp&) {
+    return {8};
+}
+Cost Count(const SetProvokingVertex&) {
+    return {16};
+}
 Cost Count(const BindPolygon&) {
     return {20};
 }

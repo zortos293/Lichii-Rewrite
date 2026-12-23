@@ -355,7 +355,8 @@ struct Pipelines::Cache {
         if (key.fragment) {
             std::array<VkPipelineShaderStageCreateInfo, 4> stages;
             std::size_t count{};
-            for (const auto* shader : {key.first, control, key.evaluation, key.fragment}) {
+            const auto* fragment = key.state.discard ? nullptr : key.fragment;
+            for (const auto* shader : {key.first, control, key.evaluation, fragment}) {
                 if (shader) {
                     stages[count++] = StageInfo(*shader);
                 }

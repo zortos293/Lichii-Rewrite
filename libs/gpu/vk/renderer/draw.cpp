@@ -234,10 +234,12 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             api.vkCmdBeginQuery(commands_, occlusion_, 0, VK_QUERY_CONTROL_PRECISE_BIT);
         }
         Bind(*pipeline, state.bindings, VK_PIPELINE_BIND_POINT_GRAPHICS);
-        const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
-        api.vkCmdSetViewport(commands_, 0, 1, &viewport);
-        api.vkCmdSetScissor(commands_, 0, 1, &scissor);
-        api.vkCmdSetBlendConstants(commands_, state.blend_constant.data());
+        if (!state.raster.discard) {
+            const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
+            api.vkCmdSetViewport(commands_, 0, 1, &viewport);
+            api.vkCmdSetScissor(commands_, 0, 1, &scissor);
+            api.vkCmdSetBlendConstants(commands_, state.blend_constant.data());
+        }
         if (feedback_) {
             feedback_->Begin(commands_);
         }

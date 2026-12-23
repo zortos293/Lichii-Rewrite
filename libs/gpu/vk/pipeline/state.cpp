@@ -184,6 +184,20 @@ void Attachments(State& state, const DrawState& draw, const Capabilities& caps) 
 
 } // namespace
 
+bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology topology) {
+    if (draw.raster.provoking_vertex == ProvokingVertex::First) {
+        return false;
+    }
+    const bool supported =
+        caps.provoking.provokingVertexLast &&
+        (!draw.feedback || (caps.provoking.transformFeedbackPreservesProvokingVertex &&
+                            (topology != Topology::TriangleFan || caps.feedback_preserves_fan)));
+    if (!supported && draw.raster.provoking_vertex == ProvokingVertex::Last) {
+        Unsupported("last provoking vertex");
+    }
+    return supported;
+}
+
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology) {
     State state;
     state.topology = Primitive(topology);
@@ -218,9 +232,6 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     VertexInput(state, draw, caps.properties.limits);
     Attachments(state, draw, caps);
     const auto& raster = draw.raster;
-    if (raster.provoking_vertex == ProvokingVertex::Last) {
-        Unsupported("last provoking vertex");
-    }
     const auto& limits = caps.properties.limits;
     const bool points = topology == Topology::Points;
     const bool lines = topology == Topology::Lines || topology == Topology::LineStrip;
@@ -247,6 +258,7 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     state.front = raster.clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     state.discard = raster.discard;
     state.clamp = raster.depth_clamp;
+    state.provoking_last = ProvokingLast(caps, draw, topology);
     state.bias = raster.depth_bias;
     state.bias_clamp = raster.bias_clamp;
     state.slope = raster.slope_factor;
@@ -299,6 +311,12 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     viewport.viewportCount = viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{};
     raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    VkPipelineRasterizationProvokingVertexStateCreateInfoEXT provoking{};
+    if (state.provoking_last) {
+        provoking.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_PROVOKING_VERTEX_STATE_CREATE_INFO_EXT;
+        provoking.provokingVertexMode = VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
+        raster.pNext = &provoking;
+    }
     raster.polygonMode = state.polygon;
     raster.cullMode = state.cull;
     raster.frontFace = state.front;
@@ -364,12 +382,14 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     info.pVertexInputState = &vertex;
     info.pInputAssemblyState = &assembly;
     info.pTessellationState = state.patch_control_points ? &tessellation : nullptr;
-    info.pViewportState = &viewport;
     info.pRasterizationState = &raster;
-    info.pMultisampleState = &ms;
-    info.pDepthStencilState = &depth;
-    info.pColorBlendState = &blend;
-    info.pDynamicState = &dynamic;
+    if (!state.discard) {
+        info.pViewportState = &viewport;
+        info.pMultisampleState = &ms;
+        info.pDepthStencilState = &depth;
+        info.pColorBlendState = &blend;
+        info.pDynamicState = &dynamic;
+    }
     info.layout = layout;
     return CreateHandle<VkPipeline>("graphics pipeline", device.Api().vkCreateGraphicsPipelines,
                                     device.Handle(), cache, 1u, &info, nullptr);

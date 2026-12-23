@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 
+#include "stream.flat.frag.inc"
 #include "stream.frag.inc"
 #include "stream.patch.vert.inc"
 #include "stream.point.tese.inc"
@@ -50,7 +51,7 @@ struct Scene {
                     .raster = {.cull = Cull::Back, .clockwise = true}};
     Direct draw{3, 1};
 
-    Scene() {
+    explicit Scene(std::span<const u32> fragment = kFragment) {
         REQUIRE(arena);
         const auto page = arena->HostPage();
         REQUIRE(arena->Map(kBase, page, os::MemoryType::Normal, os::MemoryPermission::ReadWrite).Ok());
@@ -66,7 +67,7 @@ struct Scene {
         const auto stage = [](std::span<const u32> words) {
             return shader::Translated{{words.begin(), words.end()}, {}};
         };
-        REQUIRE(gpu->RegisterGraphics(kProgram, stage(kVertex), stage(kFragment), 0));
+        REQUIRE(gpu->RegisterGraphics(kProgram, stage(kVertex), stage(fragment), 0));
         REQUIRE(gpu->WillWrite({kBase + kOffset, sizeof(kVertices)}));
         std::memcpy(arena->CpuBase() + kBase + kOffset, kVertices.data(), sizeof(kVertices));
         streams[0].buffer = Resolve(kOffset, sizeof(kVertices));
@@ -206,6 +207,22 @@ TEST_CASE("A generated control stage forwards positions, attributes and six inde
         gpu.Draw(scene.state, {Topology::Patches, scene.draw});
         REQUIRE(gpu.Failure());
         scene.CheckPixels(0);
+    }
+    SECTION("discard retains patch stages and the evaluation uniform") {
+        expected = {3, 5, 6, 7, 2, 8, std::bit_cast<f32>(points)};
+        std::copy_n(expected.begin() + 4, 2, push.begin() + 14);
+        std::copy_n(expected.begin(), 4, push.begin() + 16);
+        for (bool discard : {true, false}) {
+            scene.state.raster.discard = discard;
+            scene.streams[0].buffer = scene.Resolve(kOffset, sizeof(kVertices));
+            scene.color->image.storage = scene.Resolve(kTarget, kWidth * kHeight * 4);
+            gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+            gpu.LandWrites({});
+            REQUIRE_FALSE(gpu.Failure());
+            for (u32 i = 0; i < kWidth * kHeight; ++i) {
+                CHECK(scene.arena->Read<u32>(kBase + kTarget + 4 * i) == (discard ? 0u : 0xffffffffu));
+            }
+        }
     }
     SECTION("patch levels and sizes change between draws") {
         for (const auto count : {3u, 4u, 3u}) {
@@ -461,6 +478,37 @@ TEST_CASE("Indirect quads and restarted strips keep only complete primitives") {
     for (u32 i = 0; i < kWidth * kHeight; ++i) {
         CHECK(scene.arena->Read<u32>(kBase + kTarget + i * 4) == 0xffffffffu);
     }
+}
+
+TEST_CASE("Both triangles of a clamped quad use the selected vertex across pipeline switches") {
+    Scene scene{kFlat};
+    constexpr u64 records = 512;
+    constexpr std::array corners{
+        Vertex{0, -1, -1, 1.5f, 1, 1, 1, 0, 0, 1}, Vertex{0, 1, -1, 1.5f, 1, 1, 0, 0, 1, 1},
+        Vertex{0, 1, 1, 1.5f, 1, 1, 0, 0, 1, 1}, Vertex{0, -1, 1, 1.5f, 1, 1, 0, 1, 0, 1}};
+    REQUIRE(scene.arena->Write(kBase + kOffset, corners));
+    REQUIRE(scene.arena->Write(kBase + records, std::array<u32, 4>{4, 1, 0, 0}));
+    scene.viewport = {0, 0, kWidth, kHeight, 0, 1, {}};
+    auto& raster = scene.state.raster;
+    const auto draw = [&](ProvokingVertex mode, u32 expected) {
+        raster.provoking_vertex = mode;
+        scene.gpu->Draw(scene.state, {Topology::Quads, Indirect{scene.Resolve(records, 16), 1, 16, {}}});
+        scene.gpu->LandWrites({});
+        REQUIRE_FALSE(scene.gpu->Failure());
+        for (u32 i = 0; i < kWidth * kHeight; ++i) {
+            REQUIRE(scene.arena->Read<u32>(kBase + kTarget + i * 4) == expected);
+        }
+        scene.color->image.storage = scene.Resolve(kTarget, kWidth * kHeight * 4);
+    };
+    draw(ProvokingVertex::First, 0);
+    raster.depth_clamp = true;
+    draw(ProvokingVertex::First, 0xff0000ff);
+    draw(ProvokingVertex::Last, 0xff00ff00);
+    raster.discard = true;
+    draw(ProvokingVertex::First, 0xff00ff00);
+    raster.discard = false;
+    draw(ProvokingVertex::First, 0xff0000ff);
+    draw(ProvokingVertex::PreferLast, 0xff00ff00);
 }
 
 TEST_CASE("Indirect quad expansion rejects excessive or wrapping vertex ranges") {

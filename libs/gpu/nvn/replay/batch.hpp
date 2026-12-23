@@ -29,7 +29,7 @@ struct QueueState {
     BindCoverage coverage;
     BindMultisample multisample{};
     std::optional<Pinned<BufferRange>> scratch;
-    Raster raster{};
+    Raster raster{.provoking_vertex = ProvokingVertex::PreferLast};
     DepthStencil depth_stencil{};
     std::optional<std::array<f32, 2>> depth_bounds;
     std::vector<Attribute> attributes;

@@ -29,11 +29,19 @@ private payload. Do not pass guest bytes, downloaded data or a partially written
    `layout` for sets and push constants, with `Pipeline::stages` for the push range.
    Bind the current vertex and index buffers.
 5. For graphics, begin dynamic rendering with compatible attachments, including null
-   slots, and set one viewport, scissor and the blend constants. Record the draw. For
+   slots. Unless rasterization is discarded, set one viewport, scissor and the blend
+   constants. Record the draw even for discard. For
    compute, record the dispatch outside rendering. The renderer owns commands, barriers,
    resource lifetime, submission and completion. Pipeline creation never touches a queue.
 6. Join prewarm workers, retire GPU work, release the cache, then release the device.
    All returned handles, pointers and spans are borrowed until cache destruction.
+
+Static discard keeps the program layout but omits the fragment stage. The graphics key
+includes discard, depth clamp and the effective provoking vertex. Each draw starts its own
+command buffer and rendering instance, so first and last never share a pass, even if
+`provokingVertexModePerPipeline` is false. Last uses `VK_EXT_provoking_vertex`. During
+capture it also requires [preserved vertex order](https://docs.vulkan.org/spec/latest/chapters/vertexpostproc.html#vertexpostproc-transform-feedback),
+including the separate triangle fan property for fans.
 
 The cache builds whole pipelines. G1 does not enable graphics pipeline libraries.
 `Policy().Applies("vkCreateGraphicsPipelines")` serializes compilation on affected

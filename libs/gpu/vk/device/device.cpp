@@ -139,7 +139,7 @@ std::expected<std::unique_ptr<Device>, Error> Device::Create(const Surface& nati
 }
 
 void Device::Select(Overrides ignore) {
-    bool custom_border_colors{}, feedback{};
+    bool custom_border_colors{}, feedback{}, provoking{};
     const auto devices =
         Enumerate<VkPhysicalDevice>("physical devices", [&](u32* count, VkPhysicalDevice* data) {
             return loader.vkEnumeratePhysicalDevices(instance, count, data);
@@ -184,6 +184,7 @@ void Device::Select(Overrides ignore) {
         portability = has(kPortability);
         custom_border_colors = has(VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
         feedback = has(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
+        provoking = has(VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME);
         for (const auto* extension :
              {VK_EXT_INDEX_TYPE_UINT8_EXTENSION_NAME, VK_KHR_INDEX_TYPE_UINT8_EXTENSION_NAME}) {
             if (has(extension)) {
@@ -207,6 +208,20 @@ void Device::Select(Overrides ignore) {
     }
     if (feedback) {
         ProbeFeedback(loader, physical, caps);
+    }
+    if (provoking) {
+        caps.provoking.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT;
+        VkPhysicalDeviceFeatures2 features{};
+        features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        features.pNext = &caps.provoking;
+        loader.vkGetPhysicalDeviceFeatures2(physical, &features);
+        VkPhysicalDeviceProvokingVertexPropertiesEXT modes{};
+        modes.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 properties{};
+        properties.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        properties.pNext = &modes;
+        loader.vkGetPhysicalDeviceProperties2(physical, &properties);
+        caps.feedback_preserves_fan = modes.transformFeedbackPreservesTriangleFanProvokingVertex;
     }
     if (caps.index_type_uint8) {
         VkPhysicalDeviceIndexTypeUint8FeaturesKHR indices{};
@@ -253,7 +268,7 @@ void Device::CreateDevice() {
     info.pNext = &v11;
     info.queueCreateInfoCount = families.graphics == families.present ? 1u : 2u;
     info.pQueueCreateInfos = queues.data();
-    std::array<const char*, 5> extensions{};
+    std::array<const char*, 6> extensions{};
     if (surface) {
         extensions[info.enabledExtensionCount++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     }
@@ -279,6 +294,12 @@ void Device::CreateDevice() {
         feedback.transformFeedback = VK_TRUE;
         feedback.pNext = v13.pNext;
         v13.pNext = &feedback;
+    }
+    auto provoking = caps.provoking;
+    if (provoking.provokingVertexLast) {
+        extensions[info.enabledExtensionCount++] = VK_EXT_PROVOKING_VERTEX_EXTENSION_NAME;
+        provoking.pNext = v13.pNext;
+        v13.pNext = &provoking;
     }
     info.ppEnabledExtensionNames = extensions.data();
     info.pEnabledFeatures = &caps.features;

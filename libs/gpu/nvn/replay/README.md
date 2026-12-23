@@ -178,6 +178,11 @@ nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `A
 
 The [guest adapter](../guest/README.md) owns the queue and sync ABI.
 Each draw takes the [bound state](../recorder/README.md#draw-state) at that point on its queue.
+The queue starts with rasterizer discard and depth clamp off and
+[prefers the last vertex](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L231)
+for flat shading. `SetProvokingVertexMode` requires first (0) or last (1). These
+[three setters](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1761-L1777)
+survive polygon binds. Rasterizer discard keeps vertex work and queries active.
 Blend equations, enable and write mask update independently of the target image. Clear masks
 are separate. [Queue creation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L199-L204)
 captures the device's window origin. A lower-left queue [reverses winding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L9341-L9347)
@@ -224,6 +229,8 @@ using or replacing the guest program. Replay can lower a nearest, clamp-to-edge
 sample to a blit between disjoint single-level RGBA8 UNORM surfaces. This requires
 upper-left coordinates, whole in-bounds corners, a nonempty source, a scissor
 covering the destination and no fragment operations that would change the copy.
+Rasterizer discard rules out the blit. The rectangle has no flat vertex attributes
+and does not cross a clip plane, so provoking vertex and depth clamp do not.
 Source axes can run backwards. A nonpositive destination size draws nothing.
 Unsupported cases fail submission instead of dropping masks, clipping or filtering.
 The [reference raster path](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17167-L17181)
