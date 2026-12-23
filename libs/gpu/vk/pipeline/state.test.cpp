@@ -207,6 +207,92 @@ TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active c
     CHECK_THROWS_AS(key(), Error);
 }
 
+TEST_CASE("The conservative span grid keys the footprint and rejects unsupported state and host limits") {
+    auto caps = TestCaps();
+    caps.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+    auto& features = caps.features;
+    features.geometryShader = features.shaderInt64 = features.vertexPipelineStoresAndAtomics = true;
+    auto& limits = caps.properties.limits;
+    limits.subPixelPrecisionBits = 8;
+    limits.maxGeometryShaderInvocations = 4;
+    limits.maxGeometryOutputVertices = 64;
+    limits.maxGeometryInputComponents = limits.maxGeometryOutputComponents = 12;
+    limits.maxGeometryTotalOutputComponents = 768;
+    limits.maxBoundDescriptorSets = 3;
+    limits.maxPerStageDescriptorStorageBuffers = limits.maxPerStageResources = 1;
+    limits.maxStorageBufferRange = 4;
+    std::array<std::optional<ColorTarget>, 1> colors{};
+    auto& target = colors[0].emplace();
+    target.image.format = Format::Rgba8Unorm;
+    target.image.extent = {64, 64};
+    Viewport view{0, 64, 64, -64, 0, 1, {}};
+    DrawState draw{
+        .submission = {}, .colors = colors, .viewports = {&view, 1}, .raster = {.conservative = true}};
+    const auto describe = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto base = describe();
+    REQUIRE(base.spans);
+    draw.raster.dilation = Dilation::QuarterPixel;
+    CHECK(describe() != base);
+    draw.raster.dilation = {};
+    draw.raster.subpixel_bias = {2, 8};
+    CHECK(describe().spans->scale_x == 1024);
+    CHECK(describe().spans->scale_y == 65536);
+    draw.raster.subpixel_bias = {};
+    SECTION("grid width") {
+        target.image.extent.width = 128;
+        view.width = 128;
+    }
+    SECTION("grid scale") {
+        draw.raster.subpixel_bias = {9, 0};
+    }
+    SECTION("positive height") {
+        view.height = 64;
+    }
+    SECTION("partial scissor") {
+        view.scissor = Rect{0, 0, 32, 64};
+    }
+    SECTION("blend") {
+        target.blend = true;
+    }
+    SECTION("samples") {
+        target.image.samples = 4;
+    }
+    SECTION("depth") {
+        draw.depth.emplace();
+    }
+    SECTION("alpha") {
+        draw.alpha_test = Compare::Less;
+    }
+    SECTION("discard") {
+        draw.raster.discard = true;
+    }
+    SECTION("feedback") {
+        draw.feedback.emplace();
+    }
+    SECTION("culled") {
+        draw.raster.cull = Cull::Back;
+    }
+    SECTION("native hardware") {
+        caps.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+    }
+    SECTION("geometry") {
+        features.geometryShader = false;
+    }
+    SECTION("integer width") {
+        features.shaderInt64 = false;
+    }
+    SECTION("status write") {
+        features.vertexPipelineStoresAndAtomics = false;
+    }
+    SECTION("output budget") {
+        --limits.maxGeometryTotalOutputComponents;
+    }
+    SECTION("sets") {
+        --limits.maxBoundDescriptorSets;
+    }
+    CHECK_THROWS_AS(describe(), Error);
+}
+
 TEST_CASE("Byte indices require enabled support, not a different graphics pipeline") {
     auto caps = TestCaps();
     DrawState draw{};
