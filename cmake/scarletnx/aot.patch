@@ -40,7 +40,24 @@ diff --git a/src/common/cpu/recompiler/library.c b/src/common/cpu/recompiler/lib
 
  void snx_recompiler_free(struct snx_recompiler* r) {
      if (r) free(r->cache);
-@@ -942,6 +947,12 @@
+@@ -559,8 +564,15 @@
+     {
+         int wide = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+         wchar_t* wpath = wide > 0 ? (wchar_t*)malloc((size_t)wide * sizeof(*wpath)) : NULL;
+-        if (wpath && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wide))
++        /* A rejected cache image must return to the JIT, not open a modal Bad Image dialog. */
++        const DWORD mode = GetThreadErrorMode();
++        if (wpath && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wide) &&
++            SetThreadErrorMode(mode | SEM_FAILCRITICALERRORS, NULL)) {
+             m->image = (void*)LoadLibraryW(wpath);
++            const DWORD error = GetLastError();
++            SetThreadErrorMode(mode, NULL);
++            SetLastError(error);
++        }
+         free(wpath);
+     }
+     if (m->image) {
+@@ -942,6 +954,12 @@
              snx_native_name());
          return -1;
      }
@@ -53,7 +70,7 @@ diff --git a/src/common/cpu/recompiler/library.c b/src/common/cpu/recompiler/lib
      if (r->cache) {
          cached = cache_path(r, codegen);
  #if defined(__powerpc64__)
-@@ -1069,6 +1080,10 @@
+@@ -1069,6 +1087,10 @@
              goto done;
          }
          if (load_descriptor(r, m, describe)) goto done;
