@@ -561,8 +561,18 @@ TEST_CASE("A64 D24S8 uses a packed depth page and refuses incompatible render vi
     CHECK(m.Call("nvnTextureBuilderGetStorageClass", {kBuilder}) == 0x146);
     CHECK(m.Call("nvnTextureBuilderGetRawStorageClass", {kBuilder}) == 2);
     REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
-    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    constexpr u64 many = kSecond + 0x200;
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x25});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, 4096});
+    m.Call("nvnTextureBuilderSetTarget", {kBuilder, 5});
+    m.Call("nvnTextureBuilderSetSamples", {kBuilder, 4});
+    REQUIRE(m.Call("nvnTextureInitialize", {many, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(kBuilder, many));
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder, 0, kSecond});
+    REQUIRE(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
     m.Call("nvnTextureViewSetDefaults", {view});
     for (u32 format : {0x25u, 0x34u}) {
         m.Call("nvnTextureViewSetFormat", {view, format});
