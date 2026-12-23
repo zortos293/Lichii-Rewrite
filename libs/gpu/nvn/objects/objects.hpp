@@ -11,15 +11,25 @@
 namespace lichii::gpu::nvn {
 
 struct Memory {
+    class Mapping {
+    public:
+        virtual ~Mapping() = default;
+        virtual std::span<std::byte> Pin(GuestRange range, bool writable) = 0;
+    };
+
     u64 base;
     std::span<std::byte> bytes;
+    Mapping* mapping{};
 
-    [[nodiscard]] std::span<std::byte> View(GuestRange range) const;
+    [[nodiscard]] std::span<std::byte> View(GuestRange range) const { return Access(range, true); }
+    [[nodiscard]] std::span<const std::byte> ReadBytes(GuestRange range) const {
+        return Access(range, false);
+    }
 
     template <class T>
     [[nodiscard]] std::optional<T> Read(u64 address) const {
         static_assert(std::is_trivially_copyable_v<T>);
-        const auto view = View({address, sizeof(T)});
+        const auto view = ReadBytes({address, sizeof(T)});
         if (view.empty()) {
             return {};
         }
@@ -38,6 +48,9 @@ struct Memory {
         std::memcpy(view.data(), &value, sizeof(T));
         return true;
     }
+
+private:
+    [[nodiscard]] std::span<std::byte> Access(GuestRange range, bool writable) const;
 };
 
 struct PoolBuilder {

@@ -10,10 +10,16 @@ namespace lichii::gpu::nvn {
 static_assert(sizeof(PoolBuilder) <= 0x40);
 static_assert(sizeof(Pool) <= 0x100);
 
-std::span<std::byte> Memory::View(GuestRange range) const {
-    if (!range.address || range.address < base || range.size > bytes.size() ||
-        range.address - base > bytes.size() - range.size ||
-        range.size > std::numeric_limits<u64>::max() - range.address) {
+std::span<std::byte> Memory::Access(GuestRange range, bool writable) const {
+    if (!range.address || range.size > std::numeric_limits<u64>::max() - range.address) {
+        return {};
+    }
+    if (mapping) {
+        const auto view = mapping->Pin(range, writable);
+        return view.size() == range.size ? view : std::span<std::byte>{};
+    }
+    if (range.address < base || range.size > bytes.size() ||
+        range.address - base > bytes.size() - range.size) {
         return {};
     }
     return bytes.subspan(range.address - base, range.size);

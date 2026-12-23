@@ -187,14 +187,18 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
     }
     const bool counted = cost.command && cost.command <= window.Free();
     const u64 address = window.range.address + window.used;
+    std::span<std::byte> bytes;
     if (counted) {
+        bytes = memory_.View({address, cost.command});
+        if (bytes.empty()) {
+            return std::unexpected(Error::InvalidMemory);
+        }
         Charge(window, open.list.commands, cost.command);
         open.pending = true;
     }
 
     if (!open.spilled && counted && address % 8 == 0) {
         const auto store = [&](Function function, auto value, std::span<const std::byte> data = {}) {
-            auto bytes = memory_.View({address, cost.command});
             std::ranges::fill(bytes, std::byte{});
             const Header header{static_cast<u32>(function), static_cast<u32>(cost.command)};
             std::memcpy(bytes.data(), &header, sizeof(header));
@@ -272,31 +276,39 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
             continue;
         }
         const auto [function, bytes] = std::get<GuestRecord>(record);
-        const auto header = memory_.Read<Header>(bytes.address);
-        if (!header || header->function != static_cast<u32>(function) || header->size != bytes.size) {
+        const auto data = memory_.ReadBytes(bytes);
+        if (data.empty()) {
             return std::unexpected(Error::InvalidMemory);
         }
-        const auto payload = bytes.address + sizeof(Header);
+        Header header;
+        std::memcpy(&header, data.data(), sizeof(header));
+        if (header.function != static_cast<u32>(function) || header.size != bytes.size) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        const auto payload = [&]<class T>(T value) {
+            std::memcpy(&value, data.data() + sizeof(Header), sizeof(T));
+            return value;
+        };
         switch (function) {
         case Function::CommandBufferDrawArrays:
-            commands.emplace_back(*memory_.Read<DrawArrays>(payload));
+            commands.emplace_back(payload(DrawArrays{}));
             break;
         case Function::CommandBufferDrawElementsBaseVertex:
-            commands.emplace_back(*memory_.Read<DrawElementsBaseVertex>(payload));
+            commands.emplace_back(payload(DrawElementsBaseVertex{}));
             break;
         case Function::CommandBufferDispatchCompute:
-            commands.emplace_back(*memory_.Read<DispatchCompute>(payload));
+            commands.emplace_back(payload(DispatchCompute{}));
             break;
         case Function::CommandBufferUpdateUniformBuffer: {
-            const auto [destination, size] = *memory_.Read<std::array<u64, 2>>(payload);
+            const auto [destination, size] = payload(std::array<u64, 2>{});
             if (size > bytes.size - 36 || ((size + 3) & ~u64{3}) != bytes.size - 36) {
                 return std::unexpected(Error::InvalidMemory);
             }
             if (!budget.Charge(0, size)) {
                 return std::unexpected(Error::LimitExceeded);
             }
-            const auto data = memory_.View({payload + 16, size});
-            commands.emplace_back(UpdateUniform{destination, {data.begin(), data.end()}});
+            const auto bytes_to_copy = data.subspan(sizeof(Header) + 16, size);
+            commands.emplace_back(UpdateUniform{destination, {bytes_to_copy.begin(), bytes_to_copy.end()}});
             break;
         }
         default:
@@ -308,14 +320,23 @@ std::expected<std::vector<Command>, Error> Recorder::Snapshot(Handle handle,
 }
 
 Result Recorder::Lists(Buffer& buffer, u64 address, i32 count, bool copy) {
-    if (count < 0 || (count && memory_.View({address, static_cast<u64>(count) * sizeof(Handle)}).empty())) {
+    if (count < 0) {
+        return std::unexpected(Error::InvalidMemory);
+    }
+    SnapshotBudget budget{1 << 18, 64 << 20};
+    if (!budget.Charge(static_cast<u32>(count), 0)) {
+        return std::unexpected(Error::LimitExceeded);
+    }
+    const auto handles = memory_.ReadBytes({address, static_cast<u64>(count) * sizeof(Handle)});
+    if (count && handles.empty()) {
         return std::unexpected(Error::InvalidMemory);
     }
     std::vector<Command> commands;
     for (i32 i = 0; i < count; ++i) {
-        const auto handle = *memory_.Read<Handle>(address + static_cast<u64>(i) * sizeof(Handle));
+        Handle handle;
+        std::memcpy(&handle, handles.data() + static_cast<u64>(i) * sizeof(Handle), sizeof(handle));
         if (copy) {
-            auto source = Snapshot(handle);
+            auto source = Snapshot(handle, budget);
             if (!source) {
                 return std::unexpected(source.error());
             }
@@ -334,7 +355,9 @@ Result Recorder::Lists(Buffer& buffer, u64 address, i32 count, bool copy) {
             Control(buffer, buffer.open->block ? 0x18 : 0x20);
             buffer.open->block = true;
         }
-        Append(buffer, std::move(command), copy);
+        if (auto result = Append(buffer, std::move(command), copy); !result) {
+            return result;
+        }
     }
     return 0;
 }

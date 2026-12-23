@@ -1,9 +1,10 @@
 # NVN recording
 
 `Recorder` owns one guest address space's command buffers, pool identities and closed recordings.
-Serialize access, including snapshots. `Memory` is a checked, contiguous fixture span, not the OS
-mapping API. It must stay valid for the recorder's lifetime. The pool path accepts CPU-backed storage
-only. It does not allocate GPU addresses or map pages.
+Serialize access, including snapshots. `Memory` accepts a contiguous fixture span or a
+`Memory::Mapping` that checks permissions and pins ranges through each call. See the
+[guest adapter](../guest/README.md) for the OS handoff. The recorder accepts CPU-backed
+storage only. It does not allocate GPU addresses or map pages.
 
 ## Dispatch
 
@@ -11,7 +12,8 @@ only. It does not allocate GPU addresses or map pages.
 registers, single-precision argument lanes and a checked byte span starting at the guest stack
 pointer. The generated binding checks the length before a stack read. Pointers remain guest
 addresses. A successful result holds the return bits, including the full 64-bit handle on A32.
-The caller must implement ABI return placement.
+For a resolved A64 function use `InvokeA64`: it writes scalar return bits to `frame.core[0]`
+according to the generated signature and preserves that register for void calls and errors.
 
 Stop dispatch on **any error**. `Resolve` names and counts an unknown call. A known binding outside
 the routes in `dispatch.cpp` calls `Unimplemented` and returns `Unsupported`. Neither path reads a

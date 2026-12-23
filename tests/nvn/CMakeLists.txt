@@ -1,0 +1,10 @@
+lichii_test(guest SOURCES guest.test.cpp DEPS gpu/nvn/guest cpu/core os/kernel/memory)
+
+if(BUILD_TESTING AND LICHII_AMBERLITH_NRO AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
+  file(SHA256 "${LICHII_AMBERLITH_NRO}" digest)
+  if(NOT digest STREQUAL "ffc37a1fc0d219eafcfe3fc857f356e3364307360f660b2c55ad01c314687b52")
+    message(FATAL_ERROR "The NVN call sites require Amberlith 1.32.0, 21c75b5")
+  endif()
+  configure_file("${LICHII_AMBERLITH_NRO}" amberlith.nro COPYONLY)
+  add_test(NAME tests/nvn/amberlith COMMAND test-tests-nvn-guest "[.amberlith]")
+endif()

@@ -1,0 +1,105 @@
+# Switch 1 A64 NVN calls
+
+`Guest` owns one address space's recorder, mapped resources, replay, queues and syncs.
+Serialize access on the renderer owner thread. No emulator session installs it yet.
+The test host in [tests/nvn](../../../../tests/nvn/guest.test.cpp) uses the real CPU
+and OS arena, synthetic calls and a trace renderer.
+
+## Install and dispatch
+
+1. Reserve a private, page-aligned guest code region. Construct `Guest` with its base,
+   the driver's API 55 minor version (8 for the public fixture), `Memory`, `Renderer`
+   and `Mappings`. Copy `Guest::Code()` there, round up the mapping to whole pages,
+   protect it RX and include it in the CPU code images. Reject a zero `Bootstrap()`.
+2. Before compilation, redirect the exported `nvnBootstrapLoader` to `Bootstrap()`,
+   preserving LR. Use a branch within range or a veneer. Do not intercept ordinary
+   driver functions. The loader takes a guest name in X0. Its `nvnDeviceGetProcAddress`
+   result takes a device or null in X0 and a name in X1. Each resolved address points
+   to a guest `svc; ret` pair, never a host pointer. Names need a NUL within 128 bytes.
+   Resolving a declaration does **not** mean calling it is supported.
+3. While this mapping is registered, pass the **advanced** PC and SVC number to
+   `Trap`. On no match, run the normal SVC path. Revoke the registration before
+   replacing or removing the mapping. Do not reserve this immediate globally.
+4. Copy X0–X7 and bit-cast the low 32 bits of V0–V7 independently into `Frame<u64>`.
+   No supported A64 route spills. For a future spilled signature use a checked
+   `Pins::Stack(sp, bytes)` span. Implement `Memory::Mapping::Pin` with the current
+   call's `Pins::Access` (`Read` or `ReadWrite`); return exactly the requested span
+   or empty on failure. Keep those pins through `Invoke`, not through a parked wait.
+   Quiesce CPU users and disarm CPU tracking before any host access. Notify the
+   renderer of reads and writes before accessing tracked memory.
+5. On error stop the call; never write a synthetic result. If `Invoke` returns an
+   empty optional, copy `frame.core[0]` to X0 and resume at the thunk's `ret`.
+   Void calls preserve X0. Boolean, 32-bit, pointer and 64-bit results use the generated
+   signatures. Floating returns, A32 execution and guest refill callbacks are unsupported.
+
+## Map resources
+
+Session supplies three `Mappings` operations. Keep the backend alive longer than `Guest`.
+
+| Operation | Session responsibility |
+| --- | --- |
+| `MapPool(pool)` | Allocate a fresh nonzero GPU address, pin the whole private RW storage and map `pool.id` and `pool.description.storage` once. Return the address and a shared lease. Release the mapping and GPU address only when the last lease dies. |
+| `ReserveUpload(size)` | Reserve an exclusive, writable, mapped staging slice outside guest-controlled storage. Check `WillWrite` before returning its exact byte span, pool, offset and lease. Do not recycle it until that lease expires. The adapter copies the snapshot into it. |
+| `Resolve(pool, offset, size)` | Return the renderer's current checked range and generation, or no value on failure. Replay refreshes it at execution. `Written` is a notice only; do not invalidate the same range again. |
+
+`Storage().Buffer(gpu_address, size)` checks the pool bounds and returns a lease. For
+a full depth clear, construct a D32Float `ImageView` with that range and pass both
+the view and lease in `Inputs.depth`. Submit inputs are snapshots; do not infer a
+target or program from a title. Use a new program key per specialization.
+
+`QueueSubmitCommands` snapshots recordings. `QueueFlush` pumps ready work; it
+does not signal completion. `QueueFenceSync` fences the queue's current tail,
+including an empty submission for a new queue. `QueueWaitSync` inserts a GPU
+dependency. `QueueFinish` and a nonzero `SyncWait` can return a `Wait`. Park that
+CPU thread, releasing its core. A missing timeout means queue finish; a sync timeout
+is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
+
+1. Check `Guest::Pump()` and stop on error or renderer failure. A failed generation
+   refresh stops replay before issuing the affected command, signal or submission.
+   The adapter latches this failure; never retry an interrupted batch.
+2. Outside `Pump`, consume actual renderer completions (including writeback).
+   Call `Guest::Complete` once per successful result and check its return. Never
+   complete failed work. Pump again after retiring work to release dependent queues.
+3. On completion or timeout, call `Resume` with the saved wait, original frame
+   and deadline status. Only copy X0 and resume if it returns true. Do not spin on
+   blocked queues. Drain or stop the device before destroying outstanding leases.
+
+## Reproduce the guest boundary
+
+The normal `tests/nvn/guest` test uses a synthetic A64 `blr` caller. To also run
+two compiled functions from the [pinned public NRO](../../../../tests/amberlith/README.md):
+
+```sh
+cmake --preset linux -DLICHII_AMBERLITH_NRO=/absolute/path/to/amberlith-1.32.0-21c75b5.nro
+cmake --build --preset linux --target test-tests-nvn-guest
+ctest --preset linux -R '^tests/nvn/' --output-on-failure
+```
+
+The optional test checks the NRO hash and redirects only its bootstrap export.
+[NvnLoadProcs](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/layer.c#L270-L318)
+performs one bootstrap and 526 device lookups. The harness supplies a device, queue
+and open recording containing a barrier. The NRO's
+[Finish](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/drawpath_nvn.c#L187-L199)
+ends recording, submits the guest stack's handle array and waits for the queue.
+This is not a boot, the full NVN suite or a rendered frame.
+
+The [suite](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L4059-L4070)
+runs scene, command and layer-own cases before the looked-up path. Those direct
+calls use deko3d and bypass this adapter. The looked-up path sets device defaults
+and flags, initializes the device, queries major/minor, sets the queue device
+**before** defaults, initializes it and builds two pools. In
+[BringUp](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L194-L251)
+the next family starts at `nvnTextureBuilderSetDevice`, before command-buffer
+initialization. Texture setup, state, programs, window calls and presentation
+remain unsupported. This is a source ordering, not a suite result.
+
+## Sources
+
+The adapter follows ScarletNX's
+[lookup](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_loader.c),
+[objects](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c)
+and [queue/sync behavior](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_queue.c).
+See the [nxnative MIT notice](../recorder/README.md#references) and
+[NVN enum MIT notice](../replay/README.md#references). Amberlith is
+[GPL-3.0-or-later](https://github.com/scarletnx/amberlith/tree/21c75b5ff574a4b7c596721ba36cef27c5da12e2),
+Copyright 2026 Amberlith contributors.

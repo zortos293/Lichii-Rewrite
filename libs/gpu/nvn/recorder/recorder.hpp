@@ -90,6 +90,7 @@ public:
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
+    [[nodiscard]] std::expected<void, Error> InvokeA64(Function fn, Frame<u64>& frame);
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle) const;
     [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle,
                                                                       SnapshotBudget& remaining) const;
@@ -129,6 +130,8 @@ private:
 
     template <class Binding>
     Result Execute(const Binding& args);
+    template <class Word>
+    Result Dispatch(Function fn, const Frame<Word>& frame, u64* x0);
     Result AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size);
     Result AddControl(Buffer& buffer, GuestRange range);
     bool Release(Handle handle);
