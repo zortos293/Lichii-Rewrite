@@ -14,8 +14,8 @@ Without `LICHII_AMBERLITH_NRO`, CTest reports both guest tests as skipped.
 
 ## Run a guest
 
-This needs a real backend, `--until-exit`, bounded SD import/export and plain IPC. The fake-only
-launcher cannot do it. Download the public NRO outside the checkout:
+The driver uses `--until-exit`, bounded SD import/export and plain IPC. Download the public NRO
+outside the checkout:
 
 ```sh
 asset=amberlith-1.32.0-21c75b5.nro
@@ -30,6 +30,14 @@ Use a new `--out` directory for each run. Omit it to discard the temporary run. 
 verifies the NRO hash before launching, writes `sdmc/amberlith/mode` without `hooks`, waits up to
 15 minutes for guest exit and requires a successful process and `core: real` session. It reads
 only `sdmc/amberlith/runs/21c75b5/report.jsonl` from that run.
+
+After a guest CPU fault inside a case, the CLI can relaunch this exact NRO with the same
+in-memory card. Amberlith itself resumes from the journal and records the skipped case. As in
+[the pinned runner](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/docs/Emulator.md#L30-L47),
+there are at most 16 relaunches. All attempts share the driver's 15-minute deadline. A timed-out
+run fails without retry. The driver rejects a mismatch between session `relaunches` and the
+report's crash cases. It still compares every recorded crash to the reference, so a change
+from `banned` to `crashed` is a difference, not a pass.
 
 Use the default application applet, not `AppletType_None`. The unmodified NRO's
 [`__appInit`](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/hooks.c#L98-L190)

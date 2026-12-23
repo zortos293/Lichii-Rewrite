@@ -1,11 +1,12 @@
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 
 
-def run(code, *options, result=True):
+def run(code, *options, result=True, core="fake"):
     path = Path("result file.json")
     path.unlink(missing_ok=True)
     command = [*sys.argv[1:], "--result", str(path), *options]
@@ -15,8 +16,21 @@ def run(code, *options, result=True):
         data = json.loads(path.read_text())
         assert data == json.loads(completed.stdout), completed
         assert data["exit_code"] == code
-        assert data["core"] == "fake", data
+        assert data["core"] == core, data
+        assert data["relaunches"] == 0, data
         return data
+
+
+def homebrew(path, instruction):
+    segment = 65536
+    image = bytearray(3 * segment)
+    struct.pack_into("<I", image, 0, 0x14000020)
+    struct.pack_into("<4sII", image, 0x10, b"NRO0", 0, len(image))
+    for i in range(3):
+        struct.pack_into("<II", image, 0x20 + i * 8, i * segment, segment)
+    struct.pack_into("<I", image, 0x38, segment)
+    struct.pack_into("<I", image, 0x80, instruction)
+    path.write_bytes(image)
 
 
 for mode in ([], ["--in-process"]):
@@ -32,7 +46,7 @@ for mode in ([], ["--in-process"]):
     assert json.loads(failed_write.stdout)["core"] == "fake"
     assert run(1, *mode, "no-such-file")["frames"] == 0
     assert run(4, *mode, "--timeout-ms", "1500", "--fake-hang", "fake input.bin")["frames"] >= 1
-    assert run(1, *mode, "--until-exit", "fake input.bin")["frames"] == 0
+    assert run(1, *mode, "--until-exit", "fake input.bin", core="real")["frames"] == 0
     exited = run(0, *mode, "--until-exit", "--fake-exit", "fake input.bin")
     assert exited["frames"] == 0 and exited["cancelled_applets"] == 1
     run(1, *mode, "--until-exit", "--fake-exit", "no-such-file")
@@ -59,7 +73,18 @@ for mode in ([], ["--in-process"]):
             selection.unlink()
             assert other.read_bytes() == b"not shared"
         selection.write_bytes(b"quick notime cpu fs kernel service\n")
-        run(1, *args, "fake input.bin")
+        run(1, *args, "fake input.bin", core="real")
+        nro = Path(root) / "synthetic.nro"
+        homebrew(nro, 0xd40000e1)
+        guest = run(0, *mode, "--until-exit", str(nro), core="real")
+        assert guest["frames"] == 0 and guest["cancelled_applets"] == 0
+        run(1, *mode, "--until-exit", "--set", "audio.volume=85", str(nro), core="real")
+        run(1, *args, str(nro), core="real")
+        homebrew(nro, 0xd4200000)
+        run(1, *mode, "--until-exit", str(nro), core="real")
+        run(1, *args, str(nro), core="real")
+        homebrew(nro, 0x14000000)
+        run(4, *mode, "--until-exit", "--timeout-ms", "1500", str(nro), core="real")
         assert run(0, *fixture)["frames"] == 0
         assert not (directory / "runs").exists()
         run(2, "--result", str(selection), *fixture, result=False)

@@ -23,7 +23,7 @@ constexpr std::string_view kUsage =
     "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--sdmc DIR]]\n"
     "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
     "       lichii-run --version\n"
-    "Runs the fake core only. Defaults: 1 frame, 10000 ms. Results are JSON.\n"
+    "Use --until-exit for plain NRO execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
     "Exit codes: 0 completed, 1 failed, 2 bad arguments, 3 crashed, 4 timed out.";
 
 enum class Simulation { None, Crash, Hang, Exit };
@@ -37,6 +37,8 @@ struct Options {
     u32 timeout_ms = 10000;
     bool local = false;
     Simulation simulation = Simulation::None;
+
+    bool RunGuest() const { return !frames && simulation == Simulation::None; }
 };
 
 bool Positive(std::string_view s, u32& value) {
@@ -110,6 +112,7 @@ struct Inbox {
 
 struct Result {
     bool real = false;
+    u32 relaunches = 0;
     u32 frames = 0;
     u32 cancelled = 0;
     std::optional<SessionSnapshot> snapshot;
@@ -117,8 +120,8 @@ struct Result {
 
     std::string Json(int code) const {
         return std::format(
-            R"({{"core":"{}","exit_code":{},"child_code":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
-            real ? "real" : "fake", code, child_code, frames, cancelled,
+            R"({{"core":"{}","exit_code":{},"child_code":{},"relaunches":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
+            real ? "real" : "fake", code, child_code, relaunches, frames, cancelled,
             snapshot ? snapshot->settings.size() : 0, snapshot ? snapshot->played_ms : 0);
     }
 };
@@ -130,11 +133,12 @@ bool Start(const Options& options, Result& result, const ToFrontend& event, cons
         return false;
     }
     result.real = reply->json == headless::kReal;
-    if (!result.real && !options.frames && options.simulation == Simulation::None) {
-        std::println(stderr, "--until-exit requires a real guest core; this build has the fake core");
+    if (result.real != options.RunGuest()) {
+        std::println(stderr, "The worker did not select the requested backend");
         return false;
     }
-    if (options.simulation != Simulation::None && result.real) {
+    if (result.real && !options.settings.empty()) {
+        std::println(stderr, "The guest backend does not support --set");
         return false;
     }
     if (!options.sdmc.empty()) {
@@ -170,7 +174,8 @@ int Run(const Options& options, Result& result) {
         const auto bytes = Encode(command);
         return bytes && (*client)->Send(*bytes) == LX_OK;
     };
-    bool failed = !send(DebugRequest{headless::kRequest, headless::kIdentify});
+    const auto method = options.RunGuest() ? headless::kSelectGuest : headless::kIdentify;
+    bool failed = !send(DebugRequest{headless::kRequest, method});
     bool booted = false;
     bool fatal_error = false;
     bool ended = false;
@@ -207,11 +212,19 @@ int Run(const Options& options, Result& result) {
             std::println(stderr, "{}", fatal->message);
             fatal_error = true;
         } else if (auto* reply = std::get_if<DebugReply>(&event)) {
-            if (!result.real || options.sdmc.empty() || reply->id != headless::kCard ||
-                reply->json != headless::kReport || !report.empty() || reply->attachment.empty()) {
+            if (!result.real || options.sdmc.empty() || reply->id != headless::kCard || !report.empty()) {
                 break;
             }
-            report = std::move(reply->attachment);
+            if (reply->json == headless::kRelaunch) {
+                ++result.relaunches;
+                const std::string reason(reply->attachment.begin(), reply->attachment.end());
+                std::println(stderr, "Amberlith: launch {} faulted ({}); resuming from the journal",
+                             result.relaunches, reason);
+            } else if (reply->json == headless::kReport && !reply->attachment.empty()) {
+                report = std::move(reply->attachment);
+            } else {
+                break;
+            }
         } else if (auto* snapshot = std::get_if<SessionSnapshot>(&event)) {
             result.snapshot = std::move(*snapshot);
         } else if (const auto* state = std::get_if<State>(&event)) {
