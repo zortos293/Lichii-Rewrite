@@ -4,4 +4,5 @@
 
 namespace lichii::gpu::shader {
 inline constexpr std::string_view kTranslatorRevision = "@shader_revision@";
-}
+inline constexpr std::string_view kCacheRevision = "@cache_revision@";
+} // namespace lichii::gpu::shader

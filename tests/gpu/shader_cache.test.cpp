@@ -6,6 +6,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <spirv-tools/libspirv.hpp>
 
+#include <iostream>
 #include <map>
 #include <utility>
 
@@ -14,6 +15,7 @@ namespace {
 
 constexpr u64 kExit = 0x794d;
 constexpr u64 kDone = 0x3800000;
+constexpr std::array<u64, 3> kMov{0x001fbc00fde007ef, 0x4c98078800170001, 0xe30000000007000f};
 
 const CachedShader* Checked(ShaderCache::Result result) {
     INFO((result ? "" : result.error().reason));
@@ -61,9 +63,8 @@ TEST_CASE("Source keys own code and header and distinguish ISA and stage") {
 }
 
 TEST_CASE("A warm lookup reuses its exact variant, not another host or workgroup") {
-    constexpr std::array<u64, 3> code{0x001fbc00fde007ef, 0x4c98078800170001, 0xe30000000007000f};
     ShaderCache cache;
-    const auto key = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(code)));
+    const auto key = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
     const auto* cold = Checked(cache.Specialize(key, {}, {}));
     HostCaps caps;
     caps.uniform_buffers = 2;
@@ -81,6 +82,24 @@ TEST_CASE("A warm lookup reuses its exact variant, not another host or workgroup
     facts.code_address = 128;
     CHECK(Checked(cache.Specialize(key, facts, {})) != wide);
     CHECK(Checked(cache.Specialize(key, {}, {})) == cold);
+}
+
+TEST_CASE("Two workgroup sizes survive a new process", "[.restart]") {
+    ShaderCache cache("cache", "state");
+    ShaderCache other;
+    const auto foreign = other.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
+    CHECK_FALSE(cache.Specialize(foreign, {}, {}));
+    const auto key = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
+    const auto* one = Checked(cache.Specialize(key, {}, {}));
+    PipelineFacts facts;
+    facts.local_size[0] = 4;
+    const auto* four = Checked(cache.Specialize(key, facts, {}));
+    CHECK(four->Module().spirv != one->Module().spirv);
+    REQUIRE(one->Module().resources.size() == 1);
+    CHECK_FALSE(std::get<UniformBuffer>(one->Module().resources[0].source).storage_descriptor);
+    CHECK(Checked(cache.Specialize(key, {}, {})) == one);
+    CHECK(Checked(cache.Specialize(key, facts, {})) == four);
+    std::cout << "guest translations: " << cache.Translations() << '\n';
 }
 
 TEST_CASE("Discovery and specialization never share incompatible storage image bindings") {
@@ -116,26 +135,27 @@ TEST_CASE("Discovery and specialization never share incompatible storage image b
     CHECK(Checked(cache.Specialize(key, facts, {})) == first);
 }
 
+// LDC R2, c[1][R1+16]; BRX R2, -32; three MOV/EXIT destinations. ScarletNX tests/shader_sm86.c.
+constexpr std::array<u64, 16> kBranch{0x40040001027b82,
+                                      0x800,
+                                      0xffffffe002007949,
+                                      0x383ffff,
+                                      0xff007802,
+                                      0,
+                                      kExit,
+                                      kDone,
+                                      0x1ff007802,
+                                      0,
+                                      kExit,
+                                      kDone,
+                                      0x2ff007802,
+                                      0,
+                                      kExit,
+                                      kDone};
+
 TEST_CASE("BRX reads, including the unreadable end of the table, are specialization dependencies") {
-    // LDC R2, c[1][R1+16]; BRX R2, -32; three MOV/EXIT destinations. ScarletNX tests/shader_sm86.c.
-    constexpr std::array<u64, 16> code{0x40040001027b82,
-                                       0x800,
-                                       0xffffffe002007949,
-                                       0x383ffff,
-                                       0xff007802,
-                                       0,
-                                       kExit,
-                                       kDone,
-                                       0x1ff007802,
-                                       0,
-                                       kExit,
-                                       kDone,
-                                       0x2ff007802,
-                                       0,
-                                       kExit,
-                                       kDone};
     ShaderCache cache;
-    const auto key = cache.Intern(GuestIsa::Ampere, Stage::Compute, std::as_bytes(std::span(code)));
+    const auto key = cache.Intern(GuestIsa::Ampere, Stage::Compute, std::as_bytes(std::span(kBranch)));
     std::array<std::optional<u32>, 4> table{32, 64, std::nullopt, std::nullopt};
     std::array<int, 4> reads{};
     auto read = [&](u32 bank, u32 offset) -> std::optional<u32> {
@@ -162,6 +182,74 @@ TEST_CASE("BRX reads, including the unreadable end of the table, are specializat
     table[1] = 64;
     CHECK(Checked(cache.Specialize(key, {}, {}, read)) == first);
     CHECK_FALSE(cache.Specialize(key, {}, {}));
+}
+
+TEST_CASE("Restored modules require matching inputs and draw dependencies", "[.inputs]") {
+    ShaderCache cache("cache", "state");
+    const auto mov = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
+    const auto* uniform = Checked(cache.Specialize(mov, {}, {}));
+    const auto branch = cache.Intern(GuestIsa::Ampere, Stage::Compute, std::as_bytes(std::span(kBranch)));
+    std::array<std::optional<u32>, 4> table{32, 64, std::nullopt, std::nullopt};
+    const auto read = [&](u32 bank, u32 offset) {
+        REQUIRE(bank == 1);
+        return table.at((offset - 16) / 4);
+    };
+    const auto* short_table = Checked(cache.Specialize(branch, {}, {}, read));
+    constexpr std::array<u64, 4> tex{0x3000040602227b60, 0x99e4f08, kExit, kDone};
+    std::array<u32, 32> header{0x1482};
+    header[18] = 15;
+    const auto fragment = [&] {
+        return cache.Intern(GuestIsa::Ampere, Stage::Fragment, std::as_bytes(std::span(tex)), header);
+    };
+    const auto* sampler = Checked(cache.Specialize(fragment(), {}, {}));
+    CHECK(sampler->ReadHandle({1, 34}, 0, 3, [](u32, u32) { return 43; }) == 43);
+    constexpr std::array<u64, 6> image{0x60000c0400007b9b, 0xf00, 0x60000d0000087b97, 0xe0100, kExit, kDone};
+    const auto storage = cache.Intern(GuestIsa::Ampere, Stage::Compute, std::as_bytes(std::span(image)));
+    PipelineFacts facts;
+    facts.storage_formats[0] = StorageFormat::R32Uint;
+    facts.storage_formats[1] = StorageFormat::Rgba8Uint;
+    const auto* discovery = Checked(cache.Discover(storage, facts, {}));
+    const auto* specialized = Checked(cache.Specialize(storage, facts, {}));
+    CHECK(LoadedFormats(*specialized) != LoadedFormats(*discovery));
+    REQUIRE(specialized->Module().resources.size() == 2);
+    for (const auto& resource : specialized->Module().resources) {
+        const auto& view = std::get<StorageImage>(resource.source);
+        CHECK(view.format == facts.storage_formats.at(view.slot));
+        CHECK(view.handle.byte_offset == 48 + 4 * view.slot);
+    }
+    std::cout << "guest translations: " << cache.Translations() << '\n';
+    SECTION("seed") {
+        ShaderCache contended("cache", "state");
+        const auto key = contended.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(kMov)));
+        Checked(contended.Specialize(key, {}, {}));
+        CHECK(contended.Translations() == 1);
+    }
+    SECTION("change") {
+        table[3] = 96;
+        CHECK(Checked(cache.Specialize(branch, {}, {}, read)) == short_table);
+        CHECK(cache.Translations() == 0);
+        table[3].reset();
+        table[2] = 96;
+        CHECK(Checked(cache.Specialize(branch, {}, {}, read))->Module().spirv != short_table->Module().spirv);
+        table[2].reset();
+        table[1] = 96;
+        CHECK(Checked(cache.Specialize(branch, {}, {}, read)) != short_table);
+        CHECK_FALSE(cache.Specialize(branch, {}, {}));
+        CHECK(Checked(cache.Specialize(mov, {}, {}, read)) != uniform);
+        HostCaps narrow;
+        narrow.uniform_buffers = 2;
+        const auto* buffer = Checked(cache.Specialize(mov, {}, narrow));
+        CHECK(std::get<UniformBuffer>(buffer->Module().resources.at(0).source).storage_descriptor);
+        header[31] = 1;
+        CHECK(Checked(cache.Specialize(fragment(), {}, {})) != sampler);
+        auto changed = kMov;
+        changed[1] ^= 1;
+        const auto key = cache.Intern(GuestIsa::Maxwell, Stage::Compute, std::as_bytes(std::span(changed)));
+        CHECK(Checked(cache.Specialize(key, {}, {})) != uniform);
+        std::swap(facts.storage_formats[0], facts.storage_formats[1]);
+        CHECK(LoadedFormats(*Checked(cache.Specialize(storage, facts, {}))) != LoadedFormats(*specialized));
+        CHECK(cache.Translations() == 8);
+    }
 }
 
 TEST_CASE("A sampler binding reads the current draw's handle, not the first draw's") {
