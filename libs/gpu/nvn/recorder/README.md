@@ -66,6 +66,10 @@ Each recorded sync fence or wait costs 16 command bytes. The resolver checks the
 sync at recording and submission. The list stores only its guest address and serial,
 not a pointer or the fence value from recording time.
 
+With a `ProgramResolver`, `CommandBufferBindProgram` snapshots the selected
+shader IDs and charges 128 command bytes. Without a resolver the call is
+unsupported. A failed lookup or translation does not append a command.
+
 `Snapshot(handle)` copies one closed list. Before returning from submission, replay must snapshot
 each `Call::target` as well, stop on invalid handles, and retain the copies until completion.
 `CopyCommands` copies records, including inline data, but preserves nested calls as calls. No

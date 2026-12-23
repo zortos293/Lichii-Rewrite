@@ -44,12 +44,17 @@ struct Pipeline {
     u32 push_bytes{};
 };
 
+inline constexpr u32 kGraphicsPushBytes = 128;
+using GraphicsPair = std::array<ShaderHash, 2>;
+
 struct Inputs {
     std::span<const Submission> waits{};
     std::optional<Pipeline> graphics{}, compute{};
     std::optional<Pinned<ImageView>> depth{};
     std::optional<Pinned<ColorTarget>> color{};
     std::optional<Viewport> viewport{};
+    std::function<std::optional<ProgramKey>(GraphicsPair)> register_graphics{};
+    bool near_zero{}, upper_left{};
 };
 
 enum class ReplayError {

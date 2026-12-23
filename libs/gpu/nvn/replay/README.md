@@ -37,7 +37,9 @@ stream pending. Pump again on a producer signal or completion. Lost access latch
 Submission snapshots each reachable recording once. An explicit stack expands calls in place,
 including calls preserved by `CopyCommands`. The owned renderer commands, shader hashes, waits,
 upload bytes and backing leases survive until retirement. Replay never looks up a command or
-texture handle after submission. Rejected batches publish no bindings, fence or renderer calls.
+texture handle after submission. Rejected batches publish no bindings, fence or GPU work.
+Registration starts after list validation. If a later pair fails, earlier successful
+registrations stay cached, but no draw from that submission issues.
 Each batch allows 262,144 root, command and descriptor visits combined and 64 MiB of inline
 updates. The bounded `Snapshot` overload charges the list before reserving its command vector
 and each update before copying its bytes. Repeated calls charge the same costs even on a
@@ -69,6 +71,23 @@ its active attributes against the work limit. These are host limits, not NVN mem
   ranges only. This is not a notice of GPU completion. Mapping, CPU coherence and landing GPU
   writes remain the memory tracker's responsibility.
 
+## Recorded programs
+
+Vertex and fragment selections persist independently on each queue. A draw after
+a program command requires both stages, even if `Inputs.graphics` was supplied.
+Each direct RGBA8 draw keeps its own ordered hashes and registration key. No
+registration occurs for a bind alone. The owner registers a new pair through
+`Inputs.register_graphics` before the queue publishes the submission.
+
+The [default Maxwell push range](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L14283-L14335)
+is 128 bytes. Unused words are zero. Byte 4 selects conversion from near = −w
+(1.0) or near = 0 (0.0). Byte 44 holds target height as an integer. Byte 48
+holds point size, bytes 56–79 the default tessellation levels and bytes 80–95
+the signed viewport. Upper-left origin changes `(y, h)` to `(y + h, −h)` on the
+draw copy only. It leaves scissor coordinates and the next draw's input intact.
+The [device modes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L739-L758)
+are sampled at submission, not when the guest records the command buffer.
+
 ## Coverage
 
 The replay tests use the real recorder with synthetic memory, a resource fixture and a tracing
@@ -76,7 +95,7 @@ renderer. They exercise direct arrays, indexed base-vertex draws, compute dispat
 clear, barriers, combined textures, uniform and storage buffers, inline uniform updates and
 nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `All`.
 
-The [guest adapter](../guest/README.md) owns the queue and sync ABI. Replay does not switch programs.
+The [guest adapter](../guest/README.md) owns the queue and sync ABI.
 Each draw takes the [bound state](../recorder/README.md#draw-state) at that point on its queue.
 Blend equations, enable and write mask update independently of the target image. Clear masks
 are separate. [Queue creation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L199-L204)

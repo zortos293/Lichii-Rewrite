@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Amberlith contributors
-#include "gpu/nvn/guest/machine.test.hpp"
+#include "gpu/nvn/guest/graphics.test.hpp"
 
 #include <xcb/xcb.h>
 
@@ -751,6 +751,88 @@ TEST_CASE("Amberlith ClearAndRead returns every RGBA8 pixel after Vulkan complet
     check(0x33da40, 0xff0000ff);
     check(0x33da20, 0xff000080);
     CHECK(m.trace.completions == 2);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith scene stages need descriptors on lavapipe",
+                 "[.amberlith]") {
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    for (u32 i : {0u, 1u}) {
+        file.seekg((i ? 0x3522c0 : 0x3525c0) + 0x100);
+        REQUIRE(file.read(reinterpret_cast<char*>(m.arena->Base() + kReadStorage + 512 * i), 512));
+    }
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    m.pins.emplace(*m.arena);
+    const auto* program = m.guest.FindProgram(kProgram);
+    REQUIRE(program);
+    for (u32 i : {0u, 1u}) {
+        const auto& stage = *program->stages[i];
+        const auto caps = m.trace.Get().ShaderCaps(stage.stage);
+        REQUIRE(caps);
+        const auto request = stage.Request(*caps, {});
+        REQUIRE(request);
+        const auto translated = shader::Translate(*request);
+        REQUIRE(translated.has_value());
+        REQUIRE(translated->resources.size() == (i ? 3 : 1));
+        for (const auto& resource : translated->resources) {
+            CHECK(resource.set == i);
+            if (resource.binding == 34) {
+                const auto& texture = std::get<shader::Texture>(resource.source);
+                CHECK(i == 1);
+                CHECK(texture.handle.bank == 2);
+                CHECK(texture.handle.byte_offset == 40);
+            } else {
+                const auto& buffer = std::get<shader::UniformBuffer>(resource.source);
+                CHECK(buffer.bank == resource.binding);
+                CHECK_FALSE(buffer.storage_descriptor);
+                CHECK(buffer.bytes == (i ? (buffer.bank == 2 ? 48 : 32) : 16));
+            }
+        }
+    }
+    m.pins.reset();
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (u64 stages : {1u, 2u, 3u}) {
+        m.Run(m.Lookup("nvnCommandBufferBindProgram"), {kCommand, kProgram, stages});
+        CHECK(m.error == Error::Unsupported);
+    }
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two translated Maxwell triangles") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 128);
+    Target(kFirst);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    SetColor(0, 1);
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 1, kPairs + 16}) == 1);
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 2});
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    REQUIRE(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+    Target(kSecond);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    for (u64 i : {0u, 1u}) {
+        m.Call("nvnCommandBufferCopyTextureToBuffer",
+               {kCommand, i ? kSecond : kFirst, 0, kBuilder, kGpu + 0x8000 + 256 * i});
+    }
+    const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    for (u32 pass : {1u, 2u}) {
+        Submit(handle);
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnQueueFinish", {kQueue});
+        REQUIRE(m.trace.completions == pass);
+        for (u32 y = 0; y < 6; ++y) {
+            for (u32 x = 0; x < 8; ++x) {
+                CAPTURE(pass, x, y);
+                const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+                const u64 pixel = kStorage + 0x8000 + (y * 8 + x) * 4;
+                REQUIRE(m.arena->Read<u32>(pixel) == (inside ? 0xff0000ffu : 0u));
+                REQUIRE(m.arena->Read<u32>(pixel + 256) == (inside ? 0xff00ff00u : 0u));
+            }
+        }
+    }
 }
 
 TEST_CASE("A scissored clear preserves surrounding pixels across a target switch and packed subcopies") {

@@ -33,6 +33,13 @@ bool Valid(const Pinned<BufferRange>& buffer, u64 size) {
            buffer.value.offset <= std::numeric_limits<u64>::max() - size;
 }
 
+bool FloatInput(Format format) {
+    using enum Format;
+    return format == R8Unorm || format == Rg8Unorm || format == Rgba8Unorm || format == Rgba8Snorm ||
+           format == R32Float || format == Rg32Float || format == Rgb32Float || format == Rgba32Float ||
+           format == Rgba16Float;
+}
+
 void SetBounds(std::optional<Viewport>& viewport, Rect rect) {
     if (!viewport) {
         viewport.emplace();
@@ -87,6 +94,24 @@ struct Builder {
     template <class T>
     Status Emit(T command) {
         constexpr bool compute = std::is_same_v<T, Dispatch>;
+        if constexpr (!compute) {
+            if (queue.stages) {
+                const auto& [vertex, fragment] = *queue.stages;
+                if (!vertex || !fragment || !inputs.register_graphics || !state.color ||
+                    state.color->image.format != Format::Rgba8Unorm || state.depth || !state.viewport ||
+                    command.indices) {
+                    return std::unexpected(MissingResource);
+                }
+                if (inputs.upper_left) {
+                    auto& viewport = *command.state.viewport;
+                    viewport.y += viewport.height;
+                    viewport.height = -viewport.height;
+                }
+                command.graphics = GraphicsSelection{{*vertex, *fragment}, inputs.near_zero};
+                batch.commands.emplace_back(std::move(command));
+                return {};
+            }
+        }
         auto& bindings = command.bindings;
         const auto& pipeline = compute ? inputs.compute : inputs.graphics;
         if (!pipeline) {
@@ -124,6 +149,18 @@ struct Builder {
             bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, pin.value});
         }
         batch.commands.emplace_back(std::move(command));
+        return {};
+    }
+
+    Status Record(const BindProgram& bind) {
+        if (!queue.stages) {
+            queue.stages.emplace();
+        }
+        for (std::size_t i = 0; i < bind.stages.size(); ++i) {
+            if (bind.mask & (1u << i)) {
+                (*queue.stages)[i] = bind.stages[i];
+            }
+        }
         return {};
     }
 
@@ -281,7 +318,7 @@ struct Builder {
         draw.attributes = queue.attributes;
         std::array<bool, 16> used{};
         for (const auto& attribute : draw.attributes) {
-            if (attribute.stream >= queue.streams.size()) {
+            if (attribute.stream >= queue.streams.size() || (queue.stages && !FloatInput(attribute.format))) {
                 return std::unexpected(MissingResource);
             }
             used[attribute.stream] = true;
@@ -652,6 +689,17 @@ std::expected<Plan, ReplayError> Prepare(Submission submission, const Recorder& 
         return std::unexpected(result.error());
     }
     builder.plan.batches.push_back(std::move(batch));
+    for (auto& part : builder.plan.batches) {
+        for (auto& command : part.commands) {
+            if (auto* draw = std::get_if<Draw>(&command); draw && draw->graphics) {
+                const auto key = inputs.register_graphics(draw->graphics->hashes);
+                if (!key) {
+                    return std::unexpected(MissingResource);
+                }
+                draw->graphics->key = *key;
+            }
+        }
+    }
     return std::move(builder.plan);
 }
 
