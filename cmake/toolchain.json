@@ -72,8 +72,9 @@
         "bin/llvm-install-name-tool",
         "bin/llvm-libtool-darwin",
         "bin/llvm-lipo",
-        "lib/libc++*",
-        "lib/libunwind*"
+        "lib/libc++.a",
+        "lib/libc++abi.a",
+        "lib/libunwind.a"
       ],
       "archives": {
         "macos-aarch64": [

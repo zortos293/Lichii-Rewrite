@@ -28,14 +28,11 @@ if(BUILD_TESTING)
   # An argument, because Wine hides every QT_ variable from Windows programs.
   add_test(NAME apps/desktop/window COMMAND test-apps-desktop-window -platform offscreen)
   if(WIN32)
-    # Qt's DLLs, then the C++ runtime of our own compiler.
     if(CMAKE_HOST_WIN32)
       set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT_MODIFICATION
-        "PATH=path_list_prepend:${LICHII_MINGW}/x86_64-w64-mingw32/bin"
         "PATH=path_list_prepend:${LICHII_QT_WINDOWS}/bin")
     else()
-      set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT
-        "WINEPATH=${LICHII_QT_WINDOWS}/bin\\;${LICHII_MINGW}/x86_64-w64-mingw32/bin")
+      set_property(TEST apps/desktop/window PROPERTY ENVIRONMENT "WINEPATH=${LICHII_QT_WINDOWS}/bin")
     endif()
   endif()
 endif()

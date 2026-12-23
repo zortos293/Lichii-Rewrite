@@ -18,6 +18,12 @@ set(CMAKE_RC_COMPILER "${_prefix}windres${_suffix}")
 lichii_tool(qt-windows LICHII_QT_WINDOWS)
 list(APPEND CMAKE_PREFIX_PATH "${LICHII_QT_WINDOWS}")
 
+# Qt's tools and DLLs need the C++ runtime of this compiler beside them.
+foreach(_dll libc++.dll libunwind.dll)
+  file(COPY_FILE "${LICHII_MINGW}/x86_64-w64-mingw32/bin/${_dll}" "${LICHII_QT_WINDOWS}/bin/${_dll}"
+    ONLY_IF_DIFFERENT)
+endforeach()
+
 if(NOT CMAKE_HOST_WIN32)
   lichii_tool(qt-host _qt_host)
   set(QT_HOST_PATH "${_qt_host}")
