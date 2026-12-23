@@ -7,6 +7,28 @@
 #include <limits>
 
 namespace lichii::gpu::vk {
+namespace {
+
+VkClearColorValue ClearValue(Format format, const ClearColor& color) {
+    if (const auto* floats = std::get_if<std::array<f32, 4>>(&color.value);
+        floats && format == Format::Rgba8Unorm) {
+        const auto [r, g, b, a] = *floats;
+        return {.float32 = {r, g, b, a}};
+    }
+    if (const auto* uints = std::get_if<std::array<u32, 4>>(&color.value);
+        uints && format == Format::Rgba8Uint) {
+        const auto [r, g, b, a] = *uints;
+        return {.uint32 = {r, g, b, a}};
+    }
+    if (const auto* ints = std::get_if<std::array<i32, 4>>(&color.value);
+        ints && format == Format::Rgba8Sint) {
+        const auto [r, g, b, a] = *ints;
+        return {.int32 = {r, g, b, a}};
+    }
+    throw Error{"RGBA8 clear type", VK_ERROR_FEATURE_NOT_PRESENT};
+}
+
+} // namespace
 
 VulkanRenderer::VulkanRenderer(std::unique_ptr<Device> device, CheckedMapping mapping)
     : device_{std::move(device)}, mapping_{std::move(mapping)} {}
@@ -188,12 +210,11 @@ void VulkanRenderer::Begin() {
 void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
     Run([&] {
         if (const auto* color = std::get_if<ClearColor>(&call.value)) {
-            const auto* rgba = std::get_if<std::array<f32, 4>>(&color->value);
-            if (!rgba || color->target || color->mask != 0xf || state.colors.size() != 1 ||
-                !state.colors[0] || state.colors[0]->image.format != Format::Rgba8Unorm) {
+            if (color->target || color->mask > 0xf || state.colors.size() != 1 || !state.colors[0]) {
                 throw Error{"RGBA8 slot zero clear", VK_ERROR_FEATURE_NOT_PRESENT};
             }
             const auto& image = state.colors[0]->image;
+            const auto rgba = ClearValue(image.format, *color);
             const auto [width, height, depth] = image.extent;
             const auto& limits = Caps().properties.limits;
             if (!width || !height || width > limits.maxFramebufferWidth ||
@@ -205,7 +226,7 @@ void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
             const auto y = std::max(0, clip.y);
             const auto right = std::min<i64>(width, i64{clip.x} + clip.width);
             const auto bottom = std::min<i64>(height, i64{clip.y} + clip.height);
-            if (right <= x || bottom <= y) {
+            if (!color->mask || right <= x || bottom <= y) {
                 return;
             }
             BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -213,9 +234,9 @@ void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
                 target_->Upload(*buffers_, commands_);
             }
             const VkExtent2D extent{static_cast<u32>(right - x), static_cast<u32>(bottom - y)};
-            target_->BeginColor(commands_, {{x, y}, extent}, rgba);
+            target_->BeginColor(commands_, {{x, y}, extent}, &rgba);
             device_->Api().vkCmdEndRendering(commands_);
-            target_->Readback(commands_);
+            target_->Readback(commands_, color->mask);
             Send(commands_);
             return;
         }
@@ -256,11 +277,14 @@ void VulkanRenderer::Copy(const CopyCall& call) {
             }
             return;
         }
-        const auto check = [](const ImageRegion& image) {
+        const auto check = [dst](const ImageRegion& image) {
             const auto [x, y, width, height] = image.region;
             const auto extent = image.image.extent;
-            if (image.image.format != Format::Rgba8Unorm || image.z >= extent.depth || x < 0 || y < 0 ||
-                !width || !height || u64(x) + width > extent.width || u64(y) + height > extent.height) {
+            const auto format = image.image.format;
+            const bool integer_readback = dst && (format == Format::Rgba8Uint || format == Format::Rgba8Sint);
+            if ((format != Format::Rgba8Unorm && !integer_readback) || image.z >= extent.depth || x < 0 ||
+                y < 0 || !width || !height || u64(x) + width > extent.width ||
+                u64(y) + height > extent.height) {
                 throw Error{"RGBA8 copy region", VK_ERROR_FEATURE_NOT_PRESENT};
             }
         };

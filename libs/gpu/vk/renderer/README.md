@@ -79,15 +79,23 @@ Copyright 2026 the ScarletNX contributors.
 
 ## Scope and verification
 
-The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
-with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
+The supported paths are D32Float full depth clear, RGBA8 color clears and readback,
+RGBA8 UNORM uploads and blits, buffer copy, barriers, direct
 descriptor-free compute, and direct or indirect graphics with one RGBA8 UNORM color
 target, an optional equal-sized D32Float attachment, one signed viewport and
 optional vertex streams. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
 swapchain. No general render-state recording, storage descriptors, stencil,
-masked color clear, frame capture, guest window calls or production resource
+frame capture, guest window calls or production resource
 provider. This path stages each operation separately. It is not a performance baseline.
+
+Slot zero accepts float clears for RGBA8 UNORM and matching unsigned or signed
+integer clears for RGBA8 UINT or SINT. Vulkan converts the clear value within the
+clipped render area. After the fence, the renderer restores channels excluded by
+`ClearColor::mask` from the original packed texels before writing guest storage.
+An empty area or zero mask leaves the generation unchanged. Resolve the image
+again before a subsequent clear or image-to-buffer copy. Integer readback copies
+the raw bytes without normalization.
 
 Draws load both attachments from disjoint guest ranges. A full depth clear changes
 only D32Float, and a color clear changes only RGBA8. Both images stay alive until
