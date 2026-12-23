@@ -114,6 +114,7 @@ private:
     const PoolEvent* FindEvent(u64 address) const;
     Result Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs);
     std::expected<BindProgram, Error> BindGraphics(u64 address, i32 stages);
+    std::optional<ShaderHash> SpecializeVertex(ShaderHash base, shader::ViewportSwizzle axes);
     std::optional<ProgramKey> RegisterGraphics(GraphicsPair pair);
     template <class Binding>
     Outcome Execute(const Binding& args, Frame<u64>& frame, Inputs inputs);

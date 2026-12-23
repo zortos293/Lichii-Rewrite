@@ -137,6 +137,8 @@ struct Archive {
         for (auto& format : f.storage_formats)
             Field(format);
         Field(f.feedback);
+        for (auto& axis : f.viewport_swizzle)
+            Field(axis);
     }
 
     void Field(HostCaps& c) {

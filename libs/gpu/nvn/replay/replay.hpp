@@ -82,6 +82,7 @@ struct Inputs {
     std::optional<Pinned<ColorTarget>> color{};
     std::optional<Viewport> viewport{};
     std::function<std::optional<ProgramKey>(GraphicsPair)> register_graphics{};
+    std::function<std::optional<ShaderHash>(ShaderHash, shader::ViewportSwizzle)> specialize_vertex{};
     std::function<std::span<const Descriptor>(ShaderHash)> graphics_layout{};
     bool near_zero{}, upper_left{};
 };

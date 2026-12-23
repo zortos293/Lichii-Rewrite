@@ -16,6 +16,7 @@ struct QueueState {
     bool initial_upper_left{};
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
     std::optional<SetDescriptorPool> textures, samplers;
+    shader::ViewportSwizzle viewport_swizzle = shader::kIdentitySwizzle;
     std::optional<GraphicsStages> stages;
     u32 feedback_stride{};
     VertexRange feedback_output{};

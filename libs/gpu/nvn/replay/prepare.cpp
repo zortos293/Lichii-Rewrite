@@ -145,10 +145,20 @@ struct Builder {
                     viewport.y += viewport.height;
                     viewport.height = -viewport.height;
                 }
-                command.graphics = GraphicsSelection{{*vertex, *fragment}, inputs.near_zero};
                 if (!inputs.graphics_layout) {
                     return std::unexpected(MissingResource);
                 }
+                auto selected = vertex;
+                if (queue.viewport_swizzle != shader::kIdentitySwizzle) {
+                    if (!inputs.specialize_vertex) {
+                        return std::unexpected(MissingResource);
+                    }
+                    selected = inputs.specialize_vertex(*vertex, queue.viewport_swizzle);
+                    if (!selected) {
+                        return std::unexpected(MissingResource);
+                    }
+                }
+                command.graphics = GraphicsSelection{{*selected, *fragment}, inputs.near_zero};
                 for (auto hash : command.graphics->hashes) {
                     if (auto status = Bind(inputs.graphics_layout(hash), false, command.bindings); !status) {
                         return status;
@@ -156,6 +166,9 @@ struct Builder {
                 }
                 batch.commands.emplace_back(std::move(command));
                 return {};
+            }
+            if (queue.viewport_swizzle != shader::kIdentitySwizzle) {
+                return std::unexpected(MissingResource);
             }
         }
         auto& bindings = command.bindings;
@@ -278,6 +291,11 @@ struct Builder {
             batch.leases.push_back(pin.owner);
             bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, pin.value});
         }
+        return {};
+    }
+
+    Status Record(const SetViewportSwizzle& swizzle) {
+        queue.viewport_swizzle = swizzle.axes;
         return {};
     }
 

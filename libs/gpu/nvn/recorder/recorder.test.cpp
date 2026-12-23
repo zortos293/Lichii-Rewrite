@@ -502,6 +502,33 @@ TEST_CASE("A32 numbered bounds read a complete rectangle before charging command
     f.Counts(60, 16);
 }
 
+template <class Word>
+void CheckViewportSwizzles() {
+    Fixture<Word> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    constexpr auto name = "nvnCommandBufferSetViewportSwizzles";
+    const auto result = f.recorder.Invoke(name, Frame<Word>{{f.kBuffer, 0, 1, f.kBase + 0x4000 - 15}});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == Error::InvalidMemory);
+    f.Counts(0, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array<u32, 4>{7, 4, 1, 1}));
+    f.Cmd("SetViewportSwizzles", 0, 1, f.kData);
+    REQUIRE(f.memory.Write(f.kData, std::array<u32, 4>{0, 2, 4, 6}));
+    f.Counts(80, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 1);
+    using enum shader::ViewportAxis;
+    CHECK(std::get<SetViewportSwizzle>(records->front()).axes ==
+          shader::ViewportSwizzle{NegativeW, PositiveZ, NegativeX, NegativeX});
+}
+
+TEST_CASE("Viewport swizzles snapshot signed axes on both guest ABIs") {
+    CheckViewportSwizzles<u32>();
+    CheckViewportSwizzles<u64>();
+}
+
 TEST_CASE("DrawTexture checks both rectangles before charging a 48-byte record") {
     Fixture f;
     f.Init();
