@@ -26,8 +26,8 @@ private payload. Do not pass guest bytes, downloaded data or a partially written
 4. On the single graphics queue owner, bind `Pipeline::handle` with `vkCmdBindPipeline`.
    Allocate descriptor sets from `sets` in set-number order, including empty layouts at
    gaps. Populate them from the specialized resource lists and current bindings. Use
-   `layout` for sets and push constants, with both vertex and fragment stage bits for
-   graphics or the compute bit for compute. Bind the current vertex and index buffers.
+   `layout` for sets and push constants, with `Pipeline::stages` for the push range.
+   Bind the current vertex and index buffers.
 5. For graphics, begin dynamic rendering with compatible attachments, including null
    slots, and set one viewport, scissor and the blend constants. Record the draw. For
    compute, record the dispatch outside rendering. The renderer owns commands, barriers,
@@ -42,7 +42,17 @@ The layout follows the translator's [descriptor kinds](https://github.com/scarle
 and [storage image dimensions](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm86_translate.c#L3743-L3745).
 
 The graphics path accepts points, lines, line strips, triangles, triangle strips and fans with
-vertex and fragment stages. It rejects other topologies, multiviewport, conservative
+vertex and fragment stages. Patch lists also require an evaluation module. Pass it
+as the last argument to `Graphics`. The cache keys it and the control-point count,
+not the level values. On a miss, the pipeline checks the interstage locations and
+component limits before generating a [pass-through control stage](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/tess_passthrough.c).
+Each invocation copies its position and the float4 varyings read by evaluation.
+Invocation zero copies two inner levels from push bytes 56–63 and four outer levels
+from bytes 64–79. Guest control shaders, evaluation `PointMode`, patch restart,
+feedback, per-patch user varyings and other per-vertex built-ins are not supported
+on this path.
+
+The graphics path rejects other topologies, multiviewport, conservative
 rasterization, dual-source blending, non-unit instance divisors and nonstandard restart.
 Byte indices require [device support](../device/README.md#choosing-a-device).
 It checks enabled features, descriptor limits, vertex and attachment

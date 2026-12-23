@@ -11,6 +11,7 @@ struct Pipeline {
     VkPipeline handle;
     VkPipelineLayout layout;
     std::span<const VkDescriptorSetLayout> sets;
+    VkShaderStageFlags stages{};
 };
 
 struct PipelineStats {
@@ -36,7 +37,8 @@ public:
 
     [[nodiscard]] std::expected<Pipeline, Error> Graphics(const PipelineShader& vertex,
                                                           const PipelineShader& fragment,
-                                                          const DrawState& state, Topology topology);
+                                                          const DrawState& state, Topology topology,
+                                                          const PipelineShader* evaluation = nullptr);
     [[nodiscard]] std::expected<Pipeline, Error> Compute(const PipelineShader& compute,
                                                          const Bindings& bindings);
     [[nodiscard]] PipelineStats Stats() const;

@@ -27,6 +27,8 @@ VkPrimitiveTopology Primitive(Topology topology) {
         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     case Topology::TriangleFan:
         return VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    case Topology::Patches:
+        return VK_PRIMITIVE_TOPOLOGY_PATCH_LIST;
     default:
         Unsupported("primitive topology");
     }
@@ -185,6 +187,14 @@ void Attachments(State& state, const DrawState& draw, const Capabilities& caps) 
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology) {
     State state;
     state.topology = Primitive(topology);
+    if (topology == Topology::Patches) {
+        if (!caps.features.tessellationShader || !draw.patch_control_points ||
+            draw.patch_control_points > std::min(32u, caps.properties.limits.maxTessellationPatchSize) ||
+            draw.feedback || (draw.indices && draw.indices->restart)) {
+            Unsupported("tessellation patch state");
+        }
+        state.patch_control_points = draw.patch_control_points;
+    }
     if (draw.alpha_test != Compare::Always) {
         Unsupported("alpha test");
     }
@@ -343,6 +353,9 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dynamic.dynamicStateCount = states.size();
     dynamic.pDynamicStates = states.data();
+    VkPipelineTessellationStateCreateInfo tessellation{};
+    tessellation.sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO;
+    tessellation.patchControlPoints = state.patch_control_points;
     VkGraphicsPipelineCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     info.pNext = &rendering;
@@ -350,6 +363,7 @@ VkPipeline CreateGraphics(const Device& device, VkPipelineCache cache, VkPipelin
     info.pStages = stages.data();
     info.pVertexInputState = &vertex;
     info.pInputAssemblyState = &assembly;
+    info.pTessellationState = state.patch_control_points ? &tessellation : nullptr;
     info.pViewportState = &viewport;
     info.pRasterizationState = &raster;
     info.pMultisampleState = &ms;
