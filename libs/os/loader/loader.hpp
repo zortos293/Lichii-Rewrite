@@ -2,6 +2,7 @@
 
 #include <array>
 #include <expected>
+#include <filesystem>
 #include <functional>
 #include <span>
 #include <string>
@@ -56,12 +57,13 @@ struct Module {
 struct Loaded {
     Title title;
     std::unique_ptr<memory::Arena> arena;
-    cpu::Arena cpu_arena;
     std::vector<Module> modules;
     std::vector<cpu::CodeImage> images;
     cpu::Registers registers{};
 
     cpu::ProcessConfig Config() const;
+    std::expected<Ref<Process>, std::string> CreateProcess(u64 process_id,
+                                                           const std::filesystem::path& cache_directory = {});
 };
 
 struct Options {

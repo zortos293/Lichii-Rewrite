@@ -110,10 +110,15 @@ public:
 };
 
 void Run(Loaded& loaded, u64 value, u64 advance) {
-    auto process = cpu::Process::Create(loaded.Config());
+    auto* memory = loaded.arena.get();
+    auto process = loaded.CreateProcess(17);
     REQUIRE(process);
+    CHECK((*process)->Info().id == 17);
+    CHECK(&(*process)->Memory() == memory);
+    CHECK(loaded.Config().arena.base == nullptr);
+    CHECK_FALSE(loaded.CreateProcess(18));
     Host host;
-    auto thread = (*process)->NewThread(host);
+    auto thread = (*process)->Cpu().NewThread(host);
     REQUIRE(thread);
     const u64 entry = loaded.registers.pc;
     host::Thread worker(cpu::kHostStackSize, [&] { thread->Run(loaded.registers); });
@@ -451,10 +456,10 @@ TEST_CASE("Public Amberlith homebrew reaches the first host callback", "[.homebr
     REQUIRE(program->arena->Map(tls, kUnit, MemoryType::ThreadLocal, MemoryPermission::ReadWrite).Ok());
     program->registers.tpidrro = tls;
     program->registers.x[1] = 1;
-    auto process = cpu::Process::Create(program->Config());
+    auto process = program->CreateProcess(17);
     REQUIRE(process);
     Host host;
-    auto thread = (*process)->NewThread(host);
+    auto thread = (*process)->Cpu().NewThread(host);
     REQUIRE(thread);
     host::Thread worker(cpu::kHostStackSize, [&] { thread->Run(program->registers); });
     worker.Join();

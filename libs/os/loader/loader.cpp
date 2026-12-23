@@ -225,7 +225,6 @@ Result<Loaded> Map(const Title& title, std::span<const Input> inputs, bool nro, 
     }
     Loaded loaded{};
     loaded.title = title;
-    loaded.cpu_arena = {arena->CpuBase(), title.address_bits};
     loaded.registers.pc = kBase;
     u64 base = kBase;
     for (const auto& [name, bytes, layout] : inputs) {
@@ -335,7 +334,25 @@ Result<Title> InspectNso(Bytes nso, Bytes npdm) {
 cpu::ProcessConfig Loaded::Config() const {
     const auto model =
         title.process.platform == Platform::Switch2 ? cpu::Model::CortexA78C : cpu::Model::CortexA57;
-    return {model, cpu::Isa::A64, cpu_arena, images};
+    return {model, cpu::Isa::A64, {arena ? arena->CpuBase() : nullptr, title.address_bits}, images};
+}
+
+std::expected<Ref<Process>, std::string> Loaded::CreateProcess(u64 process_id,
+                                                               const std::filesystem::path& cache_directory) {
+    if (!arena) {
+        return std::unexpected("the program arena has already been transferred");
+    }
+    auto config = Config();
+    config.cache_directory = cache_directory;
+    auto cpu = cpu::Process::Create(config);
+    if (!cpu) {
+        return std::unexpected(cpu.error());
+    }
+    title.process.id = process_id;
+    auto limits = arena->Limits();
+    auto process = MakeRef<Process>(title.process, std::move(arena), std::move(limits));
+    process->AttachCpu(std::move(*cpu));
+    return process;
 }
 
 Result<Loaded> LoadNro(Bytes nro, const Options& options) {

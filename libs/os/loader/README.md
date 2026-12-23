@@ -19,17 +19,18 @@ digests or decompression. Map errors discard the whole new arena.
 1. Match profiles on `title.process.program_id` and all 32 bytes of `title.main_build_id`.
    `Options::patch` gets that original identity, the module name and build ID, and a writable
    staging span for the page-padded text. Return false to cancel. Do not keep this span.
-2. `Loaded::Config()` borrows `images` and their absolute entry arrays. Pass it to
-   `cpu::Process::Create` before changing or destroying those arrays. Each module's `executable`
+2. Call `loaded.CreateProcess(process_id, cache_directory)` once. This uses `Loaded::Config()`
+   to create the CPU, moves the arena and its limits into the kernel process and attaches the CPU.
+   `Config()` borrows `images` and their absolute entry arrays. Each module's `executable`
    points into the final RX mapping. Pass `std::as_bytes(module.executable)` to
    `mods::IdentifyModule`. Its size includes text padding, not adjacent read-only data.
    Later dynamic `Map`, `Unmap`, cache reuse and invalidation belong to the CPU layer.
-3. Save `arena->Limits()` before moving the arena into the kernel process. The arena must outlive
-   the CPU process and every CPU thread. Stop code execution before removing an image.
+3. Keep the returned `Ref<Process>` alive through the last CPU thread and any use of the
+   executable spans. Stop code execution before removing an image.
    The loader sets direct CPU mode, takes only `CpuBase()` and refuses mappings that require
    rounding over a host page boundary. It never grants the guest temporary write access to code.
-4. `registers` supplies the absolute PC and the top of the mapped main stack. Session and kernel
-   code supply process and thread IDs, a handle in X1, TLS, scheduling, and SVC dispatch.
+4. `registers` supplies the absolute PC and the top of the mapped main stack. This is normal
+   process entry, not hbloader: leave X0 and LR zero. The SVC guest supplies a handle in X1 and TLS.
    Choose the platform from `title.process.platform`, not from a file name.
 
 For library browsing, session code must send the frontend the selected title ID, display name,
