@@ -116,6 +116,24 @@ TEST_CASE("An explicit last provoking vertex cannot fall back to first") {
     CHECK_THROWS_AS(key(), Error);
 }
 
+TEST_CASE("Dilation is dormant without conservative raster but precision still matters") {
+    auto caps = TestCaps();
+    DrawState draw{};
+    auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto ordinary = key();
+    CHECK(draw.raster.dilation == Dilation::None);
+    CHECK((draw.raster.subpixel_bias == SubpixelBias{}));
+    draw.raster.dilation = Dilation::HalfPixel;
+    CHECK((key() == ordinary));
+    draw.raster.subpixel_bias = {4, 0};
+    CHECK_THROWS_AS(key(), Error);
+    draw.raster.subpixel_bias = {0, 8};
+    CHECK_THROWS_AS(key(), Error);
+    draw.raster.subpixel_bias = {};
+    draw.raster.dilation = static_cast<Dilation>(4);
+    CHECK_THROWS_AS(key(), Error);
+}
+
 TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active comparison") {
     const auto caps = TestCaps();
     DrawState draw{};

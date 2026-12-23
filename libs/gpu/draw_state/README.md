@@ -37,6 +37,16 @@ no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
 bias. `border_color` holds four floating-point components in RGBA order. It
 defaults to transparent black and applies to axes that use `ClampToBorder`.
 
+# Conservative rasterization
+
+`Raster::dilation` adds zero to three quarter pixels to the conservative
+footprint. It has no effect while `conservative` is false. `subpixel_bias`
+adds zero to eight bits of grid precision independently on X and Y. It does
+not translate vertices. Changing the enable bit resets neither value.
+Reject unsupported precision even when conservative coverage is off.
+See [NV_conservative_raster](https://registry.khronos.org/OpenGL/extensions/NV/NV_conservative_raster.txt)
+and the [command encoding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1852-L1893).
+
 # Alpha test
 
 `DrawState::alpha_test` compares the fragment's first color output alpha

@@ -28,6 +28,7 @@ enum class IndexType : u8 { U8, U16, U32 };
 enum class Cull : u8 { None, Front, Back, Both };
 enum class PolygonMode : u8 { Fill, Line, Point };
 enum class ProvokingVertex : u8 { First, Last, PreferLast };
+enum class Dilation : u8 { None, QuarterPixel, HalfPixel, ThreeQuarterPixel };
 enum class Compare : u8 { Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always };
 enum class StencilOp : u8 {
     Keep,
@@ -91,6 +92,11 @@ struct DepthStencil {
     StencilFace front, back;
 };
 
+struct SubpixelBias {
+    u8 x{}, y{};
+    bool operator==(const SubpixelBias&) const = default;
+};
+
 struct Raster {
     PolygonMode polygon{};
     Cull cull{};
@@ -100,6 +106,8 @@ struct Raster {
     u32 sample_mask{~0u};
     u32 patch_vertices{};
     ProvokingVertex provoking_vertex{ProvokingVertex::First};
+    Dilation dilation{};
+    SubpixelBias subpixel_bias{};
 };
 
 struct Viewport {
