@@ -76,6 +76,34 @@ TEST_CASE("Only pipeline state distinguishes otherwise identical draws") {
     CHECK((key() != base));
 }
 
+TEST_CASE("Vertex layouts select pipelines independently of pool ranges and viewport sign") {
+    const auto caps = TestCaps();
+    std::array streams{VertexStream{0, {PoolId{1}, 4, 108, 1}, 36, {}}};
+    std::array attributes{Attribute{0, 0, 0, Format::Rgb32Float}, Attribute{1, 0, 12, Format::Rg32Float},
+                          Attribute{2, 0, 20, Format::Rgba32Float}};
+    std::array viewports{Viewport{0, 0, 16, 8, 0, 1, {}}};
+    DrawState draw{.submission = {}, .streams = streams, .attributes = attributes, .viewports = viewports};
+    const auto key = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto base = key();
+    streams[0].buffer = {PoolId{2}, 64, 256, 7};
+    viewports[0] = {0, 8, 16, -8, 0.25f, 0.75f, Rect{2, 1, 11, 5}};
+    std::ranges::swap(attributes[0], attributes[2]);
+    CHECK((key() == base));
+    SECTION("stride") {
+        streams[0].stride = 40;
+    }
+    SECTION("attribute format") {
+        attributes[1].format = Format::R32Float;
+    }
+    SECTION("attribute location") {
+        attributes[0].location = 4;
+    }
+    SECTION("front face") {
+        draw.raster.clockwise = true;
+    }
+    CHECK((key() != base));
+}
+
 TEST_CASE("Unsupported state cannot become a default pipeline") {
     auto caps = TestCaps();
     DrawState draw{};

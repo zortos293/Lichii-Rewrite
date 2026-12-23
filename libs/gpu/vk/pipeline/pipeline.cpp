@@ -182,6 +182,7 @@ public:
     VkShaderModule module;
     VkShaderStageFlagBits stage;
     std::span<const Descriptor> slots;
+    std::span<const u32> words{};
 };
 
 namespace {
@@ -300,6 +301,9 @@ struct Pipelines::Cache {
 
     std::unique_ptr<Product> Build(const Key& key) {
         auto result = std::make_unique<Product>(device);
+        if (key.fragment) {
+            pipeline::CheckVertexInputs(key.first->words, key.state.inputs);
+        }
         pipeline::CheckFormats(device, key.state);
         result->MakeLayout(key);
         VkPipelineCreationFeedback feedback{};
@@ -421,6 +425,7 @@ std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stag
                                                          device.Handle(), &info, nullptr);
         shader = {this, module, flag, it->first.slots};
         ++cache->stats.shader_modules;
+        shader.words = it->first.words;
     }
     return &shader;
 } catch (Error error) {
