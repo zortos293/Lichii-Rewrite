@@ -15,6 +15,8 @@ namespace {
 
 VkPrimitiveTopology Primitive(Topology topology) {
     switch (topology) {
+    case Topology::Points:
+        return VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
     case Topology::Lines:
         return VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
     case Topology::LineStrip:
@@ -28,6 +30,10 @@ VkPrimitiveTopology Primitive(Topology topology) {
     default:
         Unsupported("primitive topology");
     }
+}
+
+bool SupportedSize(float size, VkBool32 enabled, const float (&range)[2]) {
+    return size == 1 || (enabled && std::isfinite(size) && size > 0 && size >= range[0] && size <= range[1]);
 }
 
 Equation Blend(BlendEquation eq) {
@@ -193,6 +199,9 @@ bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology top
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology) {
     State state;
     state.topology = Primitive(topology);
+    if (draw.alpha_test != Compare::Always) {
+        Unsupported("alpha test");
+    }
     if (draw.indices) {
         const auto type = draw.indices->type;
         if (type == IndexType::U8 && !caps.index_type_uint8) {
@@ -200,23 +209,38 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
         }
         if (draw.indices->restart) {
             const auto cut = type == IndexType::U8 ? 0xffu : type == IndexType::U16 ? 0xffffu : ~0u;
-            if (*draw.indices->restart != cut || topology == Topology::Lines ||
-                topology == Topology::Triangles) {
+            if (*draw.indices->restart != cut || topology == Topology::Points ||
+                topology == Topology::Lines || topology == Topology::Triangles) {
                 Unsupported("primitive restart");
             }
             state.restart = true;
         }
     }
+    if (draw.raster.subpixel_bias != SubpixelBias{} || draw.raster.dilation > Dilation::ThreeQuarterPixel) {
+        Unsupported("subpixel precision or dilation");
+    }
     VertexInput(state, draw, caps.properties.limits);
     Attachments(state, draw, caps);
     const auto& raster = draw.raster;
-    if (draw.viewports.size() > 1 || raster.conservative || raster.point_size != 1 ||
+    const auto& limits = caps.properties.limits;
+    const bool points = topology == Topology::Points;
+    const bool lines = topology == Topology::Lines || topology == Topology::LineStrip;
+    const bool polygons = !points && !lines;
+    if (points && !SupportedSize(raster.point_size, caps.features.largePoints, limits.pointSizeRange)) {
+        Unsupported("point size");
+    }
+    if (polygons && raster.polygon == PolygonMode::Point && raster.point_size != 1) {
+        Unsupported("polygon point size");
+    }
+    state.line_width = lines || (polygons && raster.polygon == PolygonMode::Line) ? raster.line_width : 1;
+    if (!SupportedSize(state.line_width, caps.features.wideLines, limits.lineWidthRange)) {
+        Unsupported("line width");
+    }
+    if (draw.viewports.size() > 1 || raster.conservative ||
         (raster.depth_clamp && !caps.features.depthClamp) ||
         (raster.polygon != PolygonMode::Fill && !caps.features.fillModeNonSolid) ||
-        (raster.line_width != 1 && !caps.features.wideLines) ||
-        (raster.bias_clamp != 0 && !caps.features.depthBiasClamp) || !std::isfinite(raster.line_width) ||
-        raster.line_width <= 0 || !std::isfinite(raster.depth_bias) || !std::isfinite(raster.slope_factor) ||
-        !std::isfinite(raster.bias_clamp)) {
+        (raster.bias_clamp != 0 && !caps.features.depthBiasClamp) || !std::isfinite(raster.depth_bias) ||
+        !std::isfinite(raster.slope_factor) || !std::isfinite(raster.bias_clamp)) {
         Unsupported("raster state");
     }
     state.polygon = static_cast<VkPolygonMode>(raster.polygon);
@@ -225,7 +249,6 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
     state.discard = raster.discard;
     state.clamp = raster.depth_clamp;
     state.provoking_last = ProvokingLast(caps, draw, topology);
-    state.line_width = raster.line_width;
     state.bias = raster.depth_bias;
     state.bias_clamp = raster.bias_clamp;
     state.slope = raster.slope_factor;

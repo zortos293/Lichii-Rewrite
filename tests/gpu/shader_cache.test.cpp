@@ -93,6 +93,44 @@ constexpr std::array<u64, 11> kVertex{kSchedule,
                                       kStoreVector | (0x90ull << 20),
                                       kMaxwellExit};
 
+TEST_CASE("A warm vertex shader cannot satisfy an unsupported patch variant") {
+    ShaderCache cache;
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(kVertex)), kVertexHeader);
+    const PipelineFacts plain;
+    CHECK(plain.last_pre_raster);
+    CHECK_FALSE(plain.tessellation);
+    const auto* original = Checked(cache.Specialize(key, plain, {}));
+    auto intermediate = plain;
+    intermediate.last_pre_raster = false;
+    auto evaluation = plain;
+    evaluation.tessellation = Tessellation{TessDomain::Quads, TessSpacing::Equal, TessOutput::Clockwise};
+    for (const auto& facts : {intermediate, evaluation}) {
+        const auto result = cache.Specialize(key, facts, {});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().instruction == "tessellation");
+    }
+    CHECK(Checked(cache.Specialize(key, plain, {})) == original);
+}
+
+TEST_CASE("A warm shader cannot satisfy an unsupported viewport swizzle") {
+    ShaderCache cache;
+    constexpr std::array program{kExit, kDone};
+    constexpr std::array<u32, 32> header{0x481};
+    const auto key = cache.Intern(GuestIsa::Ampere, Stage::Vertex, std::as_bytes(std::span(program)), header);
+    PipelineFacts facts{.clip_mask = 3};
+    using enum ViewportAxis;
+    CHECK(facts.viewport_swizzle == ViewportSwizzle{PositiveX, PositiveY, PositiveZ, PositiveW});
+    const auto* plain = Checked(cache.Specialize(key, facts, {}));
+    auto changed = facts;
+    changed.viewport_swizzle = {PositiveY, NegativeX, PositiveZ, PositiveW};
+    CHECK(changed != facts);
+    const auto result = cache.Specialize(key, changed, {});
+    REQUIRE_FALSE(result);
+    CHECK(result.error().instruction == "viewport swizzle");
+    CHECK(Checked(cache.Specialize(key, facts, {})) == plain);
+}
+
 TEST_CASE("Vertex feedback variants retain their stride and component order on restart", "[.feedback]") {
     ShaderCache cache("cache", "state");
     const auto key =

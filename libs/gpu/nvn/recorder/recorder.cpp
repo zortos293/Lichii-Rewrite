@@ -101,6 +101,12 @@ Cost Count(const CopyImages&) {
 Cost Count(const DrawTexture&) {
     return {48};
 }
+Cost Count(const SetPointSize&) {
+    return {12};
+}
+Cost Count(const SetLineWidth&) {
+    return {12};
+}
 Cost Count(const ClearDepthStencil&) {
     return {0};
 }
@@ -161,6 +167,12 @@ Cost Count(const SetProvokingVertex&) {
 Cost Count(const BindPolygon&) {
     return {20};
 }
+Cost Count(const SetViewportDepthRange&) {
+    return {28};
+}
+Cost Count(const SetDepthBounds& command) {
+    return {command.bounds ? 16u : 4u};
+}
 Cost Count(const BindDepthStencil&) {
     return {8};
 }
@@ -172,6 +184,15 @@ Cost Count(const BindStreams& bind) {
 }
 Cost Count(const BindVertexBuffers& bind) {
     return {bind.single ? 24 : 16 + 16 * bind.ranges.size()};
+}
+Cost Count(const BindFeedback&) {
+    return {32};
+}
+Cost Count(const FeedbackControl&) {
+    return {24};
+}
+Cost Count(const DrawFeedback&) {
+    return {24};
 }
 Cost Count(const UpdateUniform& update) {
     return {36 + ((update.data.size() + 3) & ~u64{3})};

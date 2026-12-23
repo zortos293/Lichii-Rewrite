@@ -282,6 +282,9 @@ struct Builder {
     }
 
     Status Record(const BindProgram& bind) {
+        if (bind.mask & 1) {
+            queue.feedback_stride = bind.feedback_stride;
+        }
         if (!queue.stages) {
             queue.stages.emplace();
         }
@@ -454,6 +457,7 @@ struct Builder {
     }
 
     Status Record(const BindMultisample& bind) {
+        queue.multisample = bind;
         queue.raster.alpha_to_coverage = bind.alpha_to_coverage;
         return {};
     }
@@ -480,8 +484,34 @@ struct Builder {
         return {};
     }
 
+    Status Record(const SetViewportDepthRange& command) {
+        for (auto* view : {&queue.viewport, &state.viewport}) {
+            if (!*view) {
+                view->emplace();
+            }
+            (*view)->min_depth = command.range[0];
+            (*view)->max_depth = command.range[1];
+        }
+        return {};
+    }
+
+    Status Record(const SetDepthBounds& command) {
+        queue.depth_bounds = command.bounds;
+        return {};
+    }
+
     Status Record(const BindDepthStencil& bind) {
         queue.depth_stencil = bind.state;
+        return {};
+    }
+
+    Status Record(const SetPointSize& point) {
+        queue.raster.point_size = point.size;
+        return {};
+    }
+
+    Status Record(const SetLineWidth& line) {
+        queue.raster.line_width = line.width;
         return {};
     }
 
@@ -514,7 +544,103 @@ struct Builder {
         return {};
     }
 
+    Status Record(const BindFeedback& bind) {
+        if (bind.range.address % 4 || bind.range.size % 4) {
+            return std::unexpected(InvalidMemory);
+        }
+        queue.feedback_output = bind.range;
+        return {};
+    }
+
+    Status Record(const FeedbackControl& control) {
+        using enum FeedbackStep;
+        auto& session = queue.feedback;
+        if (control.address % 4 || (control.step == Begin && !control.address)) {
+            return std::unexpected(InvalidMemory);
+        }
+        if (control.step == Begin) {
+            if (session || !queue.feedback_stride) {
+                return std::unexpected(InvalidCommand);
+            }
+            const auto target = Buffer(control.address, 4);
+            if (!target) {
+                return std::unexpected(target.error());
+            }
+            const std::array<u32, 5> initial{queue.feedback_stride};
+            auto live = resources.Upload(std::as_bytes(std::span{initial}));
+            if (!live || !Valid(*live, sizeof(initial))) {
+                return std::unexpected(MissingResource);
+            }
+            batch.leases.push_back(live->owner);
+            auto stride = live->value;
+            stride.size = 4;
+            batch.commands.emplace_back(CopyCall{batch.submission, stride, target->value});
+            live->value.offset += 4;
+            live->value.size = 16;
+            session.emplace(std::move(*live), queue.feedback_stride);
+            return {};
+        }
+        if (!session || (control.step == Resume && !session->paused) ||
+            (control.step == Pause && session->paused)) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (control.address) {
+            auto target = Buffer(control.address, 20);
+            if (!target) {
+                return std::unexpected(target.error());
+            }
+            auto guest = target->value;
+            guest.offset += 4;
+            guest.size = 16;
+            batch.leases.push_back(session->counters.owner);
+            const auto live = session->counters.value;
+            if (control.step == Resume) {
+                batch.commands.emplace_back(CopyCall{batch.submission, guest, live});
+            } else {
+                batch.commands.emplace_back(CopyCall{batch.submission, live, guest});
+            }
+        }
+        if (control.step == End) {
+            session.reset();
+        } else {
+            session->paused = control.step == Pause;
+        }
+        return {};
+    }
+
+    Status Record(const DrawFeedback& command) {
+        const auto primitive = static_cast<u32>(command.primitive);
+        if (primitive >= kTopologies.size() || command.address % 4 || queue.feedback) {
+            return std::unexpected(InvalidCommand);
+        }
+        const auto control = Buffer(command.address, 8);
+        if (!control) {
+            return std::unexpected(control.error());
+        }
+        Draw draw{{kTopologies[primitive], Direct{}}, {}, {}, state};
+        draw.byte_count = resources.ReportAddress(control->value);
+        if (!draw.byte_count) {
+            return std::unexpected(InvalidMemory);
+        }
+        return Graphics(std::move(draw));
+    }
+
     Status Graphics(Draw draw) {
+        if (const auto& session = queue.feedback; session && !session->paused) {
+            if (session->stride != queue.feedback_stride ||
+                !std::holds_alternative<Direct>(draw.call.arguments)) {
+                return std::unexpected(InvalidCommand);
+            }
+            const auto [address, size] = queue.feedback_output;
+            auto output = Buffer(address, size);
+            if (!output) {
+                return std::unexpected(output.error());
+            }
+            batch.leases.push_back(session->counters.owner);
+            auto cursor = session->counters.value;
+            cursor.size = 4;
+            draw.feedback = FeedbackTarget{output->value, cursor};
+        }
         if (auto& color = draw.state.color) {
             color->blend = queue.blend.value_or(color->blend);
             color->write_mask = queue.write_mask.value_or(color->write_mask);
@@ -524,11 +650,16 @@ struct Builder {
             }
         }
         draw.raster = queue.raster;
+        if (queue.multisample.samples > 1 || (draw.state.color && draw.state.color->image.samples != 1)) {
+            Unimplemented("nvnCommandBufferDraw multisample");
+            return std::unexpected(InvalidCommand);
+        }
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
         }
         if (const auto& depth = draw.state.depth) {
             draw.depth_stencil = queue.depth_stencil;
+            draw.depth_stencil.depth_bounds = queue.depth_bounds;
             if (depth->format != Format::D24UnormS8Uint && depth->format != Format::D32FloatS8Uint) {
                 draw.depth_stencil.stencil_test = false;
             }
@@ -718,6 +849,10 @@ struct Builder {
         if (!state.color) {
             return std::unexpected(MissingResource);
         }
+        const auto& ms = queue.multisample;
+        if (std::max(1u, ms.samples) != state.color->image.samples || (ms.samples > 1 && !ms.enabled)) {
+            return std::unexpected(InvalidCommand);
+        }
         const auto format = state.color->image.format;
         if ((format == Format::Rgba8Unorm && !std::holds_alternative<std::array<f32, 4>>(clear.value)) ||
             (format == Format::Rgba8Uint && !std::holds_alternative<std::array<u32, 4>>(clear.value)) ||
@@ -796,7 +931,7 @@ struct Builder {
         }
         const auto& color = *state.color;
         const auto to = BlitBounds(draw.destination, color.image);
-        if (!to) {
+        if (!to || queue.multisample.samples > 1) {
             return UnsupportedTextureDraw();
         }
         const auto [x0, y0, x1, y1] = draw.destination;
@@ -807,7 +942,7 @@ struct Builder {
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||
-                             queue.depth_stencil.stencil_test))) {
+                             queue.depth_stencil.stencil_test || queue.depth_bounds))) {
             return UnsupportedTextureDraw();
         }
         if (state.viewport && state.viewport->scissor) {

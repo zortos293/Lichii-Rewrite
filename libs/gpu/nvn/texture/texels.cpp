@@ -56,7 +56,8 @@ std::optional<Strides> DescribeStrides(u64 width, u64 height, u64 depth, i64 row
 Result Textures::NvRmSurface(const Texture& texture, const Pool& pool, u64 output) const {
     const auto& image = texture.image.value;
     const auto layout = image::DescribeMip(image);
-    if (!layout || !std::in_range<u32>(layout->pitch) || !std::in_range<u32>(image.storage.offset) ||
+    if (!layout || image.samples != 1 || !std::in_range<u32>(layout->pitch) ||
+        !std::in_range<u32>(image.storage.offset) ||
         (image.format != Format::Rgba8Unorm && image.format != Format::Bgra8Unorm)) {
         return std::unexpected(Error::Unsupported);
     }
@@ -96,6 +97,9 @@ Result Textures::Texels(Function fn, const Pool& pool, u64 texture, u64 view, u6
         return std::unexpected(Error::InvalidMemory);
     }
     const auto& image = surface->value;
+    if (image.samples != 1) {
+        return std::unexpected(Error::Unsupported);
+    }
     const auto [x, y, z, w, h, d] = *rect;
     if (x < 0 || y < 0 || z < 0 || w <= 0 || h <= 0 || d <= 0 || i64{x} + w > image.extent.width ||
         i64{y} + h > image.extent.height || i64{z} + d > std::max(image.layers, image.extent.depth)) {

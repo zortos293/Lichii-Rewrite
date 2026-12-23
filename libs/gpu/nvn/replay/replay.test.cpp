@@ -1,6 +1,7 @@
 #include "gpu/nvn/replay/replay.hpp"
 
 #include <algorithm>
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -73,6 +74,7 @@ struct Trace final : Renderer {
     std::vector<Raster> rasters;
     std::vector<std::optional<IndexBuffer>> indices;
     std::vector<DepthStencil> depth_states;
+    std::vector<Viewport> viewports;
     std::vector<std::vector<Binding>> bindings;
     std::vector<ShaderHash> hashes;
 
@@ -97,6 +99,7 @@ struct Trace final : Renderer {
         rasters.push_back(state.raster);
         indices.push_back(state.indices);
         depth_states.push_back(state.depth_stencil);
+        viewports.insert(viewports.end(), state.viewports.begin(), state.viewports.end());
         bindings.emplace_back(state.bindings.resources.begin(), state.bindings.resources.end());
     }
     void Dispatch(const DispatchState& state) override {
@@ -398,6 +401,96 @@ TEST_CASE("Color-only draws suppress depth and stencil without erasing the queue
     }
 }
 
+TEST_CASE("Depth ranges and bounds survive copied lists, state binds and a failed submission") {
+    Fixture f;
+    auto depth = kDepth;
+    depth.format = Format::D32Float;
+    const Inputs inputs{.graphics = kGraphics, .depth = Pinned<ImageView>{depth, f.resources.pool}};
+    f.Cmd("BeginRecording");
+    REQUIRE(f.memory.Write(f.kData, std::array{0.75f, 0.25f}));
+    f.Cmd("SetDepthRanges", 0, 1, f.kData);
+    f.Run("nvnCommandBufferSetDepthBounds", {{f.kCb, 1}, {0.375f, 0.625f}});
+    const auto source = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(source, true);
+    f.Cmd("SetViewport", 1, 2, 7, 6);
+    f.Cmd("SetScissor", 2, 3, 5, 4);
+    REQUIRE(f.memory.Write(f.kData, u64{0x88888c409}));
+    f.Cmd("BindDepthStencilState", f.kData);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto initial = f.End();
+    f.Release(source);
+    f.Send(kA, {initial}, {.graphics = kGraphics});
+
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetDepthRange", {{f.kCb}, {0.f, 1.f}});
+    f.Cmd("SetDepthBounds", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    CHECK_FALSE(f.replay.Submit(kA, f.recorder, std::array{f.End()}));
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Run("nvnCommandBufferSetDepthRange", {{f.kCb}, {0.125f, 1.f}});
+    f.Cmd("SetDepthBounds", 0);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, inputs);
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& states = f.renderer.depth_states;
+    REQUIRE(states.size() == 3);
+    CHECK_FALSE(states[0].depth_bounds);
+    CHECK(states[1].depth_bounds == std::array{0.375f, 0.625f});
+    CHECK(states[1].depth_test == Compare::Less);
+    CHECK_FALSE(states[2].depth_bounds);
+    REQUIRE(f.renderer.viewports.size() == 3);
+    for (std::size_t i = 0; i < 3; ++i) {
+        const auto& v = f.renderer.viewports[i];
+        CHECK(v.x == 1);
+        CHECK(v.y == 2);
+        CHECK(v.width == 7);
+        CHECK(v.height == 6);
+        REQUIRE(v.scissor);
+        CHECK(v.scissor->x == 2);
+        CHECK(v.scissor->y == 3);
+        CHECK(v.scissor->width == 5);
+        CHECK(v.scissor->height == 4);
+        CHECK(v.min_depth == (i == 2 ? 0.125f : 0.75f));
+        CHECK(v.max_depth == (i == 2 ? 1.f : 0.25f));
+    }
+}
+
+TEST_CASE("DrawTexture cannot blit past active depth bounds") {
+    Fixture f;
+    auto depth = kDepth;
+    depth.format = Format::D32Float;
+    const ImageView color{{PoolId{9}, 0, 256, 0}, Format::Rgba8Unorm, {8, 8}, Linear{32}};
+    const Inputs inputs{.depth = Pinned<ImageView>{depth, f.resources.pool},
+                        .color = Pinned<ColorTarget>{{color}, f.resources.pool},
+                        .upper_left = true};
+    REQUIRE(f.memory.Write(f.kData, std::array{0.f, 0.f, 8.f, 8.f}));
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetDepthBounds", {{f.kCb, 1}, {0.25f, 0.75f}});
+    f.Cmd("DrawTexture", 789, f.kData, f.kData);
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, inputs);
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::InvalidCommand);
+    CHECK(f.resources.lookups == 0);
+}
+
+TEST_CASE("Unrepresentable depth commands fail before changing the list") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    const auto reject = [&](std::string_view name, Frame<u64> frame, Error error = Error::Unsupported) {
+        const auto result = f.recorder.Invoke(name, frame);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == error);
+    };
+    reject("nvnCommandBufferSetDepthRanges", {{f.kCb, 1, 1, f.kData}});
+    reject("nvnCommandBufferSetDepthRanges", {{f.kCb, 0, 2, f.kData}});
+    reject("nvnCommandBufferSetDepthRanges", {{f.kCb, 0, 1, 0x4ffc}}, Error::InvalidMemory);
+    reject("nvnCommandBufferSetDepthRange", {{f.kCb}, {-1.f, 1.f}});
+    reject("nvnCommandBufferSetDepthBounds", {{f.kCb, 1}, {1.f, 0.f}});
+    CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
+}
+
 TEST_CASE("Depth and stencil writes advance the attachment generation but read-only draws do not") {
     Fixture f;
     f.Cmd("BeginRecording");
@@ -616,6 +709,45 @@ TEST_CASE("Indirect submit rejects invalid strides, addresses and unbacked tails
     REQUIRE_FALSE(result);
     CHECK(result.error() == ReplayError::LimitExceeded);
     CHECK(f.replay.Pump() == 0);
+}
+
+TEST_CASE("Point size and line width survive list copies and reset independently in queue order") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    for (auto name : {"nvnCommandBufferSetPointSize", "nvnCommandBufferSetLineWidth"}) {
+        for (auto size :
+             {0.f, -1.f, std::numeric_limits<f32>::infinity(), std::numeric_limits<f32>::quiet_NaN()}) {
+            const auto result = f.recorder.Invoke(name, Frame<u64>{{f.kCb}, {size}});
+            REQUIRE_FALSE(result);
+            CHECK(result.error() == Error::Unsupported);
+        }
+    }
+    CHECK(f.Cmd("GetCommandMemoryUsed") == 0);
+    f.Run("nvnCommandBufferSetPointSize", {{f.kCb}, {16}});
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kCb}, {4}});
+    const auto sizes = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 0, 0, 1);
+    f.Include(sizes, true);
+    f.Release(sizes);
+    f.Cmd("DrawArrays", 4, 0, 3);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 0, 0, 1);
+    f.Run("nvnCommandBufferSetPointSize", {{f.kCb}, {1}});
+    f.Cmd("DrawArrays", 1, 0, 2);
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kCb}, {1}});
+    f.Cmd("DrawArrays", 0, 0, 1);
+    f.Cmd("DrawArrays", 1, 0, 2);
+    f.Send(kA, {f.End()}, {.graphics = kGraphics});
+    REQUIRE(f.replay.Pump() == 2);
+    const auto& draws = f.renderer.rasters;
+    REQUIRE(draws.size() == 6);
+    CHECK(draws[0].point_size == 1);
+    CHECK(draws[2].point_size == 16);
+    CHECK(draws[3].line_width == 4);
+    CHECK(draws[4].point_size == 1);
+    CHECK(draws[5].line_width == 1);
 }
 
 TEST_CASE("The queue preserves restart across submissions and snapshots changes per indexed draw") {

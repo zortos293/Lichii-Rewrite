@@ -31,6 +31,7 @@ struct ProgramStage {
     bool early_tests, subroutines;
     std::array<u32, 20> header;
     std::vector<std::byte> code, constants, linkage;
+    std::optional<shader::FeedbackLayout> feedback{};
     std::optional<ShaderHash> translated{};
 
     [[nodiscard]] std::optional<shader::TranslateRequest> Request(shader::HostCaps caps,

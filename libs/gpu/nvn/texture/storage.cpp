@@ -15,7 +15,7 @@ namespace lichii::gpu::nvn {
 namespace {
 
 constexpr i32 kDisplay = 1, kLinear = 0x10, kLinearTarget = 0x40, kMinimal = 0x200;
-constexpr i32 k1D = 0, k2D = 1, k3D = 2, k2DArray = 4;
+constexpr i32 k1D = 0, k2D = 1, k3D = 2, k2DArray = 4, k2DMultisample = 5;
 
 Format PixelFormat(i32 format) {
     switch (format) {
@@ -71,7 +71,7 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
     constexpr auto kCompressible = TextureBuilder::kCompressible;
     const auto format = PixelFormat(b.format);
     const auto block = BlockFor(format);
-    if (!block || b.samples || b.gl_name ||
+    if (!block || (b.samples && b.target != k2DMultisample) || b.gl_name ||
         (b.flags & ~(kDisplay | kCompressible | kLinear | kLinearTarget | kMinimal))) {
         return std::unexpected(Error::Unsupported);
     }
@@ -89,6 +89,13 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
         view.extent.height = 1;
         break;
     case k2D:
+        break;
+    case k2DMultisample:
+        if (b.samples != 4 || format != Format::Rgba8Unorm || depth != 1 || b.levels != 1 || b.flags ||
+            b.packaged_layout || b.stride) {
+            return std::unexpected(Error::Unsupported);
+        }
+        view.samples = 4;
         break;
     case k2DArray:
         view.layers = depth;
@@ -114,11 +121,12 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
         view.layout = Linear{pitch};
     } else {
         auto& layout = std::get<BlockLinear>(view.layout);
-        if (b.target == k2D || b.target == k2DArray) {
+        if (b.target == k2D || b.target == k2DArray || b.target == k2DMultisample) {
             if (b.packaged_layout) {
                 layout.log2_block_height = static_cast<u8>(b.packaged_layout & 15);
             } else if (!(b.flags & kMinimal)) {
-                layout.log2_block_height = Tile(height * 3 / 16);
+                const auto rows = view.samples == 4 ? height * 2 : height;
+                layout.log2_block_height = Tile(rows * 3 / 16);
             }
         } else if (b.target == k3D && !(b.flags & kMinimal)) {
             layout.log2_block_depth = Tile(depth + depth / 2);
@@ -178,6 +186,9 @@ std::expected<Pinned<ImageView>, Error> Textures::Surface(u64 address, u64 view)
     }
     auto surface = texture->image;
     auto& image = surface.value;
+    if (image.samples != 1 && v->set) {
+        return std::unexpected(Error::Unsupported);
+    }
     const auto selection = v->Select(image);
     if (!selection) {
         return std::unexpected(selection.error());
@@ -226,6 +237,9 @@ std::expected<TextureDescriptor, Error> Textures::Descriptor(u64 address, u64 vi
         return std::unexpected(Error::InvalidMemory);
     }
     const auto& parent = texture->image.value;
+    if (parent.samples != 1) {
+        return std::unexpected(Error::Unsupported);
+    }
     const auto selection = v->Select(parent);
     if (!selection) {
         return std::unexpected(selection.error());

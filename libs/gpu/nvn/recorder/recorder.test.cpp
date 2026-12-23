@@ -64,6 +64,24 @@ struct Fixture {
     }
 };
 
+TEST_CASE("A32 depth range and bounds commands charge by slot and enable") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetDepthRange", {{f.kBuffer}, {1.f, 0.f}});
+    f.Counts(28, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array{0.25f, 0.75f}));
+    f.Cmd("SetDepthRanges", 0, 1, f.kData);
+    f.Counts(56, 16);
+    f.Run("nvnCommandBufferSetDepthBounds", {{f.kBuffer, 1}, {0.5f, 0.5f}});
+    f.Counts(72, 16);
+    f.Cmd("SetDepthBounds", 0);
+    f.Counts(76, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 4);
+}
+
 TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
     Fixture<> f;
     f.Init();
@@ -100,6 +118,31 @@ TEST_CASE("A32 render enables retain the full report address and charge the driv
     const auto& condition = std::get<SetRenderCondition>(commands->back());
     CHECK_FALSE(condition.equal);
     CHECK(condition.address == 0x89abcdef12345670);
+}
+
+TEST_CASE("A32 immediate rendering policies consume no command or control bytes", "[policy]") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetTiledCacheTileSize", 16, 16384);
+    for (u32 action = 1; action <= 6; ++action) {
+        f.Cmd("SetTiledCacheAction", action);
+    }
+    for (u32 format = 0; format < 6; ++format) {
+        f.Cmd("SetColorReductionThresholds", format, 0, 255);
+    }
+    for (u32 on : {1u, 0u}) {
+        f.Cmd("OverrideSubtileSize", on, on ? 8 : 0);
+        f.Cmd("SetColorReductionEnable", on);
+        f.Cmd("SetZCullZF32CompressionEnable", on);
+    }
+    f.Cmd("SetStencilCullCriteria", 1, 255, 0);
+    f.Counts(0, 16);
+    const auto commands = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(commands);
+    CHECK(commands->empty());
+    f.Counts(0, 24);
+    CHECK(f.requests.empty());
 }
 
 TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
@@ -420,6 +463,21 @@ TEST_CASE("Plain indexed draws read the full A32 address and charge only 24 comm
     REQUIRE(list->size() == 1);
     CHECK(std::get<DrawElements>(list->front()).index_buffer == 0x5600001234);
     CHECK(f.memory.Read<u32>(f.kCommands + 24) == 0xbadbad00u);
+}
+
+TEST_CASE("A32 point size and line width read the float register and each cost twelve bytes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferSetPointSize", {{f.kBuffer}, {2.5f}});
+    f.Counts(12, 16);
+    f.Run("nvnCommandBufferSetLineWidth", {{f.kBuffer}, {3.5f}});
+    f.Counts(24, 16);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    CHECK(std::get<SetPointSize>(list->front()).size == 2.5f);
+    CHECK(std::get<SetLineWidth>(list->back()).width == 3.5f);
 }
 
 TEST_CASE("A32 numbered bounds read a complete rectangle before charging command bytes") {

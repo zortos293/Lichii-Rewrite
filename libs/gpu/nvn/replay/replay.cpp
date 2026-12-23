@@ -17,12 +17,12 @@ namespace {
 
 using Push = std::array<u32, kGraphicsPushBytes / sizeof(u32)>;
 
-Push DrawPush(const DrawState& draw, bool near_zero) {
+Push DrawPush(const DrawState& draw, Topology topology, bool near_zero) {
     Push words{};
     constexpr u32 one = std::bit_cast<u32>(1.0f);
     words[1] = near_zero ? 0 : one;
     words[11] = draw.colors.front()->image.extent.height;
-    words[12] = std::bit_cast<u32>(draw.raster.point_size);
+    words[12] = topology == Topology::Points ? std::bit_cast<u32>(draw.raster.point_size) : one;
     std::ranges::fill(std::span{words}.subspan<14, 6>(), one);
     const auto& view = draw.viewports.front();
     words[20] = std::bit_cast<u32>(view.x);
@@ -113,7 +113,27 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
             continue;
         }
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
+            if (const auto& source = draw->byte_count) {
+                renderer.WillRead({source->address, 8});
+                const auto words = source->memory.Read<std::array<u32, 2>>(source->address);
+                if (!words) {
+                    return false;
+                }
+                const auto [stride, bytes] = *words;
+                if (!stride || stride > 512 || stride % 4 || bytes % stride) {
+                    return false;
+                }
+                if (!bytes) {
+                    continue;
+                }
+                draw->call.arguments = Direct{bytes / stride};
+            }
             auto current = state(draw->state);
+            current.feedback = draw->feedback;
+            if (current.feedback) {
+                refresh(current.feedback->output);
+                refresh(current.feedback->counter);
+            }
             current.bindings = bindings(programs.graphics, draw->bindings);
             current.raster = draw->raster;
             current.depth_stencil = draw->depth_stencil;
@@ -124,7 +144,7 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
             current.streams = draw->streams;
             Push push;
             if (const auto& program = draw->graphics) {
-                push = DrawPush(current, program->near_zero);
+                push = DrawPush(current, draw->call.topology, program->near_zero);
                 if (const auto* direct = std::get_if<Direct>(&draw->call.arguments);
                     direct && direct->first_instance) {
                     const auto caps = renderer.ShaderCaps(shader::Stage::Vertex);
@@ -146,6 +166,10 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
                 }
             }
             renderer.Draw(current, draw->call);
+            if (current.feedback) {
+                resources.Written(current.feedback->output);
+                resources.Written(current.feedback->counter);
+            }
             if (draw->state.color && draw->state.color->write_mask) {
                 resources.Written(draw->state.color->image.storage);
             }
