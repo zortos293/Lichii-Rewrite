@@ -21,14 +21,14 @@ set(LICHII_CPMFILE "${PROJECT_SOURCE_DIR}/cpmfile.json")
 set_property(DIRECTORY "${PROJECT_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${LICHII_CPMFILE}")
 
 # Fields: repo (GitHub owner/name) or url, version (a tag or a commit), hash (SHA-512 of the
-# archive), and optionally options and patches.
+# archive), and optionally source_subdir, options and patches.
 macro(lichii_dependency name)
   file(READ "${LICHII_CPMFILE}" _lichii_cpmfile)
   string(JSON _entry ERROR_VARIABLE _error GET "${_lichii_cpmfile}" "${name}")
   if(_error)
     message(FATAL_ERROR "cpmfile.json has no entry for ${name}")
   endif()
-  foreach(_field repo url version hash)
+  foreach(_field repo url version hash source_subdir)
     string(JSON _${_field} ERROR_VARIABLE _error GET "${_entry}" ${_field})
     if(_error)
       set(_${_field} "")
@@ -42,6 +42,9 @@ macro(lichii_dependency name)
   endif()
 
   set(_lists "")
+  if(_source_subdir)
+    list(APPEND _lists SOURCE_SUBDIR "${_source_subdir}")
+  endif()
   foreach(_field options patches)
     string(JSON _count ERROR_VARIABLE _error LENGTH "${_entry}" ${_field})
     if(NOT _error AND _count GREATER 0)
@@ -57,6 +60,10 @@ macro(lichii_dependency name)
       endforeach()
     endif()
   endforeach()
+
+  if(ANDROID AND "${name}" STREQUAL "zstd")
+    list(APPEND _lists OPTIONS "ANDROID_PLATFORM_LEVEL ${LICHII_ANDROID_API}")
+  endif()
 
   string(REPLACE "/" "-" _archive "${name}-${_version}.tar.gz")
   set(_archive "${LICHII_ARCHIVES}/${_archive}")
