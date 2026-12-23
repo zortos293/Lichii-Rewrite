@@ -60,7 +60,8 @@ APIs without putting Vulkan in the OS. The owner must serialize these steps:
 ## Verify
 
 Run `ctest --preset linux -R 'libs/gpu/(memory|vk/buffer)'` after building. The memory test
-uses synthetic stores inside C2, not recompiled guest code. The Vulkan test requires Xvfb and
-lavapipe and interleaves a presentation with buffer transfers. To check synchronization with
+uses synthetic host stores inside C2. The Vulkan test runs a synthetic A64 load/store program
+through the recompiler and interleaves a presentation with buffer transfers on Xvfb and
+lavapipe. To check synchronization with
 the validation layer installed, set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and
 `VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT` for CTest.
