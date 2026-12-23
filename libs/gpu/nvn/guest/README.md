@@ -74,7 +74,14 @@ count from zero per `Guest`, across device recreation.
 
 Each `SetDebugLabel` checks its live object, then ignores the label pointer.
 It changes neither guest storage nor renderer state. Buffer, texture and sampler
-debug IDs are zero. Command markers and groups are separate calls.
+debug IDs are zero.
+
+During recording, API 55 markers and groups name work for a debugger. The
+release driver ignores their text and domains. Both dynamic and static
+checkpoints return true. None of these calls adds a record, consumes command
+or control memory, or changes draw state. See ScarletNX's
+[markers and groups](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1987-L2031)
+and [checkpoints](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1925-L1936).
 
 See [ScarletNX's release answers](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L146-L209)
 and [Amberlith's debug layer](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_debug.c#L6-L89).

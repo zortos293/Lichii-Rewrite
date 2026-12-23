@@ -515,6 +515,47 @@ TEST_CASE("NVN counts command ranges, not callee entries, across calls and copie
     CHECK(std::get<BindBuffer>((*copied)[5]).storage);
 }
 
+TEST_CASE("Release annotations accept checkpoints without consuming list memory or retaining text") {
+    Fixture f;
+    f.Init();
+    constexpr u64 ignored = ~u64{};
+    constexpr u64 domain = 17;
+    f.Cmd("BeginRecording");
+    f.Cmd("InsertDebugMarker", ignored);
+    f.Cmd("PushDebugGroup", domain, ignored);
+    f.Cmd("DrawArrays", 4, 9, 3);
+    const auto bytes = f.bytes;
+    f.Cmd("PushDebugGroupDynamic", domain, ignored);
+    f.Cmd("InsertDebugMarkerDynamic", domain, ignored);
+    CHECK(f.Cmd("InsertCheckpointDynamic", ignored) == 1);
+    f.Cmd("PopDebugGroupId", domain);
+    f.Cmd("PushDebugGroupStatic", domain, ignored);
+    f.Cmd("InsertDebugMarkerStatic", domain, ignored);
+    CHECK(f.Cmd("InsertCheckpointStatic", ignored) == 1);
+    f.Cmd("PopDebugGroup");
+    f.Cmd("PopDebugGroup");
+    CHECK(std::ranges::equal(f.bytes, bytes));
+    f.Counts(32, 16);
+    f.Cmd("DrawArrays", 4, 12, 3);
+    const auto list = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 2);
+    CHECK(std::get<DrawArrays>(list->front()).first == 9);
+    CHECK(std::get<DrawArrays>(list->back()).first == 12);
+    CHECK(f.requests.empty());
+    const auto closed = f.recorder.Invoke("nvnCommandBufferInsertCheckpointDynamic", Frame<u64>{{f.kBuffer}});
+    REQUIRE_FALSE(closed);
+    CHECK(closed.error() == Error::InvalidState);
+    f.Cmd("Finalize");
+    for (auto name : {"nvnCommandBufferInsertCheckpointStatic", "nvnCommandBufferPushDebugGroup",
+                      "nvnCommandBufferInsertDebugMarker", "nvnCommandBufferPopDebugGroupId"}) {
+        CAPTURE(name);
+        const auto result = f.recorder.Invoke(name, Frame<u64>{{f.kBuffer, domain, ignored}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::InvalidObject);
+    }
+}
+
 TEST_CASE("NVN checks 32 bytes for a pending range but only charges 24 in an open block") {
     for (const u64 capacity : {88u, 95u, 96u}) {
         Fixture f;
