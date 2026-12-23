@@ -27,7 +27,10 @@
     "gpu/memory": ["cpu/fault"],
     "gpu/media": ["gpu", "gpu/memory"],
     "gpu/vk": ["gpu", "gpu/draw_state", "gpu/memory", "gpu/shader", "gpu/vk/*", "host", "host/window/native"],
+    "gpu/vk/overlay": ["gpu/vk/device", "host/overlay"],
     "host": ["host/*"],
+    "host/overlay": [],
+    "host/overlay/quick": ["host/overlay"],
     "host/window": ["host/window/native", "session"],
     "host/window/native": [],
     "debug": ["session", "settings"],
@@ -63,11 +66,11 @@
     },
     "Vulkan": {
       "headers": "^(vulkan|vk_video|vma)/|^(vk_mem_alloc|volk)\\.h",
-      "allowed": ["gpu/vk/*"]
+      "allowed": ["gpu/vk/*", "tests/host/overlay/*"]
     },
     "Qt": {
       "headers": "^Q[A-Z]\\w*$|^Qt\\w*/|^q[a-z0-9]+\\.h$",
-      "allowed": ["apps/desktop/*"]
+      "allowed": ["apps/desktop/*", "host/overlay/quick", "tests/host/overlay/frontend"]
     },
     "SDL": {
       "headers": "^SDL",
@@ -88,6 +91,10 @@
     "PNG readback": {
       "headers": "^png\\.h$",
       "allowed": ["tests/host/window"]
+    },
+    "Overlay fixture": {
+      "headers": "^overlay_fixture\\.hpp$",
+      "allowed": ["tests/host/overlay/*"]
     },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
