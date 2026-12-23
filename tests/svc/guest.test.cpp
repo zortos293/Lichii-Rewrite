@@ -1,0 +1,203 @@
+#include "cpu/testing/a64.hpp"
+#include "os/svc/program.test.hpp"
+
+namespace lichii::os::svc {
+namespace {
+
+using namespace lichii::test::a64;
+
+TEST_CASE("Recompiled A64 enters with real TLS and reaches sm: through both IPC buffers") {
+    constexpr std::array code{Store(1, 20),
+                              kReadTls,
+                              Store(9, 20, 8),
+                              Load(10, 9, 0x110),
+                              Store(10, 20, 16),
+                              ReadCounter(10),
+                              Store(10, 20, 24),
+                              Svc(0x1e),
+                              Store(0, 20, 32),
+                              ReadCounter(10),
+                              Store(10, 20, 40),
+                              AddImmediate(1, 20, 0x100),
+                              Svc(0x1f),
+                              Store(0, 20, 48),
+                              AddImmediate(19, 1, 0),
+                              Load(10, 20, 0x1000),
+                              Store(10, 9),
+                              Load(10, 20, 0x1008),
+                              Store(10, 9, 8),
+                              AddImmediate(0, 19, 0),
+                              Svc(0x21),
+                              Store(0, 20, 56),
+                              Load(10, 9, 8),
+                              Store(10, 20, 64),
+                              AddImmediate(0, 20, 0),
+                              AddImmediate(0, 0, 0x800),
+                              AddImmediate(0, 0, 0x800),
+                              Movz(1, 0x1000),
+                              AddImmediate(2, 19, 0),
+                              Svc(0x22),
+                              Store(0, 20, 72),
+                              Svc(7),
+                              Brk(1)};
+    Program program{code};
+    auto& memory = program.process->Memory();
+    REQUIRE(memory.Write(kData + 0x100, "sm:"));
+    REQUIRE(memory.Write(kData + 0x1000, std::array<u32, 4>{17, 2, 0x003a6d73, 0}));
+    std::weak_ptr weak = program.registry;
+    program.registry.reset();
+    REQUIRE_FALSE(weak.expired());
+    program.Run();
+    REQUIRE_FALSE(program.guest->Fault());
+    CHECK(program.Read(0) != 0);
+    CHECK(program.Read(0) == program.Read(16));
+    CHECK(memory.Query(program.Read(8)).type == MemoryType::ThreadLocal);
+    CHECK(program.Read(24) > 0);
+    CHECK(program.Read(24) <= program.Read(32));
+    CHECK(program.Read(32) <= program.Read(40));
+    CHECK(program.Read(48) == 0);
+    CHECK(program.Read(56) == 0);
+    CHECK(program.Read(64) >> 32 != 0);
+    CHECK(program.Read(72) == 0);
+    CHECK(program.Read(0x1008) >> 32 != 0);
+    CHECK(program.Read(0x1008) != program.Read(64));
+    program.guest.reset();
+    CHECK(weak.expired());
+}
+
+TEST_CASE("Recompiled A64 maps a read-only shared section, reads it, then unmaps it") {
+    constexpr std::array code{AddImmediate(0, 19, 0),
+                              AddImmediate(1, 21, 0),
+                              AddImmediate(2, 22, 0),
+                              Movz(3, 1),
+                              Svc(0x13),
+                              Store(0, 20),
+                              Load(10, 21),
+                              Store(10, 20, 8),
+                              AddImmediate(0, 19, 0),
+                              AddImmediate(1, 21, 0),
+                              AddImmediate(2, 22, 0),
+                              Svc(0x14),
+                              Store(0, 20, 16),
+                              Svc(7)};
+    Program program{code};
+    auto shared = memory::CreateShared(kSize, MemoryPermission::Read);
+    REQUIRE(shared);
+    shared->Bytes()[0] = 42;
+    program.initial.x[19] = program.process->Handles().Add(shared).value().value;
+    program.initial.x[21] = kShared;
+    program.initial.x[22] = kSize;
+    program.Run();
+    REQUIRE_FALSE(program.guest->Fault());
+    CHECK(program.Read(0) == 0);
+    CHECK(program.Read(8) == 42);
+    CHECK(program.Read(16) == 0);
+    CHECK(program.process->Memory().Query(kShared).type == MemoryType::Free);
+}
+
+TEST_CASE("A64 creates, starts and waits for a higher priority guest thread on the same core") {
+    constexpr std::array code{AddImmediate(1, 19, 0),
+                              AddImmediate(2, 20, 0),
+                              AddImmediate(3, 20, 0x800),
+                              Movz(4, 40),
+                              Movz(5, 0),
+                              Svc(8),
+                              Store(0, 20),
+                              Store(1, 20, 8),
+                              AddImmediate(0, 1, 0),
+                              Svc(9),
+                              Store(0, 20, 16),
+                              AddImmediate(1, 20, 8),
+                              Movz(2, 1),
+                              SubImmediate(3, 2, 2),
+                              Svc(0x18),
+                              Store(0, 20, 24),
+                              Svc(7),
+                              kReadTls,
+                              Store(9, 0, 32),
+                              Load(10, 9, 0x110),
+                              Store(10, 0, 40),
+                              Svc(10),
+                              Brk(2)};
+    Program program{code};
+    program.initial.x[19] = kCode + 17 * 4;
+    program.Run();
+    REQUIRE_FALSE(program.guest->Fault());
+    CHECK(program.Read(0) == 0);
+    CHECK(program.Read(8) != 0);
+    CHECK(program.Read(16) == 0);
+    CHECK(program.Read(24) == 0);
+    CHECK(program.Read(32) != 0);
+    CHECK(program.Read(40) == program.Read(8));
+}
+
+TEST_CASE("Direct launch refuses checked-only or A32 and never widens a partial host page") {
+    constexpr std::array code{AddImmediate(0, 20, 0), Movz(1, 4096), Movz(2, 1), Svc(2),
+                              Store(0, 20),           Svc(7)};
+    Program checked{code, {.minimum_host_page = 16384}};
+    CHECK(checked.guest->Start(checked.initial) == kInvalidState);
+    Program a32{code, {.direct_cpu = true}, false};
+    CHECK(a32.guest->Start(a32.initial) == kInvalidState);
+    Program large{code, {.minimum_host_page = 16384, .direct_cpu = true}};
+    large.Run();
+    REQUIRE_FALSE(large.guest->Fault());
+    CHECK(large.Read(0) == kInvalidMemoryRegion.raw);
+    CHECK(large.process->Memory().Query(kData).permission == MemoryPermission::ReadWrite);
+}
+
+TEST_CASE("A second core polls while the caller edits permissions, then exits on process stop") {
+    constexpr std::array code{Svc(0x45),
+                              Store(1, 20),
+                              Store(2, 20, 8),
+                              AddImmediate(1, 19, 0),
+                              AddImmediate(2, 20, 0),
+                              AddImmediate(3, 20, 0x800),
+                              Movz(4, 44),
+                              Movz(5, 1),
+                              Svc(8),
+                              AddImmediate(0, 1, 0),
+                              Svc(9),
+                              Movz(2, 1),
+                              AddImmediate(1, 20, 8),
+                              AddImmediate(3, 23, 0),
+                              Svc(0x18),
+                              Store(0, 20, 16),
+                              AddImmediate(0, 21, 0),
+                              AddImmediate(1, 22, 0),
+                              Movz(2, 1),
+                              Svc(2),
+                              Store(0, 20, 24),
+                              Svc(7),
+                              Load(0, 0),
+                              Svc(0x11),
+                              AddImmediate(0, 0, 1),
+                              Branch(-1)};
+    Program program{code};
+    auto& memory = dynamic_cast<memory::Arena&>(program.process->Memory());
+    REQUIRE(memory.Map(kShared, kSize, MemoryType::CodeData, MemoryPermission::ReadWrite).Ok());
+    program.initial.x[19] = kCode + 22 * 4;
+    program.initial.x[21] = kShared;
+    program.initial.x[22] = kSize;
+    program.initial.x[23] = 5'000'000'000;
+    program.Run();
+    REQUIRE_FALSE(program.guest->Fault());
+    CHECK(program.Read(16) == 0);
+    CHECK(program.Read(24) == 0);
+    CHECK(memory.Query(kShared).permission == MemoryPermission::Read);
+}
+
+TEST_CASE("An owner stop interrupts an infinite guest wait and joins exactly once") {
+    constexpr std::array code{Movz(0, 0), Movz(1, 0), Movz(2, 0), SubImmediate(3, 2, 1), Svc(0x18), Brk(9)};
+    Program program{code};
+    REQUIRE(program.guest->Start(program.initial).Ok());
+    CHECK_FALSE(program.guest->Wait(Clock::now() + 10ms));
+    program.guest->Stop();
+    REQUIRE(program.guest->Wait(Clock::now() + 2s));
+    program.guest->Join();
+    CHECK_FALSE(program.guest->Fault());
+    CHECK(program.process->Handles().Count() == 0);
+    CHECK(program.process->Limits().Current(LimitableResource::Threads) == 0);
+}
+
+} // namespace
+} // namespace lichii::os::svc
