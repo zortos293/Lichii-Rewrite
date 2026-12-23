@@ -120,6 +120,31 @@ TEST_CASE("A32 render enables retain the full report address and charge the driv
     CHECK(condition.address == 0x89abcdef12345670);
 }
 
+TEST_CASE("A32 immediate rendering policies consume no command or control bytes", "[policy]") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("SetTiledCacheTileSize", 16, 16384);
+    for (u32 action = 1; action <= 6; ++action) {
+        f.Cmd("SetTiledCacheAction", action);
+    }
+    for (u32 format = 0; format < 6; ++format) {
+        f.Cmd("SetColorReductionThresholds", format, 0, 255);
+    }
+    for (u32 on : {1u, 0u}) {
+        f.Cmd("OverrideSubtileSize", on, on ? 8 : 0);
+        f.Cmd("SetColorReductionEnable", on);
+        f.Cmd("SetZCullZF32CompressionEnable", on);
+    }
+    f.Cmd("SetStencilCullCriteria", 1, 255, 0);
+    f.Counts(0, 16);
+    const auto commands = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(commands);
+    CHECK(commands->empty());
+    f.Counts(0, 24);
+    CHECK(f.requests.empty());
+}
+
 TEST_CASE("Array binds account for ranges, handles and zero counts without reading empty arrays") {
     Fixture<> f;
     f.Init();
