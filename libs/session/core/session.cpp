@@ -1,0 +1,268 @@
+#include "session/core/session.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <cstdlib>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+#include "session/core/fake.hpp"
+
+namespace lichii::session {
+namespace {
+
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+
+class Session {
+public:
+    Session(LxHost host, Pulse pulse) : host_{host}, pulse_{pulse} {}
+
+    ~Session() {
+        std::lock_guard lock{mutex_};
+        closing_ = true;
+        StopGame();
+        changed_.notify_one();
+    }
+
+    LxStatus Send(ToEmulator message) {
+        std::lock_guard lock{mutex_};
+        if (closing_ || state_ == SessionState::Ended || state_ == SessionState::Stopping ||
+            fault_ != Fault::None) {
+            return LX_REFUSED;
+        }
+        const bool accepted = std::visit([&](auto& command) { return Apply(command); }, message);
+        changed_.notify_one();
+        return accepted ? LX_OK : LX_REFUSED;
+    }
+
+private:
+    enum class Fault { None, Crash, Hang };
+
+    void Transition(SessionState next) {
+        state_ = next;
+        events_.emplace_back(State{state_});
+    }
+
+    bool Apply(Boot& boot) {
+        if (state_ != SessionState::Idle) {
+            return false;
+        }
+        boot_ = std::move(boot);
+        Transition(SessionState::Loading);
+        events_.emplace_back(Progress{ProgressStage::Loading, 0, 1});
+        return true;
+    }
+
+    bool Apply(Pause) {
+        if (state_ != SessionState::Running) {
+            return false;
+        }
+        Transition(SessionState::Paused);
+        return true;
+    }
+
+    bool Apply(Resume) {
+        if (state_ != SessionState::Paused) {
+            return false;
+        }
+        Transition(SessionState::Running);
+        return true;
+    }
+
+    bool Apply(Stop) { return StopGame(); }
+
+    bool StopGame() {
+        if (state_ == SessionState::Idle || state_ == SessionState::Stopping ||
+            state_ == SessionState::Ended) {
+            return false;
+        }
+        Transition(SessionState::Stopping);
+        return true;
+    }
+
+    bool Apply(const SetSetting& setting) { return state_ != SessionState::Loading && core_.Set(setting); }
+
+    bool Apply(const SetSurface& surface) {
+        if (pulse_ && (surface.kind == LX_SURFACE_ANDROID || surface.kind == LX_SURFACE_METAL_LAYER)) {
+            return false;
+        }
+        surface_ = surface;
+        return true;
+    }
+
+    bool Apply(const AppletAnswer& answer) {
+        if (!awaiting_user_ || answer.id != kRequest ||
+            (!std::holds_alternative<AppletCancelled>(answer.answer) &&
+             !std::holds_alternative<UserAnswer>(answer.answer))) {
+            return false;
+        }
+        awaiting_user_ = false;
+        return true;
+    }
+
+    bool Apply(KeyInput) { return false; }
+    bool Apply(TouchInput) { return false; }
+
+    bool Apply(const DebugRequest& request) {
+        if (request.json == R"({"method":"fake.crash"})") {
+            fault_ = Fault::Crash;
+        } else if (request.json == R"({"method":"fake.hang"})") {
+            fault_ = Fault::Hang;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    void Run() {
+        auto pulse = Clock::now() + 100ms;
+        auto frame = Clock::now();
+        std::unique_lock lock{mutex_};
+        for (;;) {
+            if (fault_ == Fault::Crash) {
+                std::_Exit(86);
+            }
+            if (fault_ == Fault::Hang) {
+                changed_.wait(lock, [&] { return closing_; });
+                return;
+            }
+            if (pulse_ && Clock::now() >= pulse) {
+                lock.unlock();
+                pulse_(host_.user);
+                lock.lock();
+                pulse = Clock::now() + 100ms;
+            } else if (!events_.empty()) {
+                auto event = std::move(events_.front());
+                events_.pop_front();
+                lock.unlock();
+                const auto bytes = Encode(event).value();
+                host_.on_event(host_.user, bytes.data(), bytes.size());
+                lock.lock();
+            } else if (boot_) {
+                auto boot = std::move(*boot_);
+                boot_.reset();
+                lock.unlock();
+                auto error = core_.Load(boot);
+                lock.lock();
+                if (state_ != SessionState::Stopping) {
+                    if (error) {
+                        events_.emplace_back(std::move(*error));
+                        StopGame();
+                    } else {
+                        events_.emplace_back(Progress{ProgressStage::Loading, 1, 1});
+                        Transition(SessionState::Running);
+                        awaiting_user_ = boot.user == UserId{};
+                        if (awaiting_user_) {
+                            events_.emplace_back(AppletRequest{kRequest, UserRequest{}});
+                        }
+                    }
+                }
+            } else if (state_ == SessionState::Stopping) {
+                events_.emplace_back(core_.Snapshot());
+                Transition(SessionState::Ended);
+            } else if (closing_) {
+                return;
+            } else {
+                const bool playing = state_ == SessionState::Running && !awaiting_user_;
+                if (playing && Clock::now() >= frame) {
+                    events_.emplace_back(core_.Frame());
+                    frame = Clock::now() + 16667us;
+                } else {
+                    auto deadline = pulse_ ? pulse : Clock::time_point::max();
+                    if (playing) {
+                        deadline = std::min(deadline, frame);
+                    }
+                    if (deadline == Clock::time_point::max()) {
+                        changed_.wait(lock);
+                    } else {
+                        changed_.wait_until(lock, deadline);
+                    }
+                }
+            }
+        }
+    }
+
+    static constexpr u32 kRequest = 1;
+    LxHost host_;
+    Pulse pulse_;
+    Fake core_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    SessionState state_ = SessionState::Idle;
+    std::optional<Boot> boot_;
+    SetSurface surface_{};
+    bool awaiting_user_ = false;
+    bool closing_ = false;
+    Fault fault_ = Fault::None;
+    std::deque<ToFrontend> events_;
+    std::jthread worker_{[this] { Run(); }};
+};
+
+} // namespace
+} // namespace lichii::session
+
+struct LxSession {
+    lichii::session::Session session;
+};
+
+LxStatus lichii::session::CreateWorker(const LxHost* host, LxSession** out, Pulse pulse) {
+    if (!out) {
+        return LX_BAD_MESSAGE;
+    }
+    *out = nullptr;
+    if (!host || !host->on_event) {
+        return LX_BAD_MESSAGE;
+    }
+    if (host->api_version != LX_API_VERSION) {
+        return LX_BAD_VERSION;
+    }
+    try {
+        *out = new LxSession{{*host, pulse}};
+        return LX_OK;
+    } catch (...) {
+        return LX_REFUSED;
+    }
+}
+
+uint32_t lx_api_version() {
+    return LX_API_VERSION;
+}
+
+LxStatus lx_session_create(const LxHost* host, LxSession** out) {
+    return lichii::session::CreateWorker(host, out, nullptr);
+}
+
+LxStatus lx_session_send(LxSession* session, const uint8_t* message, size_t size) {
+    using namespace lichii::session;
+    if (!session || !message) {
+        return LX_BAD_MESSAGE;
+    }
+    try {
+        auto decoded = DecodeToEmulator({message, size});
+        if (!decoded) {
+            return decoded.error() == MessageError::WrongVersion ? LX_BAD_VERSION : LX_BAD_MESSAGE;
+        }
+        return session->session.Send(std::move(*decoded));
+    } catch (...) {
+        return LX_REFUSED;
+    }
+}
+
+LxStatus lx_session_set_surface(LxSession* session, const LxSurface* surface) {
+    if (!session || !surface) {
+        return LX_BAD_MESSAGE;
+    }
+    using namespace lichii::session;
+    const SetSurface command{surface->kind, surface->width, surface->height, surface->scale, surface->handle};
+    if (!command.IsValid() || !std::isfinite(surface->scale)) {
+        return LX_BAD_MESSAGE;
+    }
+    return session->session.Send(command);
+}
+
+void lx_session_destroy(LxSession* session) {
+    delete session;
+}
