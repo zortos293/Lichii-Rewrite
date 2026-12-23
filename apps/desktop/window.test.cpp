@@ -203,6 +203,32 @@ private slots:
         QCOMPARE(ui.Recorded("audio.output_device"), "\"Speakers \\\"B\\\"\"");
     }
 
+    void CloseWaitsForSave() {
+        Preview ui;
+        QVERIFY(ui.Open());
+        ui.Click("globalSettings");
+        auto* panel = ui.Item("preferences");
+        QTRY_VERIFY(panel->isVisible() && !panel->property("saving").toBool());
+        ui.Item("settingsFilter")->setProperty("text", "audio.volume");
+        auto* value = ui.Item("value");
+        QTRY_COMPARE(value->property("text").toString(), "100");
+        value->setProperty("text", "201");
+        QVERIFY(QMetaObject::invokeMethod(ui.Item("save"), "clicked"));
+        QVERIFY(panel->property("saving").toBool());
+        QVERIFY(!ui.window->close());
+        QTRY_VERIFY(!panel->property("error").toString().isEmpty());
+        QVERIFY(ui.window->isVisible());
+        value->setProperty("text", "73");
+        QVERIFY(QMetaObject::invokeMethod(ui.Item("save"), "clicked"));
+        QVERIFY(!ui.window->close());
+        QTRY_VERIFY(!ui.window->isVisible());
+        QVERIFY(ui.Open());
+        ui.Click("globalSettings");
+        QTRY_VERIFY(!ui.Item("preferences")->property("saving").toBool());
+        ui.Item("settingsFilter")->setProperty("text", "audio.volume");
+        QTRY_COMPARE(ui.Item("value")->property("text").toString(), "73");
+    }
+
     void SurvivesFailure_data() {
         QTest::addColumn<QString>("fault");
         QTest::addColumn<QString>("expected");

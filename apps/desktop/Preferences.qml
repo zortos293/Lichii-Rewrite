@@ -52,7 +52,6 @@ RowLayout {
         function onConfigured(rows, error) {
             const index = list.currentIndex
             const saved = panel.rows.length > 0
-            panel.saving = false
             if (!error) {
                 panel.rows = rows
                 list.currentIndex = Math.max(0, index)
@@ -60,6 +59,7 @@ RowLayout {
                     panel.feedback = "Saved"
             }
             panel.error = error
+            panel.saving = false
         }
     }
 

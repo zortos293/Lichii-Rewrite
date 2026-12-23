@@ -23,7 +23,7 @@ Window {
     property var games: []
     property string scanError: ""
     property bool scanning: false
-    property bool closingAfterStop: false
+    property bool closePending: false
     readonly property bool busy: phase !== "idle"
     readonly property bool compact: width < 940 || height < 620
     readonly property int gap: compact ? 16 : 28
@@ -60,9 +60,9 @@ Window {
     }
 
     onClosing: close => {
-        if (busy) {
+        if (busy || preferences.saving) {
             close.accepted = false
-            closingAfterStop = true
+            closePending = true
             stop()
         }
     }
@@ -90,7 +90,7 @@ Window {
             window.recorded = recorded
             const count = Object.keys(recorded).length
             window.status = count ? `Stopped  ·  ${count} override${count === 1 ? "" : "s"} recorded` : "Test stopped"
-            if (window.closingAfterStop)
+            if (window.closePending && !preferences.saving)
                 window.close()
             else if (!preferences.visible)
                 library.forceActiveFocus()
@@ -202,6 +202,14 @@ Window {
             gap: window.gap
             Layout.fillWidth: true
             Layout.fillHeight: true
+            onSavingChanged: {
+                if (window.closePending && !saving) {
+                    if (error)
+                        window.closePending = false
+                    else if (!window.busy)
+                        window.close()
+                }
+            }
             onVisibleChanged: {
                 if (!visible)
                     library.forceActiveFocus()
