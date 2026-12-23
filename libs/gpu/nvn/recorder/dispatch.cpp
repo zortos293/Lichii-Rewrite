@@ -156,6 +156,10 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidHandle);
         }
     } else if constexpr (fn == CommandBufferInitialize) {
+        if (const auto it = buffers_.find(args.cb.address);
+            it != buffers_.end() && it->second.open && it->second.open->refill) {
+            return std::unexpected(Error::InvalidState);
+        }
         const BufferObject object{next_id_++, args.d.address, 0};
         if (!memory_.Write(args.cb.address, object)) {
             return std::unexpected(Error::InvalidMemory);
@@ -175,6 +179,10 @@ Result Recorder::Execute(const Binding& args) {
             return std::unexpected(Error::InvalidObject);
         }
         auto& buffer = it->second;
+        if (buffer.open && buffer.open->refill && fn != CommandBufferAddCommandMemory &&
+            fn != CommandBufferAddControlMemory) {
+            return std::unexpected(Error::InvalidState);
+        }
         if (refilling_ && buffer.address != *refilling_) {
             return std::unexpected(Error::InvalidState);
         }
@@ -190,13 +198,17 @@ Result Recorder::Execute(const Binding& args) {
         } else if constexpr (fn == CommandBufferAddControlMemory) {
             return AddControl(buffer, {args.memory.address, args.size});
         } else if constexpr (fn == CommandBufferSetMemoryCallback) {
-            if (args.fn.address && !refill_) {
+            if (const auto* host = std::get_if<Refill>(&refill_); args.fn.address && host && !*host) {
                 Unimplemented(kNames[static_cast<u16>(fn)]);
                 return std::unexpected(Error::Unsupported);
             }
             buffer.callback = args.fn.address;
         } else if constexpr (fn == CommandBufferSetMemoryCallbackData) {
             buffer.data = args.data.address;
+        } else if constexpr (fn == CommandBufferGetMemoryCallback) {
+            return buffer.callback;
+        } else if constexpr (fn == CommandBufferGetMemoryCallbackData) {
+            return buffer.data;
         } else if constexpr (fn == CommandBufferSetCommandMemoryCallbackEnabled) {
             buffer.command.callback = args.on;
         } else if constexpr (fn == CommandBufferSetControlMemoryCallbackEnabled) {
@@ -223,7 +235,7 @@ Result Recorder::Execute(const Binding& args) {
             }
             buffer.open.emplace();
             Control(buffer, 0x10);
-            buffer.open->started = true;
+            buffer.open->started = !buffer.open->refill;
         } else if (!buffer.open) {
             return std::unexpected(Error::InvalidState);
         } else if constexpr (fn == CommandBufferEndRecording) {
@@ -607,6 +619,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferGetControlMemoryUsed{}, a64::CommandBufferGetControlMemoryUsed{});
     route(a32::CommandBufferSetMemoryCallback{}, a64::CommandBufferSetMemoryCallback{});
     route(a32::CommandBufferSetMemoryCallbackData{}, a64::CommandBufferSetMemoryCallbackData{});
+    route(a32::CommandBufferGetMemoryCallback{}, a64::CommandBufferGetMemoryCallback{});
+    route(a32::CommandBufferGetMemoryCallbackData{}, a64::CommandBufferGetMemoryCallbackData{});
     route(a32::CommandBufferSetCommandMemoryCallbackEnabled{},
           a64::CommandBufferSetCommandMemoryCallbackEnabled{});
     route(a32::CommandBufferSetControlMemoryCallbackEnabled{},

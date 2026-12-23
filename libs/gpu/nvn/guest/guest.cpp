@@ -171,7 +171,7 @@ std::unexpected<Error> Unsupported(Function fn) {
 
 std::span<const u32> Guest::Code() {
     static constexpr auto code = [] {
-        std::array<u32, 2 * kNames.size()> words{};
+        std::array<u32, 2 * (kNames.size() + 1)> words{};
         for (std::size_t i = 0; i < words.size(); i += 2) {
             words[i] = 0xd4000001 | (kSvc << 5);
             words[i + 1] = kRet;
@@ -185,7 +185,7 @@ Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, 
              WindowSystem* display)
     : code_base_{code_base}, api55_minor_{api55_minor}, memory_{memory},
       recorder_{memory,
-                {},
+                GuestRefill{},
                 [this](u64 address, u64 view) {
                     auto image = textures_.Surface(address, view);
                     if (image && !resources_.Address(image->value.storage.pool)) {
@@ -218,10 +218,25 @@ std::optional<Function> Guest::Trap(u64 next_pc, u32 svc) const {
         return {};
     }
     const auto offset = next_pc - code_base_ - 4;
-    if (offset % kStride || offset >= Code().size_bytes()) {
+    if (offset % kStride || offset >= kStride * kNames.size()) {
         return {};
     }
     return static_cast<Function>(offset / kStride);
+}
+
+u64 Guest::CallbackReturn() const {
+    return code_base_ + kStride * kNames.size();
+}
+
+Outcome Guest::ResumeRecording(Function fn, Frame<u64>& frame) {
+    const auto result = recorder_.ResumeRecording(frame.core[0]);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    if (fn == Function::CommandBufferEndRecording && *result) {
+        frame.core[0] = *result;
+    }
+    return {};
 }
 
 Result Guest::Lookup(u64 name) const {
