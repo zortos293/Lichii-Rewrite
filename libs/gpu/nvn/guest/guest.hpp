@@ -30,6 +30,11 @@ public:
     }
 
 private:
+    struct DeviceState {
+        u64 address{};
+        bool upper_left{};
+        bool near_zero{};
+    };
     struct Queue {
         QueueId id;
         std::optional<Submission> tail{};
@@ -55,7 +60,7 @@ private:
     MappedResources resources_;
     Textures textures_{memory_};
     Replay replay_;
-    u64 device_{};
+    DeviceState device_{};
     u32 next_queue_{1};
     u64 next_sync_{1};
     std::unordered_map<u64, Queue> queues_;
