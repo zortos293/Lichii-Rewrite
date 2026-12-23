@@ -86,6 +86,7 @@ public:
     bool Pause(Deadline deadline);
     void Resume();
     void Stop();
+    void Reap();
     void Join();
     Placement Inspect(GuestThread& thread);
     Result SetAffinity(GuestThread& thread, i32 ideal, u64 mask);
@@ -111,7 +112,6 @@ private:
     GuestThread* Best(unsigned core, bool migrate) const;
     std::optional<unsigned> Idle(u64 mask) const;
     void Await(GuestThread& thread, std::unique_lock<std::mutex>& lock);
-    void Reap();
 
     const Scheduling options_;
     mutable std::mutex mutex_;
