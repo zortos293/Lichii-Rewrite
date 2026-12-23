@@ -26,8 +26,10 @@ struct SetRenderTargets {
     Pinned<ImageView> color;
     std::optional<Pinned<ImageView>> depth{};
 };
+enum class DiscardTarget { Color, DepthStencil };
 struct SetViewport {
-    Rect rect;
+    f32 x, y, width, height;
+    bool plural{};
 };
 struct SetScissor {
     Rect rect;
@@ -234,7 +236,7 @@ struct Call {
 using Command =
     std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
                  BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
-                 UpdateUniform, Call, SetRenderTargets, SetViewport, SetScissor, ClearColorF,
+                 UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor, ClearColorF,
                  SetCopyRowStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture, SyncCommand,
                  EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample, BindPolygon,
                  BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers, SetDescriptorPool,

@@ -3,6 +3,7 @@
 // Ported from nxnative (MIT), Copyright (c) 2026 seedds: dm/gfx/nvn/hle_nvn.c
 #include "gpu/nvn/recorder/recorder.hpp"
 
+#include <cmath>
 #include <limits>
 
 #include "base/unimplemented.hpp"
@@ -421,15 +422,49 @@ Result Recorder::Execute(const Binding& args) {
                 targets.depth = std::move(*depth);
             }
             return Append(buffer, std::move(targets));
+        } else if constexpr (fn == CommandBufferDiscardColor) {
+            if (args.index != 0) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, DiscardTarget::Color);
+        } else if constexpr (fn == CommandBufferDiscardDepthStencil) {
+            return Append(buffer, DiscardTarget::DepthStencil);
+        } else if constexpr (fn == CommandBufferSetViewports || fn == CommandBufferSetScissors) {
+            if (args.first != 0 || args.n != 1) {
+                return Unsupported(fn);
+            }
+            if constexpr (fn == CommandBufferSetViewports) {
+                const auto bounds = memory_.Read<std::array<f32, 4>>(args.v.address);
+                if (!bounds) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                const auto [x, y, w, h] = *bounds;
+                if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
+                    w <= 0 || h <= 0) {
+                    return Unsupported(fn);
+                }
+                return Append(buffer, SetViewport{x, y, w, h, true});
+            } else {
+                const auto bounds = memory_.Read<std::array<i32, 4>>(args.rects.address);
+                if (!bounds) {
+                    return std::unexpected(Error::InvalidMemory);
+                }
+                const auto [x, y, w, h] = *bounds;
+                if (w < 0 || h < 0) {
+                    return Unsupported(fn);
+                }
+                return Append(buffer, SetScissor{{x, y, static_cast<u32>(w), static_cast<u32>(h)}});
+            }
         } else if constexpr (fn == CommandBufferSetViewport || fn == CommandBufferSetScissor) {
             if (args.w < 0 || args.h < 0) {
                 return Unsupported(fn);
             }
-            const Rect rect{args.x, args.y, static_cast<u32>(args.w), static_cast<u32>(args.h)};
             if constexpr (fn == CommandBufferSetViewport) {
-                return Append(buffer, SetViewport{rect});
+                return Append(buffer, SetViewport{static_cast<f32>(args.x), static_cast<f32>(args.y),
+                                                  static_cast<f32>(args.w), static_cast<f32>(args.h)});
             } else {
-                return Append(buffer, SetScissor{rect});
+                return Append(
+                    buffer, SetScissor{{args.x, args.y, static_cast<u32>(args.w), static_cast<u32>(args.h)}});
             }
         } else if constexpr (fn == CommandBufferClearColor) {
             if (args.index != 0 || args.mask != 0xf) {
@@ -672,6 +707,10 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferFenceSync{}, a64::CommandBufferFenceSync{});
     route(a32::CommandBufferWaitSync{}, a64::CommandBufferWaitSync{});
     route(a32::CommandBufferSetRenderTargets{}, a64::CommandBufferSetRenderTargets{});
+    route(a32::CommandBufferDiscardColor{}, a64::CommandBufferDiscardColor{});
+    route(a32::CommandBufferDiscardDepthStencil{}, a64::CommandBufferDiscardDepthStencil{});
+    route(a32::CommandBufferSetViewports{}, a64::CommandBufferSetViewports{});
+    route(a32::CommandBufferSetScissors{}, a64::CommandBufferSetScissors{});
     route(a32::CommandBufferSetViewport{}, a64::CommandBufferSetViewport{});
     route(a32::CommandBufferSetScissor{}, a64::CommandBufferSetScissor{});
     route(a32::CommandBufferClearColor{}, a64::CommandBufferClearColor{});
