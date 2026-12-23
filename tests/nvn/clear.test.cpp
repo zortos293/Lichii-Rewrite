@@ -943,6 +943,7 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith Grow refills an interrupted
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
     Target(kFirst);
+    m.Call("nvnCommandBufferResetCounter", {kCommand, 1});
     for (u32 i = 0; i < 256; ++i) {
         m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
     }
@@ -954,12 +955,14 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "Amberlith Grow refills an interrupted
     CHECK(m.Call("nvnCommandBufferGetCommandMemorySize", {kCommand}) == 0xe000);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 288);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryFree", {kCommand}) == 0xe000 - 288);
+    m.Call("nvnCommandBufferReportCounter", {kCommand, 1, kGpu + 0x6000});
     m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
     REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
     m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
     Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
     REQUIRE_FALSE(m.error);
     m.Call("nvnQueueFinish", {kQueue});
+    CHECK(m.arena->Read<u64>(kStorage + 0x6000) == 256 * 24);
     for (u32 y = 0; y < 6; ++y) {
         for (u32 x = 0; x < 8; ++x) {
             const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
