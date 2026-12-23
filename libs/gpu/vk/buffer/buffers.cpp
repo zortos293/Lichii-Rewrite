@@ -171,32 +171,41 @@ bool Buffers::Write(BufferRange range, std::span<const std::byte> bytes) {
     return LandWrites() && tracker_->Write(range, bytes);
 }
 
-bool Buffers::Copy(BufferRange source, BufferRange destination) try {
-    if (!LandWrites() || source.size != destination.size || tracker_->View(destination).empty()) {
-        return false;
+VkBuffer Buffers::Upload(BufferRange source) {
+    const auto input = View(source);
+    if (input.empty()) {
+        return VK_NULL_HANDLE;
     }
-    const auto input = tracker_->View(source);
-    if (input.empty() ||
+    auto& src = *pools_.at(source.pool);
+    if (src.uploaded != source) {
+        std::memcpy(src.bytes + source.offset, input.data(), source.size);
+        Check(device_.Api().vkFlushMappedMemoryRanges(device_.Handle(), 1, &src.memory),
+              "flush buffer writes");
+        src.uploaded = source;
+    }
+    return src.buffer;
+}
+
+bool Buffers::Copy(BufferRange source, BufferRange destination) try {
+    if (source.size != destination.size || View(destination).empty() ||
         (source.pool == destination.pool && source.offset < destination.offset + destination.size &&
          destination.offset < source.offset + source.size)) {
         return false;
     }
-    auto& src = *pools_.at(source.pool);
+    const auto src = Upload(source);
+    if (!src) {
+        return false;
+    }
     auto& dst = *pools_.at(destination.pool);
     const auto& api = device_.Api();
     const auto handle = device_.Handle();
-    if (src.uploaded != source) {
-        std::memcpy(src.bytes + source.offset, input.data(), source.size);
-        Check(api.vkFlushMappedMemoryRanges(handle, 1, &src.memory), "flush buffer writes");
-        src.uploaded = source;
-    }
     Check(api.vkResetCommandPool(handle, commands_, 0), "reset buffer commands");
     VkCommandBufferBeginInfo begin{};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     Check(api.vkBeginCommandBuffer(command_, &begin), "begin buffer commands");
     const VkBufferCopy copy{source.offset, destination.offset, source.size};
-    api.vkCmdCopyBuffer(command_, src.buffer, dst.buffer, 1, &copy);
+    api.vkCmdCopyBuffer(command_, src, dst.buffer, 1, &copy);
     VkMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
