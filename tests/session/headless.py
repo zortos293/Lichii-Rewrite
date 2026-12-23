@@ -23,6 +23,10 @@ for mode in ([], ["--in-process"]):
     assert report["settings"] == 1
     assert report["cancelled_applets"] == 1
     assert report["core"] == "fake"
+    failed_write = subprocess.run([*sys.argv[1:], *mode, "--result", ".", "fake input.bin"],
+                                  timeout=15, stdout=subprocess.PIPE, text=True)
+    assert failed_write.returncode == 1, failed_write
+    assert json.loads(failed_write.stdout)["exit_code"] == failed_write.returncode, failed_write
     assert run(1, *mode, "no-such-file")["frames"] == 0
     assert run(4, *mode, "--timeout-ms", "1500", "--fake-hang", "fake input.bin")["frames"] >= 1
 

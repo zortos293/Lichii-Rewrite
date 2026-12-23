@@ -97,6 +97,13 @@ struct Result {
     u32 cancelled = 0;
     std::optional<SessionSnapshot> snapshot;
     u32 child_code = 0;
+
+    std::string Json(int code) const {
+        return std::format(
+            R"({{"core":"fake","exit_code":{},"child_code":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
+            code, child_code, frames, cancelled, snapshot ? snapshot->settings.size() : 0,
+            snapshot ? snapshot->played_ms : 0);
+    }
 };
 
 int Run(const Options& options, Result& result) {
@@ -199,22 +206,17 @@ int Main(std::span<char*> args) {
         }
     }
     Result result;
-    const int code = Run(*options, result);
-    const auto json = std::format(
-        R"({{"core":"fake","exit_code":{},"child_code":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
-        code, result.child_code, result.frames, result.cancelled,
-        result.snapshot ? result.snapshot->settings.size() : 0,
-        result.snapshot ? result.snapshot->played_ms : 0);
-    std::println("{}", json);
+    int code = Run(*options, result);
     if (!options->result.empty()) {
         std::ofstream stream{options->result};
-        stream << json << '\n';
+        stream << result.Json(code) << '\n';
         stream.close();
         if (!stream) {
             std::println(stderr, "Could not write the result file");
-            return 1;
+            code = 1;
         }
     }
+    std::println("{}", result.Json(code));
     return code;
 }
 
