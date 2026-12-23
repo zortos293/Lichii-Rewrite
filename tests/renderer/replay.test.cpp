@@ -210,6 +210,20 @@ TEST_CASE("An unsupported recorded clear cannot signal a completed fence") {
     CHECK(f.gpu->Failure()->result == VK_ERROR_FEATURE_NOT_PRESENT);
 }
 
+TEST_CASE("Partial stencil clears cannot overwrite packed depth or unmasked bits") {
+    Fixture f;
+    REQUIRE(f.arena->Write<u32>(kBase + kTarget, 0x123456ab));
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1, 0xff, 0x30}, {1.f}});
+    const auto sent = f.Send({.depth = f.Image(Format::D24UnormS8Uint)});
+    REQUIRE(f.replay->Pump() == 1);
+    CHECK_FALSE(f.gpu->NextCompletion());
+    CHECK_FALSE(f.replay->Finished(sent));
+    REQUIRE(f.gpu->Failure());
+    CHECK(f.gpu->Failure()->result == VK_ERROR_FEATURE_NOT_PRESENT);
+    CHECK(f.arena->Read<u32>(kBase + kTarget) == 0x123456ab);
+}
+
 TEST_CASE("A scissored D32Float clear must cover the full attachment") {
     Fixture f;
     Rect scissor{0, 0, kWidth, kHeight};
@@ -789,6 +803,9 @@ TEST_CASE("The depth bounds fallback rejects writes, stencil and multisampling")
     }
     SECTION("stencil") {
         state.depth_stencil.stencil_test = true;
+    }
+    SECTION("a guest stencil plane cannot store the private bounds mask") {
+        state.depth->format = Format::D24UnormS8Uint;
     }
     SECTION("multiple samples") {
         state.depth->samples = 4;
