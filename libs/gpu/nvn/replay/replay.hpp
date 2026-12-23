@@ -19,6 +19,7 @@ public:
     virtual bool IsVirtual(u64, u64) const { return false; }
     virtual bool ValidTextureHandle(u64 handle) const { return (handle >> 32) == 0; }
     virtual std::optional<Pinned<SampledImage>> Texture(u64 handle, const DescriptorPools& pools) = 0;
+    virtual std::optional<NullSampledImage> UnboundTexture(const DescriptorPools&) { return {}; }
     virtual std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) = 0;
     virtual u64 Generation(BufferRange range) = 0;
     virtual void Written(BufferRange range) = 0;

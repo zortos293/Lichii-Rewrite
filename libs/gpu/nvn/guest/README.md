@@ -158,8 +158,8 @@ The translator reports one set per stage. Uniform banks 3 through 17 map to
 [guest slots 0 through 14](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1190-L1200).
 Bank 2 supplies the driver table. Single 2D sampled images use combined handles
 at byte `32 + 8 * slot` in that bank. Arrays, shadow or multisample reads,
-separate samplers, storage and auxiliary resources fail the bind. A missing
-handle or short uniform fails the submission at the draw that needs it.
+separate samplers, storage and auxiliary resources fail the bind. A short
+uniform or invalid bound handle fails the submission at the draw that needs it.
 
 The recorder saves IDs, not pointers into the program. Replacement, finalization
 or closing a separate shader pool cannot change an earlier bind. A null program
@@ -207,6 +207,14 @@ registration change can redirect a later draw without changing an earlier submis
 The resolver checks the backing ID and compares all 32 guest bytes with the last
 registration at that offset. It does not decode arbitrary writes. The batch pins both
 descriptor ranges and image storage until completion.
+
+An absent texture binding leaves its [driver word](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L1849-L1854)
+at zero. Only translated graphics draws can resolve it to `NullSampledImage`.
+Both pools must be live. Texture descriptor zero must have no registration
+and all 32 bytes must read as zero. Sampler zero must still be the current
+pool's reserved sampler, with its registered bytes intact. The draw snapshots
+that sampler by value for the [zero texture](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/texture.c#L4523-L4585).
+An explicit bind, even of handle zero, always takes the ordinary resolver.
 
 The sampled binding carries a sampler ID and a copy of its filters, address modes,
 LOD limits, bias and float border color. Unsupported views, compare sampling,

@@ -142,7 +142,7 @@ Result Guest::InitializeDescriptors(DescriptorPool::Kind kind, u64 address, u64 
         for (u32 i = 0; i < 2; ++i) {
             reserved.anisotropy = static_cast<f32>(i + 1);
             if (!resources_.Register(pool->id, header.offset + i * sizeof(DescriptorWords),
-                                     EncodeSampler(reserved), Describe(reserved))) {
+                                     EncodeSampler(reserved), Describe(reserved), header.serial)) {
                 return std::unexpected(Error::InvalidMemory);
             }
         }
