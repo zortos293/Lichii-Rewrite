@@ -312,7 +312,8 @@ CodeMemory::~CodeMemory() {
 void Tables::ReapClosed() {
     std::erase_if(code, [&](const auto& pair) {
         const auto& [source, entry] = pair;
-        if (!entry.closing ||
+        const Region src{source, entry.section->Bytes().size()};
+        if (!entry.closing || Pinned(src) ||
             std::ranges::any_of(entry.views, [&](Region r) { return r.size && Pinned(r); })) {
             return false;
         }
@@ -322,7 +323,6 @@ void Tables::ReapClosed() {
             }
         }
         const auto bytes = entry.section->Bytes();
-        const Region src{source, bytes.size()};
         Change change{options.observer, {src}};
         LICHII_ASSERT(Protect(src, Permission::ReadWrite));
         std::memcpy(vm.Base() + source, bytes.data(), bytes.size());

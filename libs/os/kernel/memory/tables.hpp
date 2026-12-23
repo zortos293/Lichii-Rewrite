@@ -72,7 +72,7 @@ public:
     void Discard(Region r);
     bool Protect(Region r, Permission permission);
     void Invalidate(Region r) const;
-    Result Allocate(Region r, Block block);
+    Result Allocate(Region r, Block block, std::span<const u8> initial = {});
     Result Physical(Region r, bool map);
     Result View(Region dst, Region src, bool code, bool map);
     Result Attach(Region r, Ref<Section> section, Type type, Permission permission, Kind kind);

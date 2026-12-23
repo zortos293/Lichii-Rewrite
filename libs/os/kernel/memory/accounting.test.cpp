@@ -146,6 +146,24 @@ TEST_CASE("Failed physical growth rolls back earlier holes but not existing page
     }
 }
 
+TEST_CASE("A measured host budget trims only extra memory above the console pool") {
+    CHECK(FitBudget(3000 * kMiB, 300 * kMiB) == 2600 * kMiB);
+    CHECK(FitBudget(8000 * kMiB, 1000 * kMiB) == 7744 * kMiB);
+    CHECK(FitBudget(100 * kMiB, 100 * kMiB) == kGiB);
+    auto arena = Arena::Create(39, {.memory_gb = 8, .fit_budget = FitBudget(5000 * kMiB, 300 * kMiB)});
+    REQUIRE(arena);
+    Load(*arena);
+    CHECK(arena->Accounting().total == 4600 * kMiB);
+    CHECK(arena->SetHeapSize(4546 * kMiB) == kLimitReached);
+    CHECK(arena->SetHeapSize(4544 * kMiB).Ok());
+    arena = Arena::Create(39, {.memory_gb = 8, .fit_budget = kGiB});
+    REQUIRE(arena);
+    CHECK(arena->Accounting().total == 3285 * kMiB);
+    arena = Arena::Create(39, {.platform = Platform::Switch2, .fit_budget = kGiB});
+    REQUIRE(arena);
+    CHECK(arena->Accounting().total == 9152 * kMiB);
+}
+
 TEST_CASE("Concurrent growth cannot spend the last 2 MiB twice") {
     auto limits = MakeRef<ResourceLimit>();
     REQUIRE(limits->SetLimit(kPhysical, 4 * kMiB));

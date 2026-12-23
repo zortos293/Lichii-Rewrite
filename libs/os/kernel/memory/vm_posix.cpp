@@ -49,19 +49,17 @@ void Vm::Discard(Region range) {
     LICHII_ASSERT(Reserve(Base() + range.address, range.size) != MAP_FAILED);
 }
 
-int OpenSection();
+int OpenSection(u64 size);
 
 Section::Section(u64 size, MemoryPermission max_permission) : maximum(max_permission) {
-    const int fd = OpenSection();
+    const int fd = OpenSection(size);
     if (fd < 0) {
         return;
     }
     handle_ = fd;
-    if (ftruncate(fd, static_cast<off_t>(size)) == 0) {
-        auto* view = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (view != MAP_FAILED) {
-            bytes_ = {static_cast<u8*>(view), size};
-        }
+    auto* view = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (view != MAP_FAILED) {
+        bytes_ = {static_cast<u8*>(view), size};
     }
 }
 

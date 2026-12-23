@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <span>
 
 #include "os/kernel/types.hpp"
@@ -51,10 +53,13 @@ struct Options {
     bool alias32 = true;
     u64 system_resource = 0;
     u64 heap_max = 0;
+    std::optional<u64> fit_budget{};
     Ref<ResourceLimit> limits{};
     Observer* observer = nullptr;
     u64 minimum_host_page = kPage;
 };
+
+[[nodiscard]] u64 FitBudget(u64 available, u64 footprint);
 
 class Tables;
 class CodeMemory;
@@ -70,7 +75,8 @@ public:
     u64 HostPage() const;
     MemoryInfo Query(u64 address) const override;
 
-    Result Map(u64 address, u64 size, MemoryType type, MemoryPermission permission);
+    Result Map(u64 address, u64 size, MemoryType type, MemoryPermission permission,
+               std::span<const u8> initial = {});
     Result Unmap(u64 address, u64 size);
     Result Protect(u64 address, u64 size, MemoryPermission permission);
     Result SetAttribute(u64 address, u64 size, u32 mask, u32 value);
@@ -103,6 +109,13 @@ public:
     Pins& operator=(const Pins&) = delete;
 
     [[nodiscard]] u8* Access(u64 address, u64 size, MemoryPermission needed);
+
+    [[nodiscard]] std::optional<std::span<const std::byte>> Stack(u64 sp, u64 size) {
+        if (const auto* bytes = Access(sp, size, MemoryPermission::Read)) {
+            return std::as_bytes(std::span{bytes, size});
+        }
+        return std::nullopt;
+    }
 
     template <class T = u32>
         requires(std::same_as<T, u16> || std::same_as<T, u32> || std::same_as<T, u64>)

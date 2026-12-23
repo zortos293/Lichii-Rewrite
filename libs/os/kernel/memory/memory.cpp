@@ -20,16 +20,15 @@ u64 Pool(const Options& options) {
     if (options.platform == Platform::Switch2) {
         return 9152 * kMiB;
     }
-    switch (options.memory_gb) {
-    case 6:
-        return 4916 * kMiB;
-    case 8:
-        return 6964 * kMiB;
-    case 12:
-        return 10 * kGiB;
-    default:
-        return 3285 * kMiB;
+    u64 pool = 3285 * kMiB;
+    if (options.memory_gb >= 12) {
+        pool = 10 * kGiB;
+    } else if (options.memory_gb >= 8) {
+        pool = 6964 * kMiB;
+    } else if (options.memory_gb >= 6) {
+        pool = 4916 * kMiB;
     }
+    return std::clamp(options.fit_budget.value_or(pool), 3285 * kMiB, pool);
 }
 
 Layout MakeLayout(u64 size, const Options& options) {
@@ -41,7 +40,7 @@ Layout MakeLayout(u64 size, const Options& options) {
     if (size == 16 * kGiB) {
         return {{6 * kGiB, 4 * kGiB}, {4 * kGiB, 2 * kGiB}, {10 * kGiB, kGiB}, {11 * kGiB, kGiB}};
     }
-    const bool large = options.platform == Platform::Switch2 || options.memory_gb == 12;
+    const bool large = options.platform == Platform::Switch2 || options.memory_gb >= 12;
     const u64 heap = (large ? 12 : 8) * kGiB;
     const u64 alias = std::min(64 * kGiB, size - 7 * kGiB - heap);
     const u64 stack = 4 * kGiB + alias + heap;
@@ -69,6 +68,11 @@ bool CanProtect(const Block& b) {
 }
 
 } // namespace
+
+u64 FitBudget(u64 available, u64 footprint) {
+    const u64 reserve = std::max(256 * kMiB, 700 * kMiB - std::min(footprint, 700 * kMiB));
+    return available > reserve + kGiB ? available - reserve : kGiB;
+}
 
 Tables::Tables(u64 size, Options config)
     : vm(size), options(std::move(config)), host_page(std::max(Vm::PageSize(), options.minimum_host_page)),
@@ -295,7 +299,7 @@ void Tables::Invalidate(Region r) const {
     }
 }
 
-Result Tables::Allocate(Region r, Block block) {
+Result Tables::Allocate(Region r, Block block, std::span<const u8> initial) {
     if (!Free(r)) {
         return kInvalidCurrentMemory;
     }
@@ -306,6 +310,9 @@ Result Tables::Allocate(Region r, Block block) {
         Release(r.size);
         return kOutOfMemory;
     }
+    if (!initial.empty()) {
+        std::memcpy(vm.Base() + r.address, initial.data(), initial.size());
+    }
     if (block.permission != Permission::ReadWrite && !Protect(r, block.permission)) {
         Discard(r);
         Release(r.size);
@@ -315,11 +322,14 @@ Result Tables::Allocate(Region r, Block block) {
     return kSuccess;
 }
 
-Result Arena::Map(u64 address, u64 size, Type type, Permission permission) {
+Result Arena::Map(u64 address, u64 size, Type type, Permission permission, std::span<const u8> initial) {
     auto& t = *tables_;
     const Region r{address, size};
     if (auto result = t.Check(r); !result.Ok()) {
         return result;
+    }
+    if (initial.size() > size) {
+        return kInvalidSize;
     }
     if (type != Type::Normal && type != Type::Stack && type != Type::ThreadLocal && type != Type::Code &&
         type != Type::CodeData) {
@@ -331,7 +341,7 @@ Result Arena::Map(u64 address, u64 size, Type type, Permission permission) {
     }
     const std::scoped_lock lock{t.mutex};
     Change change{t.options.observer, {r}};
-    auto result = t.Allocate(r, {type, permission, Kind::Private});
+    auto result = t.Allocate(r, {type, permission, Kind::Private}, initial);
     return result.Ok() ? change.Done() : result;
 }
 

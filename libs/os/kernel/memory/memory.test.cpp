@@ -86,6 +86,40 @@ TEST_CASE("Pins hold checked spans and aligned words through concurrent edits") 
     CHECK(arena->Unmap(kPage, 2 * kPage).Ok());
 }
 
+TEST_CASE("The loader installs patched text with zero padding and only guest execute permission") {
+    auto arena = Arena::Create(39);
+    REQUIRE(arena);
+    const std::array<u8, 5> image{4, 3, 2, 1, 5};
+    REQUIRE(arena->Map(kGuard, kPage, T::Code, P::ReadExecute, image).Ok());
+    CHECK(arena->Read<u32>(kGuard) == 0x01020304);
+    CHECK(arena->Read<u32>(kGuard + 4) == 5);
+    CHECK(arena->Access(kGuard, kPage, P::Execute));
+    CHECK_FALSE(arena->Write<u8>(kGuard, 0));
+    CHECK(arena->Accounting().used == kPage);
+    const std::array<u8, kPage + 1> large{};
+    CHECK(arena->Map(0, kPage, T::Code, P::ReadExecute, large) == kInvalidSize);
+    CHECK(arena->Query(0).type == T::Free);
+}
+
+TEST_CASE("A checked NVN stack span stays readable across a page boundary") {
+    auto arena = Arena::Create(32);
+    REQUIRE(arena);
+    const u64 stack = arena->Regions().stack.address;
+    REQUIRE(arena->Map(stack, 2 * kPage, T::Stack, P::ReadWrite).Ok());
+    REQUIRE(arena->Write<u64>(stack + kPage - 4, 0x1234));
+    {
+        Pins pins{*arena};
+        const auto span = pins.Stack(stack + kPage - 4, 8);
+        REQUIRE(span);
+        REQUIRE(span->size() == 8);
+        CHECK(span->front() == std::byte{0x34});
+        CHECK_FALSE(pins.Stack(stack + 2 * kPage - 4, 8));
+        CHECK(pins.Stack(stack + 2 * kPage, 0)->empty());
+        CHECK(arena->Unmap(stack + kPage, kPage) == kBusy);
+    }
+    CHECK(arena->Unmap(stack, 2 * kPage).Ok());
+}
+
 TEST_CASE("One host page can hold free, writable and protected guest pages") {
     for (u64 page : {kPage, 4 * kPage, 16 * kPage}) {
         auto arena = Arena::Create(32, {.minimum_host_page = page});
