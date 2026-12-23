@@ -309,6 +309,14 @@ Result Recorder::Execute(const Binding& args) {
                 draw.count = DrawIndirect::Count{args.count, args.max, args.stride};
             }
             return Append(buffer, draw);
+        } else if constexpr (fn == CommandBufferSetRenderEnable) {
+            return Append(buffer, SetRenderEnable{args.on});
+        } else if constexpr (fn == CommandBufferSetRenderEnableConditional) {
+            const auto mode = static_cast<u32>(args.mode);
+            if (mode > 1) {
+                return Unsupported(fn);
+            }
+            return Append(buffer, SetRenderCondition{args.address, mode == 0});
         } else if constexpr (fn == CommandBufferSetPrimitiveRestart) {
             return Append(buffer, SetPrimitiveRestart{args.on ? std::optional{static_cast<u32>(args.index)}
                                                               : std::nullopt});
@@ -618,6 +626,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferMultiDrawElementsIndirectCount{},
           a64::CommandBufferMultiDrawElementsIndirectCount{});
     route(a32::CommandBufferSetPrimitiveRestart{}, a64::CommandBufferSetPrimitiveRestart{});
+    route(a32::CommandBufferSetRenderEnable{}, a64::CommandBufferSetRenderEnable{});
+    route(a32::CommandBufferSetRenderEnableConditional{}, a64::CommandBufferSetRenderEnableConditional{});
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
     route(a32::CommandBufferResetCounter{}, a64::CommandBufferResetCounter{});
