@@ -52,6 +52,7 @@ struct Error {
 
 class Store {
 public:
+    Store();
     static std::expected<Store, Error> Load(std::filesystem::path root, std::optional<u64> game = {});
     Store(Store&&) noexcept;
     Store& operator=(Store&&) noexcept;
@@ -65,7 +66,6 @@ public:
     std::expected<void, Error> Save(Source source);
 
 private:
-    Store();
     struct State;
     std::unique_ptr<State> state_;
 };

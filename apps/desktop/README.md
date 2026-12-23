@@ -1,61 +1,80 @@
 # Lichii desktop
 
-The desktop uses a **fake core** in a separate `lichii-run` process. It can test launches and
-settings, not run games. Use synthetic `.bin` files. The core checks only that the file is readable
-and nonempty. All artwork is drawn locally.
+The desktop runs plain AArch64 `.nro` homebrew in a separate `lichii-run` process.
+It does not show guest graphics. The landscape in the library is local artwork.
 
-## Try it on Linux
+## Run homebrew on Linux
 
 After [toolchain setup](../../AGENTS.md), run:
 
 ```sh
 cmake --preset linux
 cmake --build --preset linux --target lichii-desktop
-build/linux/apps/desktop/lichii-desktop
+build/linux/apps/desktop/lichii-desktop --library /path/to/homebrew
 ```
 
-The app opens a folder of generated samples. To use another folder, choose **Open folder** or
-pass `--library /path/to/fixtures`. The library lists `.bin` files directly in that folder.
+Or choose **Open folder** in the app. The library lists files directly in that folder.
+Select a file and choose **Start**. The desktop waits for the child to confirm real execution
+before it sends settings and boots the file. It never retries with a fake core. Keep `lichii-run`
+next to the desktop executable or in the build tree's sibling `run` directory.
+
+The worker reports when the guest starts, even if it presents no frames. The detail panel
+shows the name from the NACP and the start of the build ID when available. **Stop** ends a
+running guest. After a fault, **Try again** starts a new child. Closing the window requests
+a stop and waits for any settings save.
 
 | Action | Keyboard |
 | --- | --- |
 | Search the library or settings | Ctrl+F |
 | Select a file or setting | Up / Down |
-| Start a test or edit the selected setting | Enter |
+| Start the selected file or edit a setting | Enter |
 | Move between controls and activate a button | Tab / Shift+Tab, then Space |
-| Close settings, stop the test or clear the library search | Esc |
+| Close settings, stop homebrew or clear the library search | Esc |
 | Open global settings | Ctrl+, |
 | Choose a folder / refresh the library | Ctrl+O / F5 |
 
-## Check an override
+## Settings
 
-1. In **Settings**, search for `audio.volume`, enter `50` and save.
-2. Return to the library. Select a file, choose **Game settings** and save a volume of `90`.
-3. Start and stop the test. The desktop reports how many overrides the fake recorded. It does
-   not apply them or produce audio. The timing shown in the editor comes from the settings catalog.
-4. Choose **Use global** to remove the override. The editor shows `50` again.
+**Settings** changes global defaults. **Game settings** saves overrides for the selected file.
+Choose **Use global** to remove an override. The desktop keeps its existing `desktop-preview`
+store in Qt's application config directory. NROs have no selectable title ID. The first eight
+bytes of the SHA-256 digest of the absolute UTF-8 path identify the settings file, not the guest.
+Moving the file changes that key. `Boot` always sends title ID zero for an NRO.
 
-The desktop uses `settings::Store` under `desktop-preview` in Qt's application config directory.
-The preview has no title metadata. It keys each file's overrides by the first eight bytes of the
-SHA-256 digest of its absolute UTF-8 path. Moving the file changes that key. This local key is not
-a title ID: `Boot` sends zero. A real library will need the loader's title IDs instead.
+Homebrew uses `core.memory`, `audio.engine`, `audio.output_device`, `audio.volume`, `audio.muted`
+and `audio.sound` on the next launch. Memory selects a guest memory configuration, not a
+guaranteed heap size. Auto and SDL3 try the selected playback device. Null, unsupported Cubeb
+and unavailable devices leave the guest running without host output. Surround uses stereo.
+**Saved only** settings stay in the store and are not sent to the guest.
 
-## Check recovery
+## Check the public Amberlith OS suite
 
-Run the app with either `--fake-crash` or `--fake-hang`. Start a test. The first option makes
-the child exit with code 86 after the first synthetic frame. The second stops its heartbeat.
-The launcher detects the hang after about five seconds and kills the child. Choose **Try again**
-to start a fresh child without the fault. Closing the window during a test requests a stop first.
-
-`Launch`, `Send`, `Poll` and `Close` run on a worker thread. The launcher reports process exits.
-The desktop cancels applet requests by ID and requests an independent game window with handle
-zero. The fake creates no game window. Keep `lichii-run` next to the desktop executable or in
-the build tree's sibling `run` directory.
-
-The offscreen tests exercise the QML controls, read the settings returned in the child's session
-snapshot and check recovery from a load error, crash and hang:
+Use the [pinned public NRO](../../tests/amberlith/README.md) in a folder of its own.
+Use a new output file in a private directory. Open the app and choose **Start**.
 
 ```sh
-cmake --build --preset linux --target test-apps-desktop-window lichii-desktop-ui_qmllint
-ctest --preset linux -R apps/desktop/window
+build/linux/apps/desktop/lichii-desktop --library /path/to/amberlith \
+    --amberlith-os /path/to/new-report.jsonl
+python3 tests/amberlith/amberlith.py compare --group os /path/to/new-report.jsonl
+```
+
+This opt-in check sends `quick notime cpu fs kernel service` to a bounded in-memory card.
+The worker can resume the pinned guest from its journal after a fault. The app allows
+15 minutes across all launches. It publishes a new report only after the worker verifies
+completion and exits normally. A saved report is not a passing comparison. An ordinary
+launch does not request a card, retry faults or export a report.
+
+## Test the desktop
+
+`--fake` opens the generated `.bin` samples. `--fake-crash` and `--fake-hang` also select the
+fake backend. On the first test they make the worker exit with code 86 or stop its heartbeat.
+The desktop can relaunch after either failure. These tests record settings and synthesize
+frames without executing a guest.
+
+The offscreen suite also runs synthetic NROs in real child processes. It checks exit, stop,
+breakpoint recovery, invalid input, settings isolation, guest `GetInfo` and report rejection.
+
+```sh
+cmake --build --preset linux --target test-apps-desktop-window test-apps-desktop-contracts lichii-desktop-ui_qmllint
+ctest --preset linux -R apps/desktop
 ```

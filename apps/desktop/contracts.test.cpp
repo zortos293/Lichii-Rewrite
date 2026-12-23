@@ -1,7 +1,7 @@
 #include <QTest>
 
 #include "session/message.hpp"
-#include "settings/setting.hpp"
+#include "settings/store.hpp"
 
 using namespace lichii;
 
@@ -35,6 +35,17 @@ private slots:
         const settings::SettingValues<Group> values;
         QCOMPARE(values.Get<Group>().value, 7);
         QCOMPARE(QString::fromStdString(values.Get<Group>().text), "initial");
+    }
+
+    void WorkerSettingsNeedNoFiles() {
+        using namespace settings;
+        Store store;
+        QCOMPARE(store.Values().Get<Audio>().volume, 100);
+        QVERIFY(store.Set(Source::CommandLine, "audio.volume", "90"));
+        QVERIFY(!store.Set(Source::CommandLine, "audio.volume", "201"));
+        QCOMPARE(store.Values().Get<Audio>().volume, 90);
+        QVERIFY(!store.Save(Source::Global));
+        QVERIFY(!store.Save(Source::Game));
     }
 };
 
