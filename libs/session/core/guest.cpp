@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <map>
 #include <utility>
 
 #include <picosha2.h>
@@ -17,18 +18,19 @@ namespace lichii::session {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+namespace fs = std::filesystem;
 
-std::string_view LoadError(os::loader::Error error) {
+std::string LoadError(os::loader::Error error, std::string_view format) {
     using enum os::loader::Error;
     switch (error) {
     case InvalidLayout:
-        return "Invalid NRO layout";
+        return std::format("Invalid {} layout", format);
     case Unsupported:
-        return "Unsupported NRO format";
+        return std::format("Unsupported {} format", format);
     case ProtectedOrOpaque:
-        return "Expected a plain NRO";
+        return std::format("Expected a plain {}", format);
     case TooLarge:
-        return "NRO exceeds loader limits";
+        return std::format("{} exceeds loader limits", format);
     case Compression:
         return "Decompression failed";
     case Integrity:
@@ -41,6 +43,46 @@ std::string_view LoadError(os::loader::Error error) {
         return "Cannot map guest memory";
     }
     std::unreachable();
+}
+
+os::loader::Result<os::loader::Loaded> LoadDirectory(fs::path root, u32 memory_gb) {
+    using enum os::loader::Error;
+    while (root.has_relative_path() && root.has_parent_path() &&
+           (root.filename().empty() || root.filename() == ".")) {
+        root = root.parent_path();
+    }
+    if (!fs::is_directory(fs::symlink_status(root))) {
+        return std::unexpected(InvalidLayout);
+    }
+    std::map<std::string, std::vector<u8>> members;
+    size_t remaining = 512u << 20;
+    for (const auto& entry : fs::directory_iterator{root}) {
+        const auto name = entry.path().filename().string();
+        const bool sub =
+            name.size() == 7 && name.starts_with("subsdk") && name.back() >= '0' && name.back() <= '9';
+        if ((!sub && name != "main" && name != "main.npdm" && name != "rtld" && name != "sdk") ||
+            !fs::is_regular_file(entry.symlink_status()) || entry.hard_link_count() != 1 ||
+            members.contains(name)) {
+            return std::unexpected(InvalidLayout);
+        }
+        const auto size = entry.file_size();
+        if (size > remaining || size > (name == "main.npdm" ? 32u << 10 : 256u << 20)) {
+            return std::unexpected(TooLarge);
+        }
+        auto& bytes = members[name];
+        bytes.resize(size);
+        std::ifstream file{entry.path(), std::ios::binary};
+        if (!size || !file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(size)) ||
+            file.peek() != std::char_traits<char>::eof() || file.bad()) {
+            return std::unexpected(InvalidLayout);
+        }
+        remaining -= size;
+    }
+    std::vector<os::fs::container::File> files;
+    for (const auto& [name, data] : members) {
+        files.push_back({name, data});
+    }
+    return os::loader::LoadExeFs(files, {.memory = {.memory_gb = memory_gb}});
 }
 
 std::string_view FaultName(cpu::Exception::Kind kind) {
@@ -85,12 +127,25 @@ std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service:
     amberlith_ = false;
     snapshot_ = {};
     snapshot_.lichii_version = kVersion;
+    if (boot.path.empty() || boot.path.contains('\0')) {
+        return Fatal{FatalKind::CannotLoad, "Invalid guest path", {}};
+    }
+    const fs::path path{std::u8string{boot.path.begin(), boot.path.end()}};
+    if (options.input == GuestInput::ExeFs) {
+        auto image = LoadDirectory(path, options.memory_gb);
+        if (!image) {
+            return Fatal{FatalKind::CannotLoad, LoadError(image.error(), "ExeFS"), {}};
+        }
+        if (boot.title_id && boot.title_id != image->title.process.program_id) {
+            return Fatal{FatalKind::CannotLoad, "ExeFS program ID does not match the selected title", {}};
+        }
+        return StartImage(std::move(*image), std::move(services));
+    }
     if (boot.title_id != 0) {
         return Fatal{FatalKind::CannotLoad, "An NRO has no selectable title ID", {}};
     }
-    const std::filesystem::path path{std::u8string{boot.path.begin(), boot.path.end()}};
     std::error_code error;
-    if (boot.path.contains('\0') || !std::filesystem::is_regular_file(path, error)) {
+    if (!fs::is_regular_file(path, error)) {
         return Fatal{FatalKind::CannotLoad, "Expected a regular NRO file", error ? error.message() : ""};
     }
     std::ifstream file{path, std::ios::binary | std::ios::ate};
@@ -104,13 +159,13 @@ std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service:
     }
     amberlith_ = size == 3950232 && picosha2::hash256_hex_string(source_) ==
                                         "ffc37a1fc0d219eafcfe3fc857f356e3364307360f660b2c55ad01c314687b52";
-    if (options.require_amberlith && !amberlith_) {
+    if (options.input == GuestInput::Amberlith && !amberlith_) {
         return Fatal{FatalKind::CannotLoad, "Expected the pinned Amberlith NRO (21c75b5)", {}};
     }
     memory_gb_ = options.memory_gb;
-    return StartImage(std::move(services));
+    return StartNro(std::move(services));
 } catch (const std::filesystem::filesystem_error& error) {
-    return Fatal{FatalKind::CannotLoad, "Invalid NRO path", error.code().message()};
+    return Fatal{FatalKind::CannotLoad, "Cannot read guest path", error.code().message()};
 } catch (const std::bad_alloc&) {
     return Fatal{FatalKind::OutOfMemory, "Not enough memory to read the guest", {}};
 } catch (const std::exception& error) {
@@ -124,31 +179,45 @@ std::optional<Fatal> Guest::Restart(std::shared_ptr<os::service::ServiceRegistry
     failure_.reset();
     snapshot_.build_ids.clear();
     snapshot_.unimplemented.clear();
-    return StartImage(std::move(services));
+    return StartNro(std::move(services));
 }
 
-std::optional<Fatal> Guest::StartImage(std::shared_ptr<os::service::ServiceRegistry> services) try {
-    if (!services) {
-        return Fatal{FatalKind::EmulatorError, "Missing guest services", {}};
-    }
+std::optional<Fatal> Guest::StartNro(std::shared_ptr<os::service::ServiceRegistry> services) try {
     auto loaded =
         os::loader::LoadNro(source_, {.memory = {.memory_gb = memory_gb_}, .redirect = Graphics::Redirect()});
     if (!loaded) {
-        return Fatal{FatalKind::CannotLoad, std::string{LoadError(loaded.error())}, {}};
+        return Fatal{FatalKind::CannotLoad, LoadError(loaded.error(), "NRO"), {}};
     }
-    snapshot_.title_name = loaded->title.process.name;
-    snapshot_.title_id = loaded->title.process.program_id;
-    for (const auto& module : loaded->modules) {
-        auto& id = snapshot_.build_ids.emplace_back();
+    return StartImage(std::move(*loaded), std::move(services));
+} catch (const std::bad_alloc&) {
+    return Fatal{FatalKind::OutOfMemory, "Not enough memory to load the NRO", {}};
+} catch (const std::exception& error) {
+    return Fatal{FatalKind::EmulatorError, "Cannot load NRO", error.what()};
+}
+
+std::optional<Fatal> Guest::StartImage(os::loader::Loaded image,
+                                       std::shared_ptr<os::service::ServiceRegistry> services) try {
+    if (!services) {
+        return Fatal{FatalKind::EmulatorError, "Missing guest services", {}};
+    }
+    snapshot_.title_name = image.title.process.name;
+    snapshot_.title_id = image.title.process.program_id;
+    for (const auto& module : image.modules) {
+        std::string id;
         for (const auto byte : module.build_id) {
             id += std::format("{:02X}", byte);
         }
+        if (module.name == "main") {
+            snapshot_.build_ids.insert(snapshot_.build_ids.begin(), std::move(id));
+        } else {
+            snapshot_.build_ids.push_back(std::move(id));
+        }
     }
-    auto process = loaded->CreateProcess(0x51);
+    auto process = image.CreateProcess(0x51);
     if (!process) {
         return Fatal{FatalKind::EmulatorError, "Cannot create guest process", process.error()};
     }
-    auto run = std::make_unique<Run>(std::move(*loaded), std::move(*process), std::move(services), surface_);
+    auto run = std::make_unique<Run>(std::move(image), std::move(*process), std::move(services), surface_);
     const auto& title = run->loaded.title;
     if (auto result = run->guest.Start(run->loaded.registers, title.priority, title.core); !result.Ok()) {
         return Fatal{FatalKind::EmulatorError, "Cannot start guest thread", os::Describe(result)};

@@ -1,6 +1,7 @@
 # lichii-run
 
-`--until-exit` runs a plain AArch64 homebrew NRO on the guest backend. The default and `--frames`
+`--until-exit` runs a plain AArch64 homebrew NRO or an explicit ExeFS directory on the guest backend.
+The default and `--frames`
 run a **fake core** for launcher tests. It checks that the input is a readable, nonempty file.
 It does not parse a game, run code or draw anything.
 
@@ -28,11 +29,36 @@ itself, so it cannot write a result. The fake hang is interruptible on destructi
 
 `--until-exit` waits for the session snapshot and `Ended`, even if the guest presents no frames.
 It cannot be combined with `--frames`. The deadline and the child heartbeat still apply. The
-guest backend rejects `--set`. A malformed NRO or guest CPU fault returns code 1, with `core`
+NRO path rejects `--set`. A malformed NRO or guest CPU fault returns code 1, with `core`
 set to `real`. The launcher does not retry on the fake backend.
 `--until-exit --fake-exit` simulates a normal exit before the first frame. It never writes a guest
 report. `--fake-hang` and `--fake-crash` also select the fake backend and act after the first
 synthetic frame.
+
+### Plain ExeFS
+
+```sh
+lichii-run --until-exit --exefs ./exefs --set 'core.memory="gib6"' --result session.json
+```
+
+Point `--exefs` at a trusted, unchanging directory containing `main.npdm`, `main` and optionally
+`rtld`, `subsdk0` through `subsdk9` and `sdk`. Use exactly those names, regular files only, no links
+or other entries. The worker reads at most 32 KiB of metadata, 256 MiB per module and 512 MiB in
+total. The [plain loader](../../libs/os/loader/README.md) accepts unsigned synthetic A64 metadata
+only. The worker does not modify the input. If specified, `--result` must name a new file outside
+the directory. Do not combine `--exefs` with a positional file, `--sdmc`, `--frames` or simulation.
+
+Execution starts at `rtld` if present, otherwise `main`. The guest handles relocations. The worker
+uses the metadata's program ID, priority, core, address space and stack. The only accepted setting
+is `core.memory`, a TOML string (`auto`, `gib4`, `gib6`, `gib8`, `gib10` or `gib12`). Once loaded,
+the JSON includes `title_id` as 16 hexadecimal digits and the full hexadecimal `build_ids` with
+`main` first, then the other modules in load order. No ExeFS fault triggers a journal restart.
+
+This route does not mount application data or redirect an NSO's NVN bootstrap. To run the synthetic
+four-module CPU and SVC check, build the `lichii-run` and `session-exefs` targets and run
+`ctest --preset linux -R tests/session/exefs`.
+
+### Amberlith
 
 For the [pinned Amberlith suite](https://github.com/scarletnx/amberlith/tree/21c75b5ff574a4b7c596721ba36cef27c5da12e2),
 use a fresh, trusted test directory. Keep `--result` outside it.

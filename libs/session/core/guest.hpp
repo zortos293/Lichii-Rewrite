@@ -6,15 +6,21 @@
 
 #include "session/message.hpp"
 
+namespace lichii::os::loader {
+struct Loaded;
+}
+
 namespace lichii::os::service {
 class ServiceRegistry;
 }
 
 namespace lichii::session {
 
+enum class GuestInput { Nro, Amberlith, ExeFs };
+
 struct GuestOptions {
     u32 memory_gb = 4;
-    bool require_amberlith = false;
+    GuestInput input = GuestInput::Nro;
 };
 
 class Guest {
@@ -32,7 +38,9 @@ public:
     SessionSnapshot Snapshot() const;
 
 private:
-    std::optional<Fatal> StartImage(std::shared_ptr<os::service::ServiceRegistry> services);
+    std::optional<Fatal> StartNro(std::shared_ptr<os::service::ServiceRegistry> services);
+    std::optional<Fatal> StartImage(os::loader::Loaded image,
+                                    std::shared_ptr<os::service::ServiceRegistry> services);
     struct Run;
     LxSurface surface_;
     std::vector<u8> source_;
