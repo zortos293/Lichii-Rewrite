@@ -2,6 +2,7 @@
 
 #include "base/types.hpp"
 
+#include <array>
 #include <optional>
 #include <span>
 #include <variant>
@@ -275,9 +276,29 @@ struct ImageView {
     bool operator==(const ImageView&) const = default;
 };
 
+enum class SamplerFilter : u8 { Nearest, Linear };
+enum class SamplerMipFilter : u8 { None, Nearest, Linear };
+enum class SamplerAddress : u8 { Repeat, MirroredRepeat, ClampToEdge, ClampToBorder };
+
+struct SamplerDescription {
+    SamplerFilter min_filter{SamplerFilter::Nearest};
+    SamplerFilter mag_filter{SamplerFilter::Nearest};
+    SamplerMipFilter mip_filter{SamplerMipFilter::None};
+    SamplerAddress address_u{SamplerAddress::Repeat};
+    SamplerAddress address_v{SamplerAddress::Repeat};
+    SamplerAddress address_w{SamplerAddress::Repeat};
+    f32 lod_min{};
+    f32 lod_max{1000};
+    f32 lod_bias{};
+    std::array<f32, 4> border_color{};
+    bool operator==(const SamplerDescription&) const = default;
+};
+
 struct SampledImage {
     ImageView image;
     SamplerId sampler;
+    std::optional<SamplerDescription> description{};
+    bool operator==(const SampledImage&) const = default;
 };
 
 struct Binding {

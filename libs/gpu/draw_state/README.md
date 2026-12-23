@@ -16,3 +16,15 @@ the destination origin or the order of bytes inside a texel.
 Buffer-to-buffer copies have no pixel grid and use neither flag. A renderer
 must reject layouts it cannot perform rather than treating them as packed
 or unmirrored.
+
+# Sampled images
+
+`SampledImage::sampler` identifies the sampler. `description` holds its settings
+by value at binding time. An empty optional means the settings are unavailable.
+A draw that needs them must fail if they are missing or unsupported. Never
+substitute a default sampler or a different border color.
+
+An explicit `SamplerDescription{}` selects nearest minification and magnification,
+no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
+bias. `border_color` holds four floating-point components in RGBA order. It
+defaults to transparent black and applies to axes that use `ClampToBorder`.
