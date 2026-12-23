@@ -67,6 +67,35 @@ TEST_CASE("An invalid bootstrap name stops at the registered thunk") {
     CHECK(fatal->details.contains("nvnBootstrapLoader"));
 }
 
+TEST_CASE("An unsatisfied GPU event times out before the guest releases the queue") {
+    const auto fatal = Run(4);
+    INFO((fatal ? fatal->message + ": " + fatal->details : ""));
+    REQUIRE_FALSE(fatal);
+}
+
+TEST_CASE("An event producer on the waiting guest's core releases a fenced submission") {
+    const auto fatal = Run(5);
+    INFO((fatal ? fatal->message + ": " + fatal->details : ""));
+    REQUIRE_FALSE(fatal);
+}
+
+TEST_CASE("Stop cancels an unbounded wait behind a GPU event") {
+    Guest guest;
+    Start(guest, 6);
+    const auto reached = [] {
+        return std::ranges::any_of(UnimplementedCalls(),
+                                   [](const auto& call) { return call.name == "svc::[0x4e58]"; });
+    };
+    const auto deadline = std::chrono::steady_clock::now() + 10s;
+    while (!reached() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(reached());
+    guest.Stop();
+    REQUIRE(guest.WaitUntil(deadline));
+    CHECK_FALSE(guest.Join());
+}
+
 TEST_CASE("A rejected Vulkan pool stops the guest instead of submitting or reporting success") {
     const auto fatal = Run(1);
     REQUIRE(fatal);

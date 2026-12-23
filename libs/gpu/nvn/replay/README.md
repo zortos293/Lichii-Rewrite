@@ -28,6 +28,12 @@ queue values. Waits snapshot the latest preceding promise, not the last use of
 that sync in the list. Only after validation of the entire expansion does replay
 publish the final promise for each sync. It keeps no guest sync pointers afterward.
 
+A bottom event signal ends a batch too. `Complete` updates the leased word before
+advancing the queue, so an add reads the value after writeback. A wait starts a
+batch and samples the word after previous work retires. An unmet wait leaves that
+stream pending. Pump again on a producer signal or completion. Lost access latches
+`Failed()` instead of treating an unreadable word as zero or retiring a failed write.
+
 Submission snapshots each reachable recording once. An explicit stack expands calls in place,
 including calls preserved by `CopyCommands`. The owned renderer commands, shader hashes, waits,
 upload bytes and backing leases survive until retirement. Replay never looks up a command or

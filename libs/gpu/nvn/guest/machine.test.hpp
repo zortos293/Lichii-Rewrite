@@ -104,11 +104,13 @@ struct GuestMachine final : cpu::Host, Memory::Mapping {
     }
 
     void Drain() {
+        pins.emplace(*arena);
         REQUIRE(guest.Pump());
         while (const auto submission = trace.NextCompletion()) {
             REQUIRE(guest.Complete(*submission));
             REQUIRE(guest.Pump());
         }
+        pins.reset();
     }
 
     u64 Run(u64 address, std::array<u64, 8> args, f32 depth = 0) {

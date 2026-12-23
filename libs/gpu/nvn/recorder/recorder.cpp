@@ -34,6 +34,9 @@ Cost Count(const Barrier&) {
 Cost Count(const SyncCommand&) {
     return {16};
 }
+Cost Count(const EventCommand&) {
+    return {24};
+}
 Cost Count(const SetRenderTargets&) {
     return {96};
 }
@@ -84,6 +87,20 @@ struct Header {
 };
 
 } // namespace
+
+bool EventWord::Signal(bool add, u32 value) const {
+    auto bytes = memory.View({address.value, sizeof(value)});
+    if (bytes.empty()) {
+        return false;
+    }
+    if (add) {
+        u32 previous;
+        std::memcpy(&previous, bytes.data(), sizeof(previous));
+        value += previous;
+    }
+    std::memcpy(bytes.data(), &value, sizeof(value));
+    return true;
+}
 
 bool Recorder::Release(Handle handle) {
     const auto it = lists_.find(handle);

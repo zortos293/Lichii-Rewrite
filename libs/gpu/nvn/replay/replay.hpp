@@ -70,12 +70,14 @@ public:
     std::size_t Pump();
     [[nodiscard]] bool Complete(Submission submission);
     [[nodiscard]] bool Finished(Submission submission) const;
+    [[nodiscard]] bool Failed() const { return failed_; }
 
 private:
     struct Queue;
     Renderer& renderer_;
     Resources& resources_;
     std::map<QueueId, Queue> queues_;
+    bool failed_{};
 };
 
 } // namespace lichii::gpu::nvn

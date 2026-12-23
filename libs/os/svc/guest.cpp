@@ -188,19 +188,53 @@ std::string Guest::HostError() const {
     return kernel_->host_error;
 }
 
+void ThunkWait::Complete(u64 value) {
+    const std::scoped_lock lock{mutex_};
+    if (result_) {
+        return;
+    }
+    result_ = Clock::now() < deadline_ ? value : timeout_value_;
+    if (waiting_) {
+        waiting_->Cores().Wake(*waiting_, kSuccess);
+    }
+}
+
+std::optional<u64> ThunkWait::Await(Thread& self) {
+    std::unique_lock lock{mutex_};
+    if (!result_) {
+        waiting_ = &self;
+        const auto status = self.Cores().Block(self, lock, deadline_);
+        waiting_ = nullptr;
+        if (status == kTimedOut) {
+            result_ = timeout_value_;
+        }
+    }
+    return result_;
+}
+
 cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
     try {
         if (kernel_.thunks.Matches(registers.pc, number)) {
+            std::shared_ptr<ThunkWait> pending;
             const auto result = Edit([&](memory::Arena&) {
                 const std::unique_lock lock{kernel_.active_ipc};
                 if (auto call = kernel_.thunks.invoke(registers); !call) {
                     kernel_.Stop({}, std::move(call.error()));
+                } else {
+                    pending = std::move(*call);
                 }
                 return kSuccess;
             });
             if (!result.Ok()) {
                 kernel_.Stop({}, "Cannot pause guest for host call");
                 return cpu::Next::Exit;
+            }
+            if (pending) {
+                const auto value = pending->Await(self_);
+                if (!value) {
+                    return cpu::Next::Exit;
+                }
+                registers.x[0] = *value;
             }
         } else {
             Dispatch(*this, self_, number, std::span{registers.x}.first<8>());

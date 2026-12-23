@@ -2,6 +2,8 @@
 
 #include <expected>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 
 #include "cpu/cpu.hpp"
@@ -11,11 +13,26 @@ namespace lichii::os::svc {
 
 class Kernel;
 
+class ThunkWait {
+public:
+    ThunkWait(Deadline deadline, u64 timeout_value) : deadline_(deadline), timeout_value_(timeout_value) {}
+    void Complete(u64 value);
+    [[nodiscard]] std::optional<u64> Await(Thread& self);
+
+private:
+    const Deadline deadline_;
+    const u64 timeout_value_;
+    std::mutex mutex_;
+    Thread* waiting_{};
+    std::optional<u64> result_;
+};
+
 struct Thunks {
     u64 address{};
     u64 size{};
     u32 number{};
-    std::function<std::expected<void, std::string>(cpu::Registers&)> invoke{};
+    using Outcome = std::expected<std::shared_ptr<ThunkWait>, std::string>;
+    std::function<Outcome(cpu::Registers&)> invoke{};
 
     bool Matches(u64 next_pc, u32 svc) const {
         if (!invoke || svc != number || next_pc < 4 || next_pc - 4 < address || size < 8) {

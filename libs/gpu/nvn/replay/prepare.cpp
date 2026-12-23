@@ -324,6 +324,26 @@ struct Builder {
         return {};
     }
 
+    Status Record(const EventCommand& command) {
+        const auto* event = recorder.FindEvent(command.address);
+        if (!event || event->serial != command.serial) {
+            return std::unexpected(InvalidCommand);
+        }
+        using Kind = EventCommand::Kind;
+        if (command.kind == Kind::Write || command.kind == Kind::Add) {
+            batch.event_signal = EventSignal{event->word, command.value, command.kind == Kind::Add};
+            batch.fenced = true;
+            return {};
+        }
+        if (batch.event_wait || !batch.commands.empty()) {
+            if (auto status = Split(); !status) {
+                return status;
+            }
+        }
+        batch.event_wait = EventWait{event->word, command.value, command.kind == Kind::GreaterEqualWrap};
+        return {};
+    }
+
     Status Record(const SyncCommand& command) {
         auto* sync = recorder.FindSync(command.address);
         if (!sync || sync->id != command.id) {
@@ -343,7 +363,7 @@ struct Builder {
             }
             return std::unexpected(InvalidWait);
         }
-        if (!batch.commands.empty()) {
+        if (batch.event_wait || !batch.commands.empty()) {
             if (auto status = Split(); !status) {
                 return status;
             }

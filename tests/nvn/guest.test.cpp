@@ -114,6 +114,193 @@ struct Trace final : Renderer, Mappings {
 
 using Machine = GuestMachine<Trace>;
 
+constexpr u64 kEvent = kSync + 0x100;
+constexpr u64 kWord = kStorage + 4092;
+
+void MakeEvent(Machine& m) {
+    m.Start();
+    m.Initialize();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    m.Call("nvnEventBuilderSetDefaults", {kBuilder});
+    m.Call("nvnEventBuilderSetStorage", {kBuilder, kPool, 4092});
+    REQUIRE(m.Call("nvnEventInitialize", {kEvent, kBuilder}) == 1);
+}
+
+TEST_CASE("An event aliases exactly one checked pool word and rejects stale storage") {
+    Machine m;
+    MakeEvent(m);
+    const auto output = kEvent + 0x100;
+    REQUIRE(m.arena->Write(output, ~u64{}));
+    CHECK(m.Call("nvnEventBuilderGetStorage", {kBuilder, output}) == kPool);
+    CHECK(m.arena->Read<u64>(output) == 4092);
+    CHECK(m.Call("nvnEventBuilderGetMemoryPool", {kBuilder}) == kPool);
+    CHECK(m.Call("nvnEventBuilderGetMemoryOffset", {kBuilder}) == 4092);
+    m.Run(m.Lookup("nvnEventBuilderGetStorage"), {kBuilder, kCode});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(kWord - 4, std::array<u32, 3>{17, 0xffffffff, 21}));
+    CHECK(m.Call("nvnEventGetValue", {kEvent}) == 0xffffffff);
+    m.Call("nvnEventSignal", {kEvent, 1, 2});
+    CHECK(m.arena->Read<u32>(kWord) == 1);
+    m.Run(m.Lookup("nvnEventSignal"), {kEvent, 2, 10});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.arena->Read<u32>(kWord) == 1);
+    m.Call("nvnEventSignal", {kEvent, 0, 88});
+    CHECK(m.arena->Read<u32>(kWord - 4) == 17);
+    CHECK(m.arena->Read<u32>(kWord) == 88);
+    CHECK(m.arena->Read<u32>(kWord + 4) == 21);
+    m.Call("nvnEventBuilderSetDefaults", {kBuilder});
+    CHECK(m.Call("nvnEventBuilderGetMemoryPool", {kBuilder}) == 0);
+    CHECK(m.Call("nvnEventGetMemoryPool", {kEvent}) == kPool);
+    CHECK(m.Call("nvnEventGetMemoryOffset", {kEvent}) == 4092);
+    m.Call("nvnEventFinalize", {kEvent});
+    CHECK(m.Call("nvnEventInitialize", {kEvent, kBuilder}) == 0);
+    for (u64 offset : std::array<u64, 4>{~u64{3}, 1, 0xfffe, 0x10000}) {
+        m.Call("nvnEventBuilderSetStorage", {kBuilder, kPool, offset});
+        CHECK(m.Call("nvnEventInitialize", {kEvent, kBuilder}) == 0);
+    }
+    m.Call("nvnEventBuilderSetStorage", {kBuilder, kPool, 0xfffc});
+    REQUIRE(m.Call("nvnEventInitialize", {kEvent, kBuilder}) == 1);
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(m.Lookup("nvnEventGetValue"), {kEvent});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnEventFinalize", {kEvent});
+    CHECK(m.Call("nvnEventInitialize", {kEvent, kBuilder}) == 0);
+}
+
+TEST_CASE("Recorded event operations are ordered, reusable and retain submitted storage") {
+    Machine m;
+    MakeEvent(m);
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, kPool, 0x4000, 4096});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSignalEvent", {kCommand, kEvent, 1, 2, 0, 3});
+    m.Call("nvnCommandBufferWaitEvent", {kCommand, kEvent, 1, 0xffffffff});
+    m.Call("nvnCommandBufferSignalEvent", {kCommand, kEvent, 0, 2, 0, 7});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 72);
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnQueueFlush", {kQueue});
+    REQUIRE(m.trace.issued.size() == 1);
+    CHECK(m.arena->Read<u32>(kWord) == 0);
+    m.Call("nvnEventSignal", {kEvent, 0, 0xffffffff});
+    const auto prefix = m.trace.NextCompletion();
+    REQUIRE(prefix);
+    m.pins.emplace(*m.arena);
+    REQUIRE(m.guest.Complete(*prefix));
+    CHECK_FALSE(m.guest.Complete(*prefix));
+    m.pins.reset();
+    CHECK(m.arena->Read<u32>(kWord) == 2);
+    m.Drain();
+    CHECK(m.arena->Read<u32>(kWord) == 7);
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    m.Call("nvnEventFinalize", {kEvent});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    m.Drain();
+    CHECK(m.trace.completed.size() == 4);
+    CHECK(m.arena->Read<u32>(kWord) == 7);
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
+TEST_CASE("A stale event or unsupported signal cannot publish a prefix") {
+    Machine m;
+    MakeEvent(m);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    for (auto signal : std::array<std::array<u64, 8>, 3>{
+             {{kCommand, kEvent, 0, 1}, {kCommand, kEvent, 0, 2, 1}, {kCommand, kEvent, 2, 2}}}) {
+        m.Run(m.Lookup("nvnCommandBufferSignalEvent"), signal);
+        CHECK(m.error == Error::Unsupported);
+    }
+    m.Run(m.Lookup("nvnCommandBufferWaitEvent"), {kCommand, kEvent, 2, 7});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    m.Call("nvnCommandBufferSignalEvent", {kCommand, kEvent, 1, 2, 0, 1});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnEventFinalize", {kEvent});
+    REQUIRE(m.Call("nvnEventInitialize", {kEvent, kBuilder}) == 1);
+    REQUIRE(m.arena->Write(kBuilder, list));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    CHECK(m.error == Error::InvalidState);
+    m.Drain();
+    CHECK(m.trace.issued.empty());
+    CHECK(m.trace.barriers == 0);
+    CHECK(m.arena->Read<u32>(kWord) == 0);
+}
+
+TEST_CASE("A wait gates only its suffix and observes the producer's completed word") {
+    Machine m;
+    MakeEvent(m);
+    constexpr auto producer = kQueue + 0x2000;
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {producer, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnSyncInitialize", {kSync, kDevice}) == 1);
+    m.Call("nvnEventSignal", {kEvent, 0, 7});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    m.Call("nvnCommandBufferWaitEvent", {kCommand, kEvent, 0, 9});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+    const auto submit = [&](u64 queue) {
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {queue, 1, kBuilder});
+    };
+    submit(kQueue);
+    m.Call("nvnQueueFenceSync", {kQueue, kSync});
+    m.Drain();
+    REQUIRE(m.trace.barriers == 1);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 2);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSignalEvent", {kCommand, kEvent, 0, 2, 0, 9});
+    submit(producer);
+    m.Call("nvnQueueFlush", {producer});
+    REQUIRE(m.trace.issued.size() == 1);
+    CHECK(m.trace.issued.front().queue != m.trace.completed.front().queue);
+    CHECK(m.Call("nvnEventGetValue", {kEvent}) == 7);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 2);
+    m.Drain();
+    CHECK(m.trace.barriers == 2);
+    CHECK(m.Call("nvnEventGetValue", {kEvent}) == 9);
+    CHECK(m.Call("nvnSyncWait", {kSync, 0}) == 0);
+}
+
+TEST_CASE("Lost event memory stops replay before a wait issues or a signal retires") {
+    for (bool signal : {false, true}) {
+        CAPTURE(signal);
+        Machine m;
+        m.trace.keep_pins = false;
+        MakeEvent(m);
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        if (signal) {
+            m.Call("nvnCommandBufferSignalEvent", {kCommand, kEvent, 0, 2, 0, 9});
+        } else {
+            m.Call("nvnCommandBufferWaitEvent", {kCommand, kEvent, 0, 0});
+        }
+        const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        REQUIRE(m.arena->Write(kBuilder, list));
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+        REQUIRE(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.pins.emplace(*m.arena);
+        if (signal) {
+            REQUIRE((m.guest.Pump() == 1u));
+            const auto done = m.trace.NextCompletion();
+            REQUIRE(done);
+            CHECK_FALSE(m.guest.Complete(*done));
+        } else {
+            CHECK_FALSE(m.guest.Pump());
+            CHECK(m.trace.issued.empty());
+        }
+        CHECK_FALSE(m.guest.Pump());
+        Frame<u64> frame{{kQueue}};
+        CHECK_FALSE(m.guest.Invoke(Function::QueueFinish, frame));
+    }
+}
+
 struct Screen final : WindowSystem {
     static constexpr u64 kNative = kData + 0x7000;
     i32 binder = 7;

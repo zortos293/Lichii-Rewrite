@@ -6,6 +6,7 @@
 namespace lichii::gpu::nvn {
 
 struct Wait {
+    static constexpr u64 kTimeoutExpired = 2;
     Submission target;
     std::optional<u64> timeout_ns;
 };
@@ -73,6 +74,7 @@ private:
     bool Device(u64 address) const;
     Queue* FindQueue(u64 address);
     Sync* FindSync(u64 address);
+    const PoolEvent* FindEvent(u64 address) const;
     Result Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs);
     template <class Binding>
     Outcome Execute(const Binding& args, Frame<u64>& frame, Inputs inputs);
@@ -91,6 +93,8 @@ private:
     u64 next_sync_{1};
     std::unordered_map<u64, Queue> queues_;
     std::unordered_map<u64, Sync> syncs_;
+    u64 next_event_{1};
+    std::unordered_map<u64, PoolEvent> events_;
     WindowSystem* display_;
     u64 next_window_{1};
     std::optional<Window> window_;

@@ -71,6 +71,57 @@ struct Vulkan final : Mappings {
     }
 };
 
+TEST_CASE("Amberlith judges recorded event writes, adds and a gated cyan readback", "[.amberlith]") {
+    GuestMachine<Vulkan> m;
+    BringUp(m);
+    constexpr u64 image = 0x400000;
+    REQUIRE(m.arena->Map(image + 0x1850000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    for (u64 add : {0u, 1u}) {
+        CAPTURE(add);
+        cpu::Registers regs{};
+        regs.pc = image + 0xe49e4;
+        regs.sp = kStack - 0x1000;
+        regs.x[22] = image + 0x20b000;
+        regs.x[25] = add;
+        m.calls.clear();
+        m.RunRegisters(regs);
+        REQUIRE_FALSE(m.error);
+        REQUIRE(regs.x[30] == image + 0xe4b08);
+        REQUIRE(regs.x[2] == 1);
+        REQUIRE(regs.x[3] == 1);
+        REQUIRE(regs.x[4] == 0);
+        REQUIRE(std::ranges::count(m.calls, Function::CommandBufferSignalEvent) == 1);
+        REQUIRE(m.trace.completions == add + 1);
+    }
+    cpu::Registers regs{};
+    regs.pc = image + 0xe6fb0;
+    regs.sp = kStack - 0x1000;
+    regs.x[21] = image + 0x20b000;
+    m.calls.clear();
+    m.thread->Run(regs);
+    REQUIRE_FALSE(m.error);
+    REQUIRE(m.wait);
+    REQUIRE(m.wait->timeout_ns == 50'000'000);
+    m.Drain();
+    REQUIRE(m.trace.completions == 2);
+    Frame<u64> frame{{regs.x[0]}};
+    REQUIRE_FALSE(m.guest.Resume(*m.wait, frame, false));
+    REQUIRE(m.guest.Resume(*m.wait, frame, true));
+    REQUIRE(frame.core[0] == 2);
+    m.wait.reset();
+    regs.x[0] = frame.core[0];
+    m.RunRegisters(regs);
+    REQUIRE_FALSE(m.error);
+    REQUIRE(regs.x[30] == image + 0xe7320);
+    REQUIRE(regs.x[2] == 1);
+    REQUIRE(regs.x[3] == 1);
+    REQUIRE(regs.x[4] == 0);
+    CHECK(regs.x[19] == 0);
+    CHECK(std::ranges::count(m.calls, Function::SyncWait) == 2);
+    CHECK(std::ranges::count(m.calls, Function::CommandBufferWaitEvent) == 1);
+    CHECK(m.trace.completions == 3);
+}
+
 TEST_CASE("Amberlith CopyCase judges all six readback pools including padding", "[.amberlith]") {
     GuestMachine<Vulkan> m;
     BringUp(m);

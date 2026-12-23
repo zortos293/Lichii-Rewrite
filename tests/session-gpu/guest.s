@@ -19,6 +19,8 @@ entry:
     adr x3, storage
     mov x4, #44
     mov x5, #1
+    cmp w28, #5
+    csel x5, xzr, x5, hs
     svc #8
     cbnz x0, fail
     mov x0, x1
@@ -123,6 +125,8 @@ entry:
     mov x0, x25
     mov x1, x21
     blr x16
+    cmp w28, #4
+    b.hs events
     adr x1, begin
     bl lookup
     mov x0, x25
@@ -164,6 +168,118 @@ loop:
     mov x0, x22
     blr x16
     b loop
+events:
+    adr x1, event_defaults
+    bl lookup
+    mov x0, x20
+    blr x16
+    adr x1, event_storage
+    bl lookup
+    mov x0, x20
+    mov x1, x24
+    mov x2, #4092
+    blr x16
+    adr x1, event_init
+    bl lookup
+    adr x0, event
+    mov x1, x20
+    blr x16
+    cbz x0, fail
+    adr x1, begin
+    bl lookup
+    mov x0, x25
+    blr x16
+    adr x1, wait_event
+    bl lookup
+    mov x0, x25
+    adr x1, event
+    mov x2, #0
+    mov x3, #9
+    blr x16
+    adr x1, signal_event
+    bl lookup
+    mov x0, x25
+    adr x1, event
+    mov x2, #1
+    mov x3, #2
+    mov x4, #0
+    mov x5, #3
+    blr x16
+    adr x1, copy_buffer
+    bl lookup
+    mov x0, x25
+    add x1, x27, #4092
+    mov x2, x27
+    mov x3, #4
+    mov x4, #0
+    blr x16
+    adr x1, end
+    bl lookup
+    mov x0, x25
+    blr x16
+    str x0, [x20]
+    adr x1, submit
+    bl lookup
+    mov x0, x22
+    mov x1, #1
+    mov x2, x20
+    blr x16
+    adr x1, fence
+    bl lookup
+    mov x0, x22
+    mov x1, x23
+    mov x2, #0
+    mov x3, #0
+    blr x16
+    adr x1, signal
+    bl lookup
+    mov x27, x16
+    adr x1, wait
+    bl lookup
+    mov x0, x23
+    cmp w28, #4
+    b.ne park
+    svc #0x1e
+    mov x24, x0
+    mov x0, x23
+    mov x1, #0xf080
+    movk x1, #0x2fa, lsl #16
+    blr x16
+    cmp x0, #2
+    b.ne fail
+    svc #0x1e
+    sub x0, x0, x24
+    mov x1, #0xa600
+    movk x1, #0xe, lsl #16
+    cmp x0, x1
+    b.lo fail
+    ldr w1, [x26, #4092]
+    cbnz w1, fail
+    ldr w1, [x26]
+    cbnz w1, fail
+    adr x0, event
+    mov x1, #0
+    mov x2, #9
+    blr x27
+    adr x1, wait
+    bl lookup
+    mov x0, x23
+    b await
+park:
+    adr x1, producer
+    stlr x27, [x1]
+await:
+    mov x1, #-1
+    blr x16
+    cmp x0, #1
+    b.hi fail
+    ldr w1, [x26, #4092]
+    cmp w1, #12
+    b.ne fail
+    ldr w1, [x26]
+    cmp w1, #12
+    b.ne fail
+    svc #7
 release:
     adr x1, pool_close
     bl lookup
@@ -191,6 +307,9 @@ lookup:
     mov x16, x0
     ret x17
 other:
+    ldr w28, mode
+    cmp w28, #5
+    b.hs produce
     mov x19, #0
 repeat:
     mov x0, #0
@@ -206,6 +325,23 @@ repeat:
     cbz w0, repeat
     mov w0, #2
     stlr w0, [x1]
+    svc #0xa
+produce:
+    mov x0, #1
+    lsl x0, x0, #20
+    svc #0xb
+    adr x1, producer
+    ldar x16, [x1]
+    cbz x16, produce
+    cmp w28, #6
+    b.ne signal_cpu
+    svc #0x4e58
+    svc #0xa
+signal_cpu:
+    adr x0, event
+    mov x1, #0
+    mov x2, #9
+    blr x16
     svc #0xa
 
 .org 0x10000
@@ -237,6 +373,13 @@ end: .asciz "nvnCommandBufferEndRecording"
 submit: .asciz "nvnQueueSubmitCommands"
 finish: .asciz "nvnQueueFinish"
 pool_close: .asciz "nvnMemoryPoolFinalize"
+event_defaults: .asciz "nvnEventBuilderSetDefaults"
+event_storage: .asciz "nvnEventBuilderSetStorage"
+event_init: .asciz "nvnEventInitialize"
+signal: .asciz "nvnEventSignal"
+wait_event: .asciz "nvnCommandBufferWaitEvent"
+signal_event: .asciz "nvnCommandBufferSignalEvent"
+copy_buffer: .asciz "nvnCommandBufferCopyBufferToBuffer"
 .balign 4
 payload: .word 0x6543abcd
 .org 0x1fffc
@@ -253,5 +396,7 @@ queue: .zero 256
 sync: .zero 256
 pool: .zero 256
 commands: .zero 256
+event: .zero 64
+producer: .quad 0
 .org 0x30000
 storage: .zero 0x10000

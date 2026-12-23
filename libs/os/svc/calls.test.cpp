@@ -95,6 +95,30 @@ private:
     Registers registers_{};
 };
 
+TEST_CASE("A deferred thunk keeps a racing completion and ignores duplicate or late wakes") {
+    Caller caller;
+    unsigned calls{};
+    std::shared_ptr<ThunkWait> wait;
+    caller.kernel->thunks = {kCode, 8, 0x4e56, [&](cpu::Registers&) -> Thunks::Outcome {
+                                 ++calls;
+                                 if (calls == 1) {
+                                     wait = std::make_shared<ThunkWait>(kNoDeadline, 42);
+                                     wait->Complete(7);
+                                     wait->Complete(8);
+                                 } else {
+                                     wait = std::make_shared<ThunkWait>(Clock::now() + 5ms, 42);
+                                 }
+                                 return wait;
+                             }};
+    CHECK(caller.Call(0x4e56, {123, 456}) == Registers{7, 456});
+    const auto start = Clock::now();
+    CHECK(caller.Call(0x4e56, {123, 456}) == Registers{42, 456});
+    CHECK(Clock::now() >= start + 5ms);
+    wait->Complete(9);
+    CHECK(caller.Call(0x4e56)[0] == 42);
+    CHECK(calls == 3);
+}
+
 TEST_CASE("Both generated SVC tables carry split inputs, outputs and named refusals") {
     for (bool a64 : {false, true}) {
         CAPTURE(a64);
