@@ -381,6 +381,14 @@ Result Recorder::Execute(const Binding& args) {
             }
             return Append(buffer,
                           BindVertexBuffers{static_cast<u32>(args.index), {{args.address, args.size}}, true});
+        } else if constexpr (fn == CommandBufferSetAlphaRef) {
+            return Append(buffer, SetAlphaRef{args.ref});
+        } else if constexpr (fn == CommandBufferSetBlendColor) {
+            const auto rgba = memory_.Read<std::array<f32, 4>>(args.rgba.address);
+            if (!rgba) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            return Append(buffer, SetBlendColor{*rgba});
         } else if constexpr (fn == CommandBufferBindBlendState || fn == CommandBufferBindColorState ||
                              fn == CommandBufferBindChannelMaskState ||
                              fn == CommandBufferBindMultisampleState || fn == CommandBufferBindPolygonState ||
@@ -931,6 +939,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferInsertCheckpointDynamic{}, a64::CommandBufferInsertCheckpointDynamic{});
     route(a32::CommandBufferInsertCheckpointStatic{}, a64::CommandBufferInsertCheckpointStatic{});
     route(a32::CommandBufferBindBlendState{}, a64::CommandBufferBindBlendState{});
+    route(a32::CommandBufferSetAlphaRef{}, a64::CommandBufferSetAlphaRef{});
+    route(a32::CommandBufferSetBlendColor{}, a64::CommandBufferSetBlendColor{});
     route(a32::CommandBufferBindColorState{}, a64::CommandBufferBindColorState{});
     route(a32::CommandBufferBindChannelMaskState{}, a64::CommandBufferBindChannelMaskState{});
     route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});

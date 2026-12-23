@@ -213,6 +213,13 @@ struct BindBlend {
 };
 struct BindColor {
     bool blend;
+    Compare alpha_test;
+};
+struct SetAlphaRef {
+    f32 reference;
+};
+struct SetBlendColor {
+    std::array<f32, 4> rgba;
 };
 struct BindChannelMask {
     u8 mask;
@@ -303,7 +310,7 @@ using Command = std::variant<
     SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
     SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
     SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle,
-    ResolveDepthBuffer, SetPolygonOffsetClamp, SetSampleMask, SetStencil>;
+    ResolveDepthBuffer, SetPolygonOffsetClamp, SetSampleMask, SetStencil, SetAlphaRef, SetBlendColor>;
 
 enum class Error {
     UnknownFunction,

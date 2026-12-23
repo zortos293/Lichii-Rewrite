@@ -210,9 +210,10 @@ State Describe(const Capabilities& caps, const DrawState& draw, Topology topolog
         }
         state.patch_control_points = draw.patch_control_points;
     }
-    if (draw.alpha_test != Compare::Always) {
+    if (draw.alpha_test > Compare::Always) {
         Unsupported("alpha test");
     }
+    state.alpha_test = draw.raster.discard ? Compare::Always : draw.alpha_test;
     if (draw.indices) {
         const auto type = draw.indices->type;
         if (type == IndexType::U8 && !caps.index_type_uint8) {

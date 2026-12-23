@@ -68,6 +68,16 @@ formats and storage image format features. The image owner must also check actua
 combinations, dimensions, sampled views and filtering. Import expects trusted translator
 output, not arbitrary SPIR-V. There is no eviction, filesystem store or guest API here.
 
+The alpha comparison selects a graphics pipeline unless rasterization is
+discarded. `Always` leaves the fragment
+module at its default. Other comparisons require the translator's [alpha test](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/emit_io.c#L27-L52).
+The pipeline checks the unsigned specialization constant (ID 0, default 7),
+the reference load from push member 0, component 2, and the comparison and
+discard instructions before specializing the fragment stage. The renderer
+pushes [the reference at byte 24](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L12588)
+after binding the draw's push block. Neither that value nor the RGBA blend
+constant selects a different pipeline.
+
 For point lists, the [translated vertex shader](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L3404-L3409)
 writes `PointSize`. The fixed size comes from push byte 48, not the pipeline key.
 Line lists, strips and wireframe polygons use a static line width in the key.
