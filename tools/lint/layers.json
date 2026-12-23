@@ -34,6 +34,10 @@
     "apps/desktop": ["apps/desktop/*", "session", "session/transport", "settings", "online"]
   },
   "externals": {
+    "toml++": {
+      "headers": "^toml\\+\\+/",
+      "allowed": ["settings"]
+    },
     "ScarletNX": {
       "headers": "^(scarletnx|recompiler|nx/gpu/shader)/|(^|/)snx[_-]|(^|/)jit_service\\.h$|(^|/)nvn_obj\\.h$",
       "allowed": ["cpu/snx", "gpu/shader/snx"]
