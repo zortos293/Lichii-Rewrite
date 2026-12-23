@@ -52,17 +52,48 @@ std::expected<void, std::string> VulkanRenderer::RegisterGraphics(Program progra
                                                                   const shader::Translated& vertex,
                                                                   const shader::Translated& fragment,
                                                                   u32 push_bytes) {
+    return RegisterStages(program, vertex, nullptr, fragment, push_bytes);
+}
+
+std::expected<void, std::string> VulkanRenderer::RegisterPatches(Program program,
+                                                                 const shader::Translated& vertex,
+                                                                 const shader::Translated& evaluation,
+                                                                 const shader::Translated& fragment,
+                                                                 u32 push_bytes) {
+    return RegisterStages(program, vertex, &evaluation, fragment, push_bytes);
+}
+
+std::expected<void, std::string> VulkanRenderer::RegisterStages(Program program,
+                                                                const shader::Translated& vertex,
+                                                                const shader::Translated* evaluation,
+                                                                const shader::Translated& fragment,
+                                                                u32 push_bytes) {
     CheckOwner();
     if (programs_.contains(program.key)) {
         return std::unexpected("program key already registered");
     }
     DescriptorPlan plan;
     const auto& limits = Caps().properties.limits;
-    if (!plan.Add(vertex, limits) || !plan.Add(fragment, limits)) {
+    if (!plan.Add(vertex, limits) || !plan.Add(fragment, limits) ||
+        (evaluation && !plan.Add(*evaluation, limits))) {
         return std::unexpected("unsupported graphics descriptor layout");
     }
     if (push_bytes > 128 || push_bytes % sizeof(u32)) {
         return std::unexpected("invalid graphics push constant range");
+    }
+    const auto feedback = FeedbackStride(vertex.spirv);
+    const PipelineShader* tes{};
+    if (evaluation) {
+        const auto caps = ShaderCaps(shader::Stage::TessEvaluation);
+        if (!caps || feedback || push_bytes < 80 || program.shaders.size() != 3) {
+            return std::unexpected("unsupported tessellation program");
+        }
+        const auto imported = pipelines_->Import(shader::Stage::TessEvaluation, *caps, *evaluation);
+        if (!imported) {
+            return std::unexpected(
+                std::format("evaluation: {} ({})", imported.error().operation, int(imported.error().result)));
+        }
+        tes = *imported;
     }
     const auto vs = pipelines_->Import(shader::Stage::Vertex, *ShaderCaps(shader::Stage::Vertex), vertex);
     if (!vs) {
@@ -79,7 +110,8 @@ std::expected<void, std::string> VulkanRenderer::RegisterGraphics(Program progra
                                           push_bytes,
                                           {program.shaders.begin(), program.shaders.end()},
                                           std::move(plan),
-                                          FeedbackStride(vertex.spirv)});
+                                          feedback,
+                                          tes});
     return {};
 }
 
@@ -117,10 +149,7 @@ void VulkanRenderer::Bind(Pipeline pipeline, const Bindings& bindings, VkPipelin
     api.vkCmdBindPipeline(commands_, point, pipeline.handle);
     const auto push = bindings.push_constants;
     if (!push.empty()) {
-        const VkShaderStageFlags stages = point == VK_PIPELINE_BIND_POINT_GRAPHICS
-                                              ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                                              : VK_SHADER_STAGE_COMPUTE_BIT;
-        api.vkCmdPushConstants(commands_, pipeline.layout, stages, 0, static_cast<u32>(push.size()),
+        api.vkCmdPushConstants(commands_, pipeline.layout, pipeline.stages, 0, static_cast<u32>(push.size()),
                                push.data());
     }
 }
@@ -152,6 +181,9 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             throw Error{"render area or scissor", VK_ERROR_FEATURE_NOT_PRESENT};
         }
         const auto& stages = Lookup(state.bindings, true);
+        if (stages.evaluation && indirect) {
+            throw Error{"indirect patches", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
         if (state.feedback && (!stages.feedback_stride || indirect)) {
             throw Error{"transform feedback", VK_ERROR_FEATURE_NOT_PRESENT};
         }
@@ -167,7 +199,8 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
                 topology = Topology::Triangles;
             }
         }
-        const auto pipeline = pipelines_->Graphics(*stages.first, *stages.fragment, pipeline_state, topology);
+        const auto pipeline = pipelines_->Graphics(*stages.first, *stages.fragment, pipeline_state, topology,
+                                                   stages.evaluation);
         if (!pipeline) {
             throw pipeline.error();
         }

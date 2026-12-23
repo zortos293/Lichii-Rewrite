@@ -1,14 +1,21 @@
 #include "gpu/vk/renderer/renderer.hpp"
 
+#include "gpu/vk/pipeline/patch.hpp"
 #include "os/kernel/memory/memory.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <spirv-tools/libspirv.hpp>
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <limits>
 
 #include "stream.flat.frag.inc"
 #include "stream.frag.inc"
+#include "stream.patch.vert.inc"
+#include "stream.point.tese.inc"
+#include "stream.tese.inc"
 #include "stream.vert.inc"
 
 namespace lichii::gpu::vk {
@@ -104,6 +111,140 @@ struct Scene {
         }
     }
 };
+
+TEST_CASE("Control stages specialize the output count and sparse evaluation inputs within device limits") {
+    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_3);
+    for (const auto size : {1u, 3u, 4u, 32u}) {
+        for (const auto mask : {0u, 1u << 5, 0x40000011u, 0x7fffffffu}) {
+            CAPTURE(size, mask);
+            REQUIRE(validator.Validate(pipeline::ControlShader(size, mask)));
+        }
+    }
+    VkPhysicalDeviceLimits limits{};
+    limits.maxVertexOutputComponents = 24;
+    limits.maxFragmentInputComponents = 4;
+    limits.maxTessellationControlPerVertexInputComponents = 24;
+    limits.maxTessellationControlPerVertexOutputComponents = 24;
+    limits.maxTessellationEvaluationInputComponents = 24;
+    limits.maxTessellationEvaluationOutputComponents = 8;
+    limits.maxTessellationControlPerPatchOutputComponents = 6;
+    limits.maxTessellationControlTotalOutputComponents = 38;
+    const auto locations = [&] {
+        return pipeline::PatchLocations(limits, 4, kPatchVertex, kEvaluation, kFragment);
+    };
+    CHECK(locations() == 1u << 5);
+    SECTION("sparse input location") {
+        limits.maxTessellationControlPerVertexInputComponents = 20;
+    }
+    SECTION("patch levels") {
+        limits.maxTessellationControlPerPatchOutputComponents = 5;
+    }
+    SECTION("combined output") {
+        limits.maxTessellationControlTotalOutputComponents = 37;
+    }
+    SECTION("evaluation outputs") {
+        limits.maxTessellationEvaluationOutputComponents = 7;
+    }
+    CHECK_THROWS_AS(locations(), Error);
+}
+
+TEST_CASE("A generated control stage forwards positions, attributes and six independent patch levels") {
+    Scene scene;
+    const std::array hashes{ShaderHash{1}, ShaderHash{2}, ShaderHash{3}};
+    const Program program{ProgramKey{8}, hashes};
+    const auto stage = [](std::span<const u32> words) {
+        return shader::Translated{{words.begin(), words.end()}, {}};
+    };
+    const auto vertex = stage(kPatchVertex), fragment = stage(kFragment);
+    auto evaluation = stage(kEvaluation);
+    evaluation.resources.push_back({3, 0, shader::UniformBuffer{0, 32, false}});
+    auto& gpu = *scene.gpu;
+    CHECK_FALSE(gpu.RegisterPatches(program, vertex, fragment, fragment, 80));
+    CHECK_FALSE(gpu.RegisterPatches(program, vertex, evaluation, fragment, 76));
+    CHECK_FALSE(gpu.RegisterPatches({program.key, {}}, vertex, evaluation, fragment, 80));
+    REQUIRE(gpu.RegisterPatches(program, vertex, evaluation, fragment, 80));
+    CHECK_FALSE(gpu.RegisterGraphics(program, vertex, fragment, 0));
+    scene.state.raster = {};
+    scene.viewport = {0, 0, kWidth, kHeight, 0, 1, {}};
+    std::array<f32, 20> push{};
+    std::array<f32, 8> expected{};
+    const Binding uniform{3, 0, 0, std::as_bytes(std::span{expected})};
+    scene.state.bindings = {program, {&uniform, 1}, std::as_bytes(std::span{push})};
+    auto& points = scene.state.patch_control_points;
+    points = 3;
+    SECTION("wrong topology") {
+        gpu.Draw(scene.state, {Topology::Triangles, scene.draw});
+        REQUIRE(gpu.Failure());
+        scene.CheckPixels(0);
+    }
+    SECTION("no evaluation stage") {
+        scene.state.bindings = {kProgram, {}};
+        gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+        REQUIRE(gpu.Failure());
+        scene.CheckPixels(0);
+    }
+    SECTION("missing control-stage input") {
+        const Program incompatible{ProgramKey{9}, hashes};
+        REQUIRE(gpu.RegisterPatches(incompatible, stage(kVertex), evaluation, fragment, 80));
+        scene.state.bindings.program = incompatible;
+        gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+        REQUIRE(gpu.Failure());
+        CHECK(gpu.Failure()->operation == "tessellation stage interface");
+        scene.CheckPixels(0);
+    }
+    SECTION("point mode without point size") {
+        const Program point{ProgramKey{9}, hashes};
+        REQUIRE(gpu.RegisterPatches(point, vertex, stage(kPointEvaluation), fragment, 80));
+        scene.state.bindings = {point, {}, std::as_bytes(std::span{push})};
+        push.fill(1);
+        gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+        REQUIRE(gpu.Failure());
+        CHECK(gpu.Failure()->operation == "tessellation point mode");
+        scene.CheckPixels(0);
+    }
+    SECTION("rejected evaluation module") {
+        gpu.RejectShader(hashes[1], true);
+        gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+        REQUIRE(gpu.Failure());
+        scene.CheckPixels(0);
+    }
+    SECTION("discard retains patch stages and the evaluation uniform") {
+        expected = {3, 5, 6, 7, 2, 8, std::bit_cast<f32>(points)};
+        std::copy_n(expected.begin() + 4, 2, push.begin() + 14);
+        std::copy_n(expected.begin(), 4, push.begin() + 16);
+        for (bool discard : {true, false}) {
+            scene.state.raster.discard = discard;
+            scene.streams[0].buffer = scene.Resolve(kOffset, sizeof(kVertices));
+            scene.color->image.storage = scene.Resolve(kTarget, kWidth * kHeight * 4);
+            gpu.Draw(scene.state, {Topology::Patches, scene.draw});
+            gpu.LandWrites({});
+            REQUIRE_FALSE(gpu.Failure());
+            for (u32 i = 0; i < kWidth * kHeight; ++i) {
+                CHECK(scene.arena->Read<u32>(kBase + kTarget + 4 * i) == (discard ? 0u : 0xffffffffu));
+            }
+        }
+    }
+    SECTION("patch levels and sizes change between draws") {
+        for (const auto count : {3u, 4u, 3u}) {
+            points = count;
+            const auto level = static_cast<f32>(count);
+            expected = {level, 5, 6, 7, 2, level + 5, std::bit_cast<f32>(count)};
+            std::copy_n(expected.begin() + 4, 2, push.begin() + 14);
+            std::copy_n(expected.begin(), 4, push.begin() + 16);
+            scene.streams[0].buffer = scene.Resolve(kOffset, sizeof(kVertices));
+            scene.color->image.storage = scene.Resolve(kTarget, kWidth * kHeight * 4);
+            gpu.Draw(scene.state, {Topology::Patches, Direct{count, 4 - count}});
+            gpu.LandWrites({});
+            if (gpu.Failure()) {
+                FAIL(gpu.Failure()->operation);
+            }
+            for (u32 i = 0; i < kWidth * kHeight; ++i) {
+                CHECK(scene.arena->Read<u32>(kBase + kTarget + 4 * i) ==
+                      (count == 4 ? 0xff00ffffu : 0xffffffffu));
+            }
+        }
+    }
+}
 
 TEST_CASE("A vertex stage without feedback outputs cannot silently accept a capture target") {
     Scene scene;

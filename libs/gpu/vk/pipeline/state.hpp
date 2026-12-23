@@ -42,6 +42,7 @@ struct Face {
 
 struct State {
     VkPrimitiveTopology topology{};
+    u32 patch_control_points{};
     bool restart{};
     std::vector<Stream> streams;
     std::vector<Input> inputs;
