@@ -389,8 +389,8 @@ bool Scheduler::Poll(GuestThread& self, SafePoint point) {
     }
     if (self.poll_ || self.state_ == GuestThread::State::Released) {
         const auto* next = Best(self.core_, false);
-        if (point == SafePoint::Branch && !holding_ && self.admitted_ && next &&
-            next->Priority() < self.Priority() && PreemptionDisabled(self)) {
+        if (point == SafePoint::Branch && !holding_ && self.admitted_ && (self.mask_ & Bit(self.core_)) &&
+            next && next->Priority() < self.Priority() && PreemptionDisabled(self)) {
             if (!WriteTls(self, 0x102, u16{1}).Ok()) {
                 return false;
             }

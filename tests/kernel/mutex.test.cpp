@@ -97,7 +97,7 @@ TEST_CASE("kernel_mutex: best waiter gets the lock ahead of a direct word handof
     q.Lock(b, a);
     q.Lock(e, a);
     CHECK(a.thread->Priority() == 40);
-    CHECK(q.sync.UnlockTo(kMutex, {0x777}) == false);
+    CHECK_FALSE(q.sync.UnlockTo(kMutex, {0x777}).value());
     q.Woke(e);
     CHECK_FALSE(b.Done());
     CHECK(q.Word() == (e.handle.value | kBit));
@@ -107,9 +107,9 @@ TEST_CASE("kernel_mutex: best waiter gets the lock ahead of a direct word handof
     CHECK(q.sync.Unlock(kMutex).Ok());
     q.Woke(b);
     CHECK(q.Word() == b.handle.value);
-    CHECK(q.sync.UnlockTo(kMutex, {0x777}) == true);
+    CHECK(q.sync.UnlockTo(kMutex, {0x777}).value());
     CHECK(q.Word() == (0x777 | kBit));
-    CHECK(q.sync.UnlockTo(kMutex, {}) == false);
+    CHECK_FALSE(q.sync.UnlockTo(kMutex, {}).value());
     CHECK(q.Word() == 0);
 }
 

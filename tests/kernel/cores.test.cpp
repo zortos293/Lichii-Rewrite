@@ -410,6 +410,31 @@ TEST_CASE("kernel_cores: interrupt deferral ends at an SVC or when the TLS count
     }
 }
 
+TEST_CASE("kernel_cores: a TLS disable count cannot defer a mandatory affinity change") {
+    std::atomic<bool> poll{false}, taken{false};
+    std::atomic<unsigned> resumed{6};
+    World world;
+    auto& scheduler = world.scheduler;
+    auto& memory = world.process->Memory();
+    auto holder = scheduler.Create(world.process, {2, 0x1000, 45, 0, 1}).value();
+    auto waiter = world.New(43);
+    REQUIRE(memory.Write(0x1100, u16{3}));
+    const auto start = scheduler.Start(*holder, [&](GuestThread& self) {
+        if (Until([&] { return poll.load(); }) && scheduler.Poll(self)) {
+            resumed = scheduler.Inspect(self).core;
+        }
+    });
+    REQUIRE(start.Ok());
+    REQUIRE(scheduler.Start(*waiter, [&](auto&) { taken = true; }).Ok());
+    REQUIRE(scheduler.Inspect(*waiter).queued);
+    REQUIRE(scheduler.SetAffinity(*holder, 1, 2).Ok());
+    poll = true;
+    scheduler.Join();
+    CHECK(resumed == 1);
+    CHECK(taken);
+    CHECK(memory.Read<u16>(0x1102) == 0);
+}
+
 TEST_CASE("kernel_cores: a fault worker lends only its own core and polls before returning") {
     for (const u64 mask : {1u, 3u}) {
         std::atomic<bool> start{false}, lent{false}, finish{false};
