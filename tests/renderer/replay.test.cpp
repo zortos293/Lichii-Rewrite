@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <tuple>
 
 namespace lichii::gpu {
@@ -419,8 +420,19 @@ TEST_CASE("Refused graphics registrations leave the program key available for re
     REQUIRE_FALSE(fs_uniform.resources.empty());
     constexpr std::array hashes{ShaderHash{7}, ShaderHash{8}};
     const Program program{ProgramKey{5}, hashes};
-    CHECK_FALSE(renderer.RegisterGraphics(program, vs_uniform, fs, 128));
-    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs_uniform, 128));
+    const auto storage = [&](shader::Stage stage, std::span<const u32> header) {
+        auto caps = *renderer.ShaderCaps(stage);
+        caps.uniform_buffers = 2;
+        const auto result = shader::Translate(
+            {shader::GuestIsa::Maxwell, stage, std::as_bytes(std::span{uniform}), header, {}, caps});
+        REQUIRE(result);
+        REQUIRE(std::get<shader::UniformBuffer>(result->resources.at(0).source).storage_descriptor);
+        return *result;
+    };
+    CHECK_FALSE(renderer.RegisterGraphics(program, storage(Vertex, vertex_header), fs, 128));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, storage(Fragment, fragment_header), 128));
+    REQUIRE(renderer.RegisterGraphics({ProgramKey{6}, hashes}, vs_uniform, fs, 128));
+    REQUIRE(renderer.RegisterGraphics({ProgramKey{7}, hashes}, vs, fs_uniform, 128));
     CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 3));
     CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 132));
     CHECK_FALSE(renderer.RegisterGraphics(program, {}, fs, 128));
@@ -524,6 +536,197 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
         REQUIRE(std::chrono::steady_clock::now() < end);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
+}
+
+constexpr u64 Constant(u32 reg, u64 bank, u64 word) {
+    return 0x4c98078000070000 | bank << 34 | word << 20 | reg;
+}
+
+shader::CachedShader RegisterTextured(Renderer& renderer, Program program) {
+    shader::ShaderCache cache;
+    constexpr std::array<u32, 20> vertex_header{0x481};
+    std::array<u32, 20> fragment_header{0x1481};
+    fragment_header[18] = 15;
+    constexpr std::array<u64, 18> vertex{kSchedule,          0xefd87f802fc7ff00, 0x3848000001f70001,
+                                         0x0400000000270002, kSchedule,          0x3848000001e70202,
+                                         0x044bf80000070101, 0x044bf80000070202, kSchedule,
+                                         Constant(3, 3, 0),  Mov(4, 1),          Position(0, 1),
+                                         kSchedule,          Position(1, 2),     Position(2, 3),
+                                         Position(3, 4),     kSchedule,          kExit};
+    constexpr std::array<u64, 7> fragment{
+        kSchedule, Constant(4, 3, 4), Constant(5, 2, 0), Constant(6, 2, 10), kSchedule, 0xde800007a0670400,
+        kExit};
+    const auto& vs = Specialize(renderer, cache, shader::Stage::Vertex, vertex, vertex_header);
+    const auto& fs = Specialize(renderer, cache, shader::Stage::Fragment, fragment, fragment_header);
+    REQUIRE(vs.resources.size() == 1);
+    REQUIRE(fs.resources.size() == 3);
+    const auto texture = std::ranges::find(fs.resources, 34, &shader::Resource::binding);
+    REQUIRE(texture != fs.resources.end());
+    const auto& handle = std::get<shader::Texture>(texture->source).handle;
+    REQUIRE(handle.bank == 2);
+    REQUIRE(handle.byte_offset == 40);
+    const auto integer = shader::Translate({shader::GuestIsa::Maxwell,
+                                            shader::Stage::Fragment,
+                                            std::as_bytes(std::span{fragment}),
+                                            fragment_header,
+                                            {.integer_textures = 1},
+                                            *renderer.ShaderCaps(shader::Stage::Fragment)});
+    REQUIRE(integer);
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, *integer, 128));
+    auto unsupported = fs;
+    auto& sampled = *std::ranges::find(unsupported.resources, 34, &shader::Resource::binding);
+    auto& source = sampled.source;
+    std::get<shader::Texture>(source).count = 2;
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, unsupported, 128));
+    source = shader::Auxiliary::RootTable;
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, unsupported, 128));
+    sampled = vs.resources.front();
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, unsupported, 128));
+    REQUIRE(renderer.RegisterGraphics(program, vs, fs, 128));
+    CHECK_FALSE(renderer.RegisterGraphics(program, vs, fs, 0));
+    return shader::CachedShader{fs};
+}
+
+TEST_CASE("Translated graphics descriptors feed uniforms and a filtered image through the draw fence") {
+    Fixture f;
+    constexpr std::array hashes{ShaderHash{1}, ShaderHash{2}};
+    const Program program{ProgramKey{7}, hashes};
+    const auto fragment = RegisterTextured(*f.gpu, program);
+    constexpr u32 red = 0xff0000ff, blue = 0xffff0000, white = 0xffffffff, green = 0xff00ff00;
+    REQUIRE(f.gpu->WillWrite({kBase, 128}));
+    REQUIRE(f.arena->Write<u32>(kBase, red));
+    REQUIRE(f.arena->Write<u32>(kBase + 4, blue));
+    REQUIRE(f.arena->Write<u32>(kBase + 8, green));
+    REQUIRE(f.arena->Write<u32>(kBase + 12, green));
+    constexpr std::array<u64, 2> addresses{kGpu + 8, kGpu};
+    std::array<f32, 32> push{0, 1};
+    push[12] = 1;
+    const std::array viewports{Viewport{0, 0, kWidth, kHeight, 0, 1, Rect{2, 0, kWidth - 2, kHeight}}};
+    const auto draw = [&](f32 depth, f32 u, SamplerDescription sampler, u32 expected, u32 slot = 1,
+                          f32 v = 0.5f) {
+        std::array<u32, 12> table{std::bit_cast<u32>(v)};
+        table[8] = 1 - slot;
+        table[10] = slot;
+        const auto selected = fragment.ReadHandle({1, 34}, 0, 0, [&](u32 bank, u32 offset) {
+            REQUIRE(bank == 2);
+            return table.at(offset / 4);
+        });
+        REQUIRE(selected == slot);
+        REQUIRE(f.gpu->WillWrite({kBase + 20, 48}));
+        REQUIRE(f.arena->Write<f32>(kBase + 20, depth));
+        REQUIRE(f.arena->Write<f32>(kBase + 36 + 16, u));
+        const auto vertex_data = f.Buffer(kGpu + 20, 16);
+        const auto coords = f.Buffer(kGpu + 36, 32);
+        const auto texture_data = f.Buffer(addresses.at(*selected), 8);
+        REQUIRE(vertex_data);
+        REQUIRE(coords);
+        REQUIRE(texture_data);
+        const ImageView image{texture_data->value, Format::Rgba8Unorm, {2, 1}, Linear{8}};
+        const auto pinned = f.Image(Format::Rgba8Unorm);
+        const std::array colors{std::optional{ColorTarget{pinned.value}}};
+        std::array resources{
+            Binding{1, 34, 0, SampledImage{image, SamplerId{7}, sampler}}, Binding{1, 3, 0, coords->value},
+            Binding{1, 2, 0, std::as_bytes(std::span{table})}, Binding{0, 3, 0, vertex_data->value}};
+        DrawState state{.submission = {},
+                        .bindings = {program, resources, std::as_bytes(std::span{push})},
+                        .colors = colors,
+                        .viewports = viewports};
+        f.gpu->Draw(state, {Topology::Triangles, Direct{3}});
+        table.fill(0);
+        resources[0].resource = SamplerId{};
+        f.gpu->LandWrites({});
+        if (auto failure = f.gpu->Failure()) {
+            FAIL(failure->operation << ": " << failure->result);
+        }
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kWidth; ++x) {
+                CAPTURE(x, y, depth, u);
+                const auto pixel = f.arena->Read<u32>(kBase + kTarget + y * kPitch + x * 4);
+                REQUIRE(pixel == (Red(x, y) ? expected : 0u));
+            }
+        }
+    };
+    for (int i = 0; i < 8; ++i) {
+        draw(0, 0.25f, {}, red);
+    }
+    draw(0, 0.25f, {}, green, 0);
+    draw(0, 0.25f, {}, red, 1);
+    draw(-4, 0.75f, {}, red);
+    draw(0, 0.75f, {}, blue);
+    draw(0, 1.25f, {}, red);
+    draw(0, 1.25f, {.address_u = SamplerAddress::ClampToEdge}, blue);
+    draw(0, 1.25f, {.address_u = SamplerAddress::ClampToBorder, .border_color = {1, 1, 1, 1}}, white);
+    draw(0, 0.5f, {.min_filter = SamplerFilter::Linear, .mag_filter = SamplerFilter::Linear}, 0xff800080);
+    if (f.gpu->Caps().max_custom_border_color_samplers) {
+        draw(0, 1.25f, {.address_u = SamplerAddress::ClampToBorder, .border_color = {0, 1, 0, 1}}, green);
+    }
+    const auto previous = f.gpu->Resolve(kPool, 0, 8);
+    REQUIRE(previous);
+    REQUIRE(f.gpu->WillWrite({kBase, 4}));
+    REQUIRE(f.arena->Write<u32>(kBase, white));
+    const auto refreshed = f.gpu->Resolve(kPool, 0, 8);
+    REQUIRE(refreshed);
+    REQUIRE(refreshed->generation != previous->generation);
+    draw(0, 0.25f, {}, white);
+    draw(0, 0.75f, {.address_v = SamplerAddress::ClampToBorder, .border_color = {0, 0, 0, 1}}, 0xff000000, 1,
+         1.25f);
+}
+
+TEST_CASE("Invalid descriptors stop the draw without submitting or changing the target") {
+    Fixture f;
+    constexpr std::array hashes{ShaderHash{3}, ShaderHash{4}};
+    const Program program{ProgramKey{8}, hashes};
+    RegisterTextured(*f.gpu, program);
+    const auto texture = f.Buffer(kGpu, 8);
+    REQUIRE(texture);
+    const ImageView image{texture->value, Format::Rgba8Unorm, {2, 1}, Linear{8}};
+    REQUIRE(f.gpu->WillWrite({kBase + kTarget, 4}));
+    REQUIRE(f.arena->Write<u32>(kBase + kTarget, 0x12345678));
+    const auto pinned = f.Image(Format::Rgba8Unorm);
+    const std::array colors{std::optional{ColorTarget{pinned.value}}};
+    const std::array viewports{Viewport{0, 0, kWidth, kHeight, 0, 1, {}}};
+    const std::array<std::byte, 128> bytes{};
+    std::array bindings{Binding{0, 3, 0, std::span<const std::byte>{bytes}},
+                        Binding{1, 3, 0, std::span<const std::byte>{bytes}},
+                        Binding{1, 2, 0, std::span<const std::byte>{bytes}},
+                        Binding{1, 34, 0, SampledImage{image, SamplerId{4}, SamplerDescription{}}}};
+    auto& sampled = std::get<SampledImage>(bindings[3].resource);
+    SECTION("missing sampler state") {
+        sampled.description.reset();
+    }
+    SECTION("non-finite sampler LOD") {
+        sampled.description->lod_min = std::numeric_limits<f32>::quiet_NaN();
+    }
+    SECTION("unrepresentable custom border") {
+        sampled.description->address_u = SamplerAddress::ClampToBorder;
+        sampled.description->border_color = {0, 1, 0, 1};
+        if (f.gpu->Caps().max_custom_border_color_samplers) {
+            sampled.description->border_color[1] = std::numeric_limits<f32>::infinity();
+        }
+    }
+    SECTION("array element") {
+        bindings[3].element = 1;
+    }
+    SECTION("duplicate location") {
+        bindings[0] = bindings[1];
+    }
+    SECTION("short mapped uniform") {
+        bindings[1].resource = texture->value;
+    }
+    SECTION("wrong descriptor kind") {
+        bindings[0].resource = sampled;
+    }
+    SECTION("unsupported image format") {
+        sampled.image.format = Format::Rgba8Uint;
+    }
+    SECTION("stale image") {
+        REQUIRE(f.gpu->WillWrite({kBase, 4}));
+    }
+    const DrawState state{
+        .submission = {}, .bindings = {program, bindings, bytes}, .colors = colors, .viewports = viewports};
+    f.gpu->Draw(state, {Topology::Triangles, Direct{3}});
+    REQUIRE(f.gpu->Failure());
+    CHECK(f.arena->Read<u32>(kBase + kTarget) == 0x12345678);
 }
 
 } // namespace

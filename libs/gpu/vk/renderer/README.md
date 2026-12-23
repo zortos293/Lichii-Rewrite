@@ -17,7 +17,7 @@ surface or guest arena goes away.
    returns the current generation for one checked pool range. Stop on `Failure()`.
 3. Specialize each shader with `Renderer::ShaderCaps(stage)`. Only vertex, fragment and
    compute return capabilities. Use `Renderer::RegisterGraphics` for trusted vertex and
-   fragment output. Both resource lists must be empty. Graphics and compute share one
+   fragment output. Graphics and compute share one
    program key space. Use a fresh key per specialization and layout. G7 owns imported
    modules, even if the second import fails. See the [registration contract](../../../../docs/adr/gpu-contracts.md#translation-and-binding).
 4. Supply the replay resource provider. Pin buffer ranges, upload storage and image
@@ -47,6 +47,14 @@ Supply the same number of bytes on every draw. The pinned translator's
 reserves 128 bytes. The 64-byte range in the triangle test covers that specific pair of
 shaders, not every program. An empty descriptor list does not imply zero push bytes.
 
+The renderer packs each draw's uniforms into one mapped buffer at device-aligned offsets.
+The binding may start at an unaligned guest address. It copies the required bytes before
+`Draw` returns. The most recent descriptor layout, sets, uniform buffer, samplers and
+sampled images survive until at least the draw fence. After the fence, the renderer reuses
+the sets for the same program and pipeline. It compares sampler settings by value and
+checks the image view and storage generation before reusing uploaded texels. Switching
+descriptor layouts replaces this cache. No descriptor setup is needed for empty layouts.
+
 ## Scope and verification
 
 The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
@@ -54,7 +62,7 @@ with an optional scissor, RGBA8 transfers, buffer copy, barriers, direct
 descriptor-free compute, and direct non-indexed graphics with one RGBA8 UNORM color
 target, one signed viewport, optional vertex streams and no depth attachment. Rendering and blits use
 single-sample 2D views. Presentation uses a nearest blit to a FIFO UNORM
-swapchain. No general render-state recording, sampled textures, descriptors, stencil,
+swapchain. No general render-state recording, storage descriptors, stencil,
 masked color clear, frame capture, guest window calls or production resource
 provider. This path stages each operation separately. It is not a performance baseline.
 
@@ -107,8 +115,16 @@ compares every pixel against a pixel-center triangle equation and scissor, then 
 the Xvfb screen independently. The compute shader has no observable output; that test
 checks dispatch and retirement only.
 
+The descriptor test builds a second synthetic Maxwell pair. Vertex bank 3 controls Z.
+Fragment banks 3 and 2 supply coordinates, and `TEX.B` uses the handle from bank 2 at
+byte 40. A simulated table gives byte 32 a different texture. The test uses G3's handle
+reader, not guest pool resolution. It checks every output pixel after changing uniforms,
+filters, address modes and image generations. It tests an opaque green custom border on
+devices with `VK_EXT_custom_border_color` enabled and refusal otherwise.
+
 The synthetic instruction encodings and push layout use the pinned ScarletNX
 [Maxwell decoder](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sm53.decode),
+[texture instructions](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L1545-L1638),
 [integer operations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/sail/sm53_int.sail),
 [position fix](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/emit_io.c#L72-L120)
 and [push block declarations](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L3090-L3111)
