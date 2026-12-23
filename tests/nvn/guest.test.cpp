@@ -166,6 +166,17 @@ TEST_CASE("Window rotation and pins follow completed queue markers, not guest ob
     m.Call("nvnTextureFinalize", {kSecond});
     m.Call("nvnMemoryPoolFinalize", {kPool});
     CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    SECTION("The last live window blocks device teardown even after VI closes") {
+        m.Call("nvnCommandBufferFinalize", {kCommand});
+        m.Call("nvnQueueFinalize", {kQueue});
+        ++screen.binder;
+        m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+        REQUIRE(m.error == Error::InvalidState);
+        m.Call("nvnWindowFinalize", {kWindow});
+        CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Call("nvnDeviceFinalize", {kDevice});
+        return;
+    }
     const auto acquire = m.Lookup("nvnWindowAcquireTexture");
     m.Run(acquire, {kWindow, kSync, kIndex});
     CHECK(m.error == Error::InvalidObject);
@@ -516,6 +527,164 @@ TEST_CASE("Handle arrays and object identities stay within one address space") {
     m.Drain();
     CHECK(m.trace.completed.size() == 1);
     CHECK(second.trace.completed.empty());
+}
+
+TEST_CASE("Device maintenance preserves active lists and cannot complete a submitted upload") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    constexpr u64 pool = kData + 0xe000, storage = kData + 0x10000;
+    const auto page = m.arena->HostPage();
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, storage, page});
+    m.Call("nvnMemoryPoolBuilderSetFlags", {kBuilder, 0x22});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {pool, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const u32 payload = 0x12345678;
+    std::memcpy(m.arena->Base() + kBuilder, &payload, sizeof(payload));
+    m.Call("nvnCommandBufferUpdateUniformBuffer", {kCommand, kGpu, 128, 20, 4, kBuilder});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(m.arena->Base() + kBuilder, &list, sizeof(list));
+    CHECK(m.Call("nvnDeviceApplyDeferredFinalizes", {kDevice, 2}) == kDevice);
+    m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, list});
+    CHECK(m.Call("nvnDeviceApplyDeferredFinalizes", {kDevice, 0}) == kDevice);
+    CHECK(m.Call("nvnDeviceSetIntermediateShaderCache", {kDevice, 1}) == kDevice);
+    CHECK(m.Call("nvnDeviceSetIntermediateShaderCache", {kDevice, 0}) == kDevice);
+    CHECK(m.trace.issued.empty());
+    m.Run(m.Lookup("nvnDeviceFinalizeCommandHandle"), {kDevice, list});
+    CHECK(m.error == Error::InvalidHandle);
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    CHECK(m.error == Error::InvalidHandle);
+    m.Call("nvnMemoryPoolFinalize", {pool});
+    m.Call("nvnCommandBufferFinalize", {kCommand});
+    REQUIRE((m.guest.Pump() == 1u));
+    REQUIRE(m.trace.copies == std::vector{BufferRange{PoolId{1}, 20, 4, 1}});
+    m.Call("nvnDeviceApplyDeferredFinalizes", {kDevice, 0});
+    m.Run(m.Lookup("nvnQueueFinalize"), {kQueue});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+    CHECK(m.error == Error::InvalidState);
+    CHECK_FALSE(m.arena->Unmap(storage, page).Ok());
+    CHECK_FALSE(m.arena->Unmap(kUpload, page).Ok());
+    m.Drain();
+    CHECK(m.arena->Unmap(storage, page).Ok());
+    CHECK(m.arena->Unmap(kUpload, page).Ok());
+    m.Call("nvnQueueFinalize", {kQueue});
+    m.Call("nvnDeviceFinalize", {kDevice});
+}
+
+TEST_CASE("Device teardown refuses live buffers and retires leftover lists without recycling IDs") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    const auto record = [&] {
+        m.Call("nvnCommandBufferBeginRecording", {kCommand});
+        m.Call("nvnCommandBufferBarrier", {kCommand, 1});
+        return m.Call("nvnCommandBufferEndRecording", {kCommand});
+    };
+    const auto first = record();
+    const auto second = record();
+    m.Call("nvnQueueFinalize", {kQueue});
+    m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+    REQUIRE(m.error == Error::InvalidState);
+    m.Call("nvnCommandBufferFinalize", {kCommand});
+    REQUIRE(m.arena->Protect(kDevice, m.arena->HostPage(), P::Read).Ok());
+    m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+    REQUIRE(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Protect(kDevice, m.arena->HostPage(), P::ReadWrite).Ok());
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, first});
+    m.Call("nvnDeviceFinalize", {kDevice});
+    for (auto name : {"nvnDeviceApplyDeferredFinalizes", "nvnDeviceSetIntermediateShaderCache"}) {
+        CHECK(m.Run(m.Lookup(name), {kDevice, 1}) == kDevice);
+        CHECK(m.error == Error::InvalidObject);
+    }
+    m.Initialize();
+    const auto fresh = record();
+    CHECK(fresh != first);
+    CHECK(fresh != second);
+    std::memcpy(m.arena->Base() + kBuilder, &second, sizeof(second));
+    m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+    CHECK(m.error == Error::InvalidHandle);
+    m.Run(m.Lookup("nvnDeviceFinalizeCommandHandle"), {kDevice, second});
+    CHECK(m.error == Error::InvalidHandle);
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, fresh});
+}
+
+TEST_CASE("API 55 device queries guard their object, output and known item set") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    const auto get = m.Lookup("nvnDeviceGetInteger");
+    for (auto [item, value] : std::array<std::pair<u32, u32>, 9>{{{0, 55},
+                                                                  {1, 8},
+                                                                  {0x11, 256},
+                                                                  {0x12, 256},
+                                                                  {0x13, 4},
+                                                                  {0x14, 8},
+                                                                  {0x15, 512},
+                                                                  {0x16, 256},
+                                                                  {0x4e, 1024}}}) {
+        CAPTURE(item);
+        REQUIRE(m.Run(get, {kDevice, item, kBuilder}) == kDevice);
+        REQUIRE_FALSE(m.error);
+        CHECK(m.arena->Read<u32>(kBuilder) == value);
+    }
+    m.Run(get, {kDevice, 0x4e, kStack - 3});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(get, {kDevice, 0xffffffff, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.arena->Read<u32>(kBuilder) == 1024);
+    for (auto name : {"nvnDeviceApplyDeferredFinalizes", "nvnDeviceSetIntermediateShaderCache"}) {
+        const auto address = m.Lookup(name);
+        for (auto other : {u64{}, kQueue}) {
+            CHECK(m.Run(address, {other, 0}) == other);
+            CHECK(m.error == Error::InvalidObject);
+        }
+    }
+    std::memset(m.arena->Base() + kDevice, 0, sizeof(u64));
+    m.Run(get, {kDevice, 0x13, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(m.Lookup("nvnDeviceApplyDeferredFinalizes"), {kDevice, 0});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.arena->Read<u32>(kBuilder) == 1024);
+}
+
+TEST_CASE("A64 device modes and fast-clear hints belong to a single release device") {
+    Machine m;
+    m.Start();
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    m.Call("nvnDeviceBuilderSetFlags", {kBuilder, 0x48});
+    CHECK(m.Call("nvnDeviceBuilderGetFlags", {kBuilder}) == 0x48);
+    m.Run(m.Lookup("nvnDeviceInitialize"), {kDevice, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, kBuilder}) == 1);
+    CHECK(m.Call("nvnDeviceGetWindowOriginMode", {kDevice}) == 0);
+    CHECK(m.Call("nvnDeviceGetDepthMode", {kDevice}) == 0);
+    m.Call("nvnDeviceSetWindowOriginMode", {kDevice, 1});
+    CHECK(m.Call("nvnDeviceGetDepthMode", {kDevice}) == 0);
+    m.Call("nvnDeviceSetDepthMode", {kDevice, 1});
+    m.Run(m.Lookup("nvnDeviceSetDepthMode"), {kDevice, 2});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnDeviceGetWindowOriginMode", {kDevice}) == 1);
+    CHECK(m.Call("nvnDeviceGetDepthMode", {kDevice}) == 1);
+    CHECK(m.Call("nvnDeviceRegisterFastClearColor", {kDevice, kBuilder, 0x25}) == 1);
+    CHECK(m.Call("nvnDeviceRegisterFastClearColori", {kDevice, kBuilder, 0x28}) == 1);
+    CHECK(m.Call("nvnDeviceRegisterFastClearColorui", {kDevice, kBuilder, 0x27}) == 1);
+    CHECK(m.Call("nvnDeviceRegisterFastClearDepth", {kDevice}, 0.5f) == 1);
+    CHECK(m.Call("nvnDeviceRegisterFastClearStencil", {kDevice, 0x5a}) == 1);
+    m.Run(m.Lookup("nvnDeviceRegisterFastClearColor"), {kDevice, kStack - 12, 0x25});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnDeviceRegisterFastClearColorui"), {kDevice, kBuilder, 0x25});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnDeviceFinalize", {kDevice});
+    m.Run(m.Lookup("nvnDeviceRegisterFastClearDepth"), {kDevice}, 0.5f);
+    CHECK(m.error == Error::InvalidObject);
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, kBuilder}) == 1);
+    CHECK(m.Call("nvnDeviceGetWindowOriginMode", {kDevice}) == 0);
+    CHECK(m.Call("nvnDeviceGetDepthMode", {kDevice}) == 0);
 }
 
 TEST_CASE("A64 texture builders preserve the device, round-trip fields and reset unused dimensions") {
@@ -905,6 +1074,65 @@ TEST_CASE("Amberlith's compiled NvnLoadProcs and Finish reach guest NVN", "[.amb
                                  Function::QueueFinish});
     CHECK(m.trace.barriers == 1);
     CHECK(m.trace.completed.size() == 1);
+}
+
+TEST_CASE("Amberlith's compiled device initialization, version and pre-draw questions", "[.amberlith]") {
+    constexpr u64 image = 0x400000, stack = kStack - 0x1000;
+    constexpr u64 table_page = image + 0x186b000, table = table_page + 0x988;
+    constexpr u64 device = image + 0x186ca08;
+    constexpr u64 bootstrap = 0x1841c0, load = 0x185410, report = 0x44860;
+    constexpr u64 initialize = 0xeeb70, version = 0xeef38, ask = 0xf6a14, before_draw = 0xf6b4c;
+    Machine m;
+    REQUIRE(m.arena);
+    std::ifstream file("amberlith.nro", std::ios::binary);
+    std::vector<u8> code(0x3a2000);
+    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+    const auto redirect = [&](u64 site, u64 destination) {
+        const u32 branch = 0x14000000 | static_cast<u32>(((destination - (image + site)) >> 2) & 0x3ffffff);
+        std::memcpy(code.data() + site, &branch, sizeof(branch));
+    };
+    redirect(bootstrap, m.guest.Bootstrap());
+    redirect(report, kCaller + 4);
+    redirect(before_draw, kCaller + 4);
+    REQUIRE(m.arena->Map(image, 0x400000, T::Code, P::ReadExecute, code).Ok());
+    REQUIRE(m.arena->Map(image + 0x1860000, 0x20000, T::Normal, P::ReadWrite).Ok());
+    REQUIRE(m.arena->Map(image + 0x2870000, 0x10000, T::Normal, P::ReadWrite).Ok());
+    m.Start(cpu::CodeImage{image, 0x1fd000, {}});
+    REQUIRE(m.Run(image + load, {table, kName, 64}) == 1);
+    REQUIRE_FALSE(m.error);
+    const auto enter = [&](u64 offset) {
+        cpu::Registers regs{};
+        regs.pc = image + offset;
+        regs.sp = stack;
+        regs.x[19] = image + 0x20b000;
+        regs.x[27] = table_page;
+        m.calls.clear();
+        m.RunRegisters(regs);
+        REQUIRE_FALSE(m.error);
+        return regs;
+    };
+    const auto init = enter(initialize);
+    REQUIRE(init.x[3] == 1);
+    CHECK(m.calls == std::vector{Function::DeviceBuilderSetDefaults, Function::DeviceBuilderSetFlags,
+                                 Function::DeviceInitialize});
+    const auto api = enter(version);
+    CHECK(api.x[2] == 1);
+    CHECK(api.x[3] == 1);
+    CHECK(m.arena->Read<u32>(stack + 0x2c0) == 55);
+    CHECK(m.arena->Read<u32>(stack + 0x3c0) == 8);
+    m.Call("nvnDeviceSetWindowOriginMode", {device, 1});
+    m.Call("nvnDeviceSetDepthMode", {device, 1});
+    std::memcpy(m.arena->Base() + stack + 0xb8, &table, sizeof(table));
+    std::memcpy(m.arena->Base() + stack + 0xc0, &device, sizeof(device));
+    const auto answers = enter(ask);
+    CHECK(m.calls.size() == 10);
+    CHECK(m.arena->Read<u32>(stack + 0x40) == 0x48);
+    CHECK(answers.x[23] == 1);
+    CHECK(answers.x[24] == 1);
+    for (u64 i = 0; i < 5; ++i) {
+        CHECK(m.arena->Read<u8>(stack + 0x64 + i) == 1);
+    }
+    m.Call("nvnDeviceFinalize", {device});
 }
 
 } // namespace lichii::gpu::nvn::test
