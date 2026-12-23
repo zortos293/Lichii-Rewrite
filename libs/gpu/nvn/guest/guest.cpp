@@ -292,6 +292,9 @@ const PoolEvent* Guest::FindEvent(u64 address) const {
 
 Result Guest::Submit(Queue& queue, std::span<const Handle> handles, Inputs inputs) {
     inputs.register_graphics = [this](GraphicsPair pair) { return RegisterGraphics(pair); };
+    inputs.specialize_vertex = [this](ShaderHash hash, shader::ViewportSwizzle axes) {
+        return SpecializeVertex(hash, axes);
+    };
     inputs.graphics_layout = [this](ShaderHash hash) {
         return std::span<const Descriptor>{modules_.at(hash).layout};
     };

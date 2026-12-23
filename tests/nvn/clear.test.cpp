@@ -1323,6 +1323,66 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two transla
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 viewport swizzles use the recorded vertex source per draw") {
+    constexpr u64 position_xy = 0xefd8ff800807ff00;
+    constexpr std::array vertex{kSchedule, position_xy,    Mov(2, 0),      Mov(3, 1),
+                                kSchedule, Position(0, 0), Position(1, 1), Position(2, 2),
+                                kSchedule, Position(3, 3), kExit};
+    REQUIRE(m.arena->Write(kReadStorage + 128, vertex));
+    REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
+    constexpr std::array<f32, 6> triangle{-1, -1, 0, -1, -1, 1};
+    REQUIRE(m.arena->Write(kStorage + 0x3000, triangle));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnVertexAttribStateSetDefaults", {kBuilder});
+    m.Call("nvnVertexAttribStateSetFormat", {kBuilder, 0x16, 0});
+    m.Call("nvnCommandBufferBindVertexAttribState", {kCommand, 1, kBuilder});
+    m.Call("nvnVertexStreamStateSetDefaults", {kBuilder});
+    m.Call("nvnVertexStreamStateSetStride", {kBuilder, 8});
+    m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 1, kBuilder});
+    m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, kGpu + 0x3000, sizeof(triangle)});
+    using Axes = std::array<u32, 4>;
+    constexpr Axes identity{0, 2, 4, 6};
+    constexpr std::array axes{identity, Axes{2, 0, 4, 6}, identity, Axes{1, 3, 4, 6}, Axes{0, 2, 4, 7}};
+    for (u32 i = 0; i < axes.size(); ++i) {
+        if (i) {
+            REQUIRE(m.arena->Write(kBuilder, axes[i]));
+            m.Call("nvnCommandBufferSetViewportSwizzles", {kCommand, 0, 1, kBuilder});
+        }
+        REQUIRE(m.arena->Write(kBuilder, std::array<f32, 4>{}));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        m.Call("nvnCommandBufferBarrier", {kCommand, 0x12});
+        REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+        m.Call("nvnCommandBufferCopyTextureToBuffer",
+               {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000 + 256 * i});
+    }
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    REQUIRE(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+    Submit(list);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    REQUIRE(m.trace.completions == 1);
+    for (u32 y = 0; y < 6; ++y) {
+        for (u32 x = 0; x < 8; ++x) {
+            const auto pixel = kStorage + 0x8000 + 4 * (8 * y + x);
+            const auto red = 0xff0000ffu;
+            const auto left = (2 * x + 1) * 3 + (2 * y + 1) * 2 < 24;
+            const auto swapped = (2 * y + 1) * 8 + (2 * x + 1) * 3 < 48;
+            const auto mirrored = (15 - 2 * x) * 3 + (11 - 2 * y) * 2 < 24;
+            CAPTURE(x, y);
+            CHECK(m.arena->Read<u32>(pixel) == (left ? red : 0u));
+            CHECK(m.arena->Read<u32>(pixel + 256) == (swapped ? red : 0u));
+            CHECK(m.arena->Read<u32>(pixel + 512) == (left ? red : 0u));
+            CHECK(m.arena->Read<u32>(pixel + 768) == (mirrored ? red : 0u));
+            CHECK(m.arena->Read<u32>(pixel + 1024) == 0u);
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 instances use local Maxwell IDs and base-relative streams") {
     constexpr u64 instance_id = 0xefd87f802f87ff00, to_float = 0x5cb8000000072a02;
     constexpr u64 position_xy = 0xefd8ff800807ff00, row_offset = 0xefd87f800907ff03;
@@ -1650,6 +1710,20 @@ TEST_CASE_METHOD(TextureDrawFixture, "A64 DrawTexture crops and reverses a sourc
             CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (64 * y + x) * 4) == expected);
         }
     }
+}
+
+TEST_CASE_METHOD(TextureDrawFixture, "DrawTexture uses pixel rectangles independently of viewport swizzles") {
+    m.Start();
+    REQUIRE(m.arena->Write(kReadStorage, 0xff0000ffu));
+    const auto handle = Begin();
+    REQUIRE(m.arena->Write(kBuilder, std::array<u32, 4>{2, 0, 4, 6}));
+    m.Call("nvnCommandBufferSetViewportSwizzles", {kCommand, 0, 1, kBuilder});
+    REQUIRE(m.arena->Write(kDst, std::array{8.f, 12.f, 9.f, 13.f}));
+    REQUIRE(m.arena->Write(kSrc, std::array{0.f, 0.f, 1.f, 1.f}));
+    m.Call("nvnCommandBufferDrawTexture", {kCommand, handle, kDst, kSrc});
+    Readback();
+    CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (64 * 12 + 8) * 4) == 0xff0000ffu);
+    CHECK(m.arena->Read<u32>(kStorage + 0x8000 + (64 * 8 + 12) * 4) == 0xff604020u);
 }
 
 TEST_CASE_METHOD(TextureDrawFixture, "A64 render disable skips DrawTexture but preserves readback") {

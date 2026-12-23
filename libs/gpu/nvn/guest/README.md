@@ -184,6 +184,13 @@ address comes from that stage. Translation supplies an immutable shader ID only
 after each resource maps to a supported binding. On a hash match the guest
 compares the complete SPIR-V and binding layout, including the source slots.
 
+The base vertex module also owns the checked stage snapshot and host
+capabilities. The guest compares those inputs before sharing that module.
+At each draw, a nonidentity viewport swizzle selects a variant of the base
+module, not of the previous draw. A miss translates the saved bytes and
+lowers the resulting bindings before replay asks for their layout. No guest
+shader memory is read after recording to select a variant.
+
 The translator reports one set per stage. Uniform banks 3 through 17 map to
 [guest slots 0 through 14](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1190-L1200).
 Bank 2 supplies the driver table. Single 2D sampled images use handles at byte

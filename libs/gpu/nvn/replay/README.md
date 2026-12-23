@@ -124,6 +124,14 @@ Each direct RGBA8 draw keeps its own ordered hashes and registration key. No
 registration occurs for a bind alone. The owner registers a new pair through
 `Inputs.register_graphics` before the queue publishes the submission.
 
+`SetViewportSwizzles` copies four signed selectors for viewport zero during
+recording. Other slots and counts are unsupported. Replay keeps the selectors
+on the queue even when the program changes. `Inputs.specialize_vertex`
+resolves nonidentity mappings before descriptor lookup. An external graphics
+pipeline with no guest vertex source cannot apply them. [DrawTexture](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L17206-L17218)
+uses its own pixel rectangle and identity mapping, so this setting does not
+affect blit eligibility.
+
 `Inputs.graphics_layout` supplies the descriptors for each selected stage.
 Guest uniforms retain their buffer ranges. Each draw owns the requested bytes of
 its [driver table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1220-L1234):

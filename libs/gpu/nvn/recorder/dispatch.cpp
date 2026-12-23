@@ -580,6 +580,22 @@ Result Recorder::Execute(const Binding& args) {
                 return std::unexpected(Error::InvalidObject);
             }
             return Append(buffer, SetDescriptorPool{kind, address, range->serial});
+        } else if constexpr (fn == CommandBufferSetViewportSwizzles) {
+            if (args.first != 0 || args.n != 1) {
+                return Unsupported(fn);
+            }
+            const auto codes = memory_.Read<std::array<u32, 4>>(args.swizzles.address);
+            if (!codes) {
+                return std::unexpected(Error::InvalidMemory);
+            }
+            shader::ViewportSwizzle axes;
+            for (std::size_t i = 0; i < axes.size(); ++i) {
+                if ((*codes)[i] > static_cast<u32>(shader::ViewportAxis::NegativeW)) {
+                    return Unsupported(fn);
+                }
+                axes[i] = static_cast<shader::ViewportAxis>((*codes)[i]);
+            }
+            return Append(buffer, SetViewportSwizzle{axes});
         } else if constexpr (fn == CommandBufferBindProgram) {
             const auto bind = program_(args.program.address, args.stages);
             if (!bind) {
@@ -731,6 +747,7 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferMultiDrawArraysIndirectCount{}, a64::CommandBufferMultiDrawArraysIndirectCount{});
     route(a32::CommandBufferMultiDrawElementsIndirectCount{},
           a64::CommandBufferMultiDrawElementsIndirectCount{});
+    route(a32::CommandBufferSetViewportSwizzles{}, a64::CommandBufferSetViewportSwizzles{});
     route(a32::CommandBufferSetPrimitiveRestart{}, a64::CommandBufferSetPrimitiveRestart{});
     route(a32::CommandBufferSetRenderEnable{}, a64::CommandBufferSetRenderEnable{});
     route(a32::CommandBufferSetRenderEnableConditional{}, a64::CommandBufferSetRenderEnableConditional{});

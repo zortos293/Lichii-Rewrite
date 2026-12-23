@@ -11,6 +11,7 @@
 #include "gpu/draw_state/draw_state.hpp"
 #include "gpu/nvn/api/abi.hpp"
 #include "gpu/nvn/objects/objects.hpp"
+#include "gpu/shader/translator.hpp"
 
 namespace lichii::gpu::nvn {
 
@@ -155,6 +156,9 @@ struct ClearDepthStencil {
     bool depth_mask;
     i32 stencil, stencil_mask;
 };
+struct SetViewportSwizzle {
+    shader::ViewportSwizzle axes;
+};
 using GraphicsStages = std::array<std::optional<ShaderHash>, 2>;
 struct BindProgram {
     u32 mask;
@@ -249,7 +253,7 @@ using Command =
                  BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
                  SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
                  DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, SetRenderEnable, SetRenderCondition,
-                 ClearTexture, ClearBuffer>;
+                 ClearTexture, ClearBuffer, SetViewportSwizzle>;
 
 enum class Error {
     UnknownFunction,

@@ -677,6 +677,66 @@ TEST_CASE_METHOD(GraphicsFixture<Trace>,
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 128);
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Invalid viewport swizzles do not record a partial change") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto setter = m.Lookup("nvnCommandBufferSetViewportSwizzles");
+    REQUIRE(m.arena->Write(kBuilder, std::array<u32, 4>{0, 2, 4, 6}));
+    m.Run(setter, {kCommand, 1, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(setter, {kCommand, 0, 2, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(setter, {kCommand, 0, 1, 0});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.arena->Write(kBuilder, std::array<u32, 4>{0, 2, 4, 256}));
+    m.Run(setter, {kCommand, 0, 1, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>,
+                 "Viewport variants keep their original vertex binding across lists") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    const auto draw = [&] { m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3}); };
+    const auto set = [&](std::array<u32, 4> axes) {
+        REQUIRE(m.arena->Write(kBuilder, axes));
+        m.Call("nvnCommandBufferSetViewportSwizzles", {kCommand, 0, 1, kBuilder});
+    };
+    draw();
+    set({2, 0, 4, 6});
+    draw();
+    const auto first = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnProgramFinalize", {kProgram});
+    m.Call("nvnMemoryPoolFinalize", {kShaders});
+    Submit(first);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    set({1, 2, 4, 6});
+    draw();
+    m.trace.reject_program = true;
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE(m.error == Error::Unsupported);
+    m.trace.reject_program = false;
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    draw();
+    set({0, 2, 4, 6});
+    draw();
+    set({2, 0, 4, 6});
+    draw();
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.registered.size() == 2);
+    const auto& keys = m.trace.selected;
+    REQUIRE(keys.size() == 5);
+    CHECK(keys == std::vector{keys[0], keys[1], keys[1], keys[0], keys[1]});
+    const auto& plain = m.trace.registered.at(keys[0]);
+    const auto& swapped = m.trace.registered.at(keys[1]);
+    CHECK(plain[0] != swapped[0]);
+    CHECK(plain[1] == swapped[1]);
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Trace>, "Unsupported fragment requirements never record the vertex prefix") {
     SECTION("Driver bank zero") {
         constexpr std::array fragment{kSchedule, u64{0x4c98078000170001}, kExit};
