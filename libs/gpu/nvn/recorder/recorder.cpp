@@ -139,6 +139,28 @@ void Recorder::Retire(GuestRange range) {
     }
 }
 
+void Recorder::Retire(const Pool& pool) {
+    if (pool.description.storage.address) {
+        Retire(pool.description.storage);
+    }
+    for (auto it = lists_.begin(); it != lists_.end();) {
+        const auto current = it++;
+        if (current->second.images.contains(pool.id)) {
+            Release(current->first);
+        }
+    }
+    for (auto& [_, buffer] : buffers_) {
+        if (buffer.open && buffer.open->list.images.contains(pool.id)) {
+            buffer.open->overwritten = true;
+            buffer.open->list.records.clear();
+        }
+        if (buffer.pool == pool.id) {
+            buffer.command = {{}, 0, buffer.command.callback};
+            buffer.pool = {};
+        }
+    }
+}
+
 Result Recorder::AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size) {
     const auto* object = pools_.Find(pool);
     if (!object) {
@@ -266,6 +288,14 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
         }
     }
     open.spilled = true;
+    if (const auto* target = std::get_if<SetRenderTargets>(&command)) {
+        open.list.images.insert(target->color.value.storage.pool);
+    } else if (const auto* transfer = std::get_if<CopyBufferImage>(&command)) {
+        open.list.images.insert(transfer->image.value.image.storage.pool);
+    } else if (const auto* images = std::get_if<CopyImages>(&command)) {
+        open.list.images.insert(images->source.value.image.storage.pool);
+        open.list.images.insert(images->destination.value.image.storage.pool);
+    }
     open.list.records.emplace_back(std::move(command));
     return 0;
 }

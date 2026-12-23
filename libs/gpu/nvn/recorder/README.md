@@ -40,7 +40,10 @@ The guest supplies `ImageResolver` to look up a texture and its optional
 [view](../texture/README.md#texture-views) **during** the call, while guest pages are pinned.
 `SetRenderTargets` reads an array of view pointers. Copies take direct view pointers.
 Target and copy records retain the selected surface and mapping lease, not pointers to the
-objects, arrays or rectangles. The supported case is one RGBA8 UNORM target at slot zero,
+objects, arrays or rectangles. Finalizing an image pool retires recordings that reference its
+ID, even if their command bytes live in another pool. It also invalidates open recordings
+that captured that pool. Submissions already made keep their own leases through completion.
+The supported case is one RGBA8 UNORM target at slot zero,
 no depth override, one viewport and scissor and a full channel mask.
 
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses

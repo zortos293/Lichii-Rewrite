@@ -248,6 +248,65 @@ TEST_CASE("Submitted A64 buffer slices keep pool storage until Vulkan writeback"
     CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
 }
 
+TEST_CASE("Reusable image copies retire with their pool, not with a different command pool") {
+    GuestMachine<Vulkan> m;
+    CreateTargets(m);
+    constexpr u64 commands = kPool + 0x200;
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kReadStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {commands, kBuilder}) == 1);
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, commands, 0xc000, 4096});
+    const auto gpu = m.Call("nvnMemoryPoolGetBufferAddress", {commands});
+    auto* bytes = m.arena->Base();
+    constexpr std::array<i32, 6> region{0, 0, 0, 8, 6, 1};
+    std::memcpy(bytes + kBuilder, region.data(), sizeof(region));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyBufferToTexture", {kCommand, gpu, kFirst, 0, kBuilder});
+    m.Call("nvnCommandBufferCopyTextureToTexture", {kCommand, kFirst, 0, kBuilder, kSecond, 0, kBuilder});
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kSecond, 0, kBuilder, gpu + 4096});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    std::memcpy(bytes + kBuilder, &list, sizeof(list));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferCopyCommands", {kCommand, 1, kBuilder});
+    const auto copy = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    constexpr u64 length = 8 * 6 * 4;
+    auto* source = bytes + kReadStorage;
+    const auto submit = [&](int value) {
+        REQUIRE(m.trace.renderer->WillWrite({kReadStorage, length}));
+        std::memset(source, value, length);
+        m.Call("nvnQueueSubmitCommands", {kQueue, 1, kBuilder});
+    };
+    submit(0x42);
+    m.Drain();
+    REQUIRE(std::memcmp(source, source + 4096, length) == 0);
+    submit(0x81);
+    SECTION("Close after completion") {
+        m.Drain();
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+    }
+    SECTION("Close before issue") {
+        m.Call("nvnMemoryPoolFinalize", {kPool});
+        CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Drain();
+    }
+    REQUIRE(m.trace.completions == 2);
+    REQUIRE(std::memcmp(source, source + 4096, length) == 0);
+    REQUIRE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    REQUIRE(m.arena->Map(kStorage, 0x10000, T::Normal, P::ReadWrite).Ok());
+    m.Call("nvnMemoryPoolBuilderSetDefaults", {kBuilder});
+    m.Call("nvnMemoryPoolBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnMemoryPoolBuilderSetStorage", {kBuilder, kStorage, 0x10000});
+    REQUIRE(m.Call("nvnMemoryPoolInitialize", {kPool, kBuilder}) == 1);
+    for (auto stale : {list, copy}) {
+        std::memcpy(bytes + kBuilder, &stale, sizeof(stale));
+        m.Run(m.Lookup("nvnQueueSubmitCommands"), {kQueue, 1, kBuilder});
+        CHECK(m.error == Error::InvalidHandle);
+    }
+}
+
 TEST_CASE("An in-list fence exposes the first Vulkan copy before the second copy issues") {
     GuestMachine<Vulkan> m;
     CreateTargets(m);

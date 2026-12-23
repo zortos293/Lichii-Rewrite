@@ -114,6 +114,24 @@ struct Trace final : Renderer, Mappings {
 
 using Machine = GuestMachine<Trace>;
 
+TEST_CASE("Pool retirement invalidates open image records and rejects new stale targets") {
+    Machine m;
+    CreateTargets(m);
+    m.Call("nvnCommandBufferAddCommandMemory", {kCommand, kPool, 0, 0});
+    std::memcpy(m.arena->Base() + kBuilder, &kFirst, sizeof(kFirst));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+    m.Call("nvnMemoryPoolFinalize", {kPool});
+    m.Run(m.Lookup("nvnCommandBufferEndRecording"), {kCommand});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Run(m.Lookup("nvnCommandBufferSetRenderTargets"), {kCommand, 1, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnTextureFinalize", {kFirst});
+    m.Call("nvnTextureFinalize", {kSecond});
+    CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+}
+
 constexpr u64 kEvent = kSync + 0x100;
 constexpr u64 kWord = kStorage + 4092;
 

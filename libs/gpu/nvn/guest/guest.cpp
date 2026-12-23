@@ -172,7 +172,13 @@ Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, 
     : code_base_{code_base}, api55_minor_{api55_minor}, memory_{memory},
       recorder_{memory,
                 {},
-                [this](u64 address, u64 view) { return textures_.Surface(address, view); },
+                [this](u64 address, u64 view) {
+                    auto image = textures_.Surface(address, view);
+                    if (image && !resources_.Address(image->value.storage.pool)) {
+                        return decltype(image){std::unexpected(Error::InvalidObject)};
+                    }
+                    return image;
+                },
                 [this](u64 address) { return FindSync(address); },
                 [this](u64 address) { return FindEvent(address); }},
       resources_{mappings}, replay_{renderer, resources_}, display_(display) {}
