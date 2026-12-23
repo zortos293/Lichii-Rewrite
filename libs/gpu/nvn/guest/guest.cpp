@@ -316,8 +316,8 @@ bool Guest::Complete(Submission submission) {
     if (present_failed_ || resources_.Failed() || !replay_.Complete(submission)) {
         return false;
     }
-    if (window_ && window_->pending && window_->pending->queue == submission.queue &&
-        window_->pending->id == submission.id) {
+    if (window_ && window_->pending && window_->pending->submission.queue == submission.queue &&
+        window_->pending->submission.id == submission.id) {
         present_failed_ = !Present();
     }
     return !present_failed_;
@@ -585,7 +585,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             if (!memory_.Write(args.q.address, id)) {
                 return std::unexpected(Error::InvalidMemory);
             }
-            if (!replay_.Open(id, SyncpointId{next_queue_++})) {
+            if (!replay_.Open(id, SyncpointId{next_queue_++}, device_.upper_left)) {
                 return std::unexpected(Error::InvalidState);
             }
             queues_.emplace(args.q.address, Queue{id});

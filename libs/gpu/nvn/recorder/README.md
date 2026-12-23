@@ -44,7 +44,7 @@ objects, arrays or rectangles. Finalizing an image pool retires recordings that 
 ID, even if their command bytes live in another pool. It also invalidates open recordings
 that captured that pool. Submissions already made keep their own leases through completion.
 The supported case is one RGBA8 UNORM target at slot zero,
-no depth override, one viewport and scissor and a full channel mask.
+no depth override, one viewport and scissor and a full clear mask.
 
 Copies snapshot both rectangles and the referenced RGBA8 images. Buffer addresses
 resolve at submission. A successful row-stride setter updates that command buffer's
@@ -67,6 +67,29 @@ unsupported. A failed lookup or translation does not append a command.
 each `Call::target` as well, stop on invalid handles, and retain the copies until completion.
 `CopyCommands` copies records, including inline data, but preserves nested calls as calls. No
 queue, renderer, CPU callback bridge or direct guest driver command decoder runs here.
+
+## Draw state
+
+`CommandBufferBind*State` reads the whole [guest object](../guest/README.md#fixed-function-and-vertex-state)
+or array before charging the command buffer. The recording owns the decoded values. Editing a
+state, reusing its stack address or changing an array of buffer ranges cannot change the list.
+The six scalar binds cost 40 bytes for blend, 12 for color, 20 for channel masks, 40 for
+multisample, 20 for polygon and 8 for depth/stencil. Switch 1 attribute and stream binds
+cost 68 and `64 + 4n` bytes. Vertex buffer binds cost 24 for the single call or `16 + 16n`
+for the range call. These are [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2062-L2167), not hardware measurements.
+
+Only target zero is active. The recorder rejects other blend targets, advanced blending,
+logic operations other than copy, alpha comparisons other than always, polygon offset enables,
+multiple samples, separate raster sample counts, coverage modulation, coverage-to-color,
+coverage truncation, active alpha-to-coverage dithering and programmable sample locations or grids.
+Unused sample positions and disabled advanced-blend parameters have no effect. Unsupported
+enumerants fail the bind instead of selecting a default.
+
+Arrays replace up to 32 attributes and 16 streams. Format zero leaves a location disabled.
+[Supported formats](state.cpp) are R8 and RG8 UNORM, R32 and RGBA32 float/uint/sint, RG32 and
+RGB32 float, RGBA8 UNORM/SNORM/uint/sint and RGBA16 float/uint/sint. See the
+[format table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic_format.inc)
+and [enum credits](../replay/README.md#references). Buffer binds replace only the named slots.
 
 ## References
 
