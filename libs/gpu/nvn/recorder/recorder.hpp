@@ -244,6 +244,15 @@ struct SetViewportDepthRange {
 struct SetDepthBounds {
     std::optional<std::array<f32, 2>> bounds;
 };
+struct SetConservative {
+    bool enabled;
+};
+struct SetDilation {
+    Dilation dilation;
+};
+struct SetSubpixelBias {
+    SubpixelBias bias;
+};
 struct BindAttributes {
     std::vector<Attribute> attributes;
 };
@@ -289,7 +298,8 @@ using Command = std::variant<
     SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
     SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
     SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
-    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle>;
+    SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle,
+    SetConservative, SetDilation, SetSubpixelBias>;
 
 enum class Error {
     UnknownFunction,

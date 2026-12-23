@@ -176,6 +176,15 @@ Cost Count(const SetViewportDepthRange&) {
 Cost Count(const SetDepthBounds& command) {
     return {command.bounds ? 16u : 4u};
 }
+Cost Count(const SetConservative&) {
+    return {24};
+}
+Cost Count(const SetDilation&) {
+    return {24};
+}
+Cost Count(const SetSubpixelBias&) {
+    return {128};
+}
 Cost Count(const BindDepthStencil&) {
     return {8};
 }

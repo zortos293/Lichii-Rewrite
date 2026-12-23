@@ -144,6 +144,15 @@ recording. `SetDepthBounds` takes an ordered interval when enabled.
 [Command costs](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1705-L1798)
 are 28 bytes for either range setter and 16 or 4 bytes to enable or disable bounds.
 
+`SetConservativeRasterEnable` and `SetConservativeRasterDilate` each cost 24
+command bytes. Dilation rounds up to the next quarter pixel, with a maximum
+of three quarters. Negative values and NaN give zero. `SetSubpixelPrecisionBias`
+costs 128 bytes. Either axis outside 0–8 rejects the whole command before
+recording. See the [reference encoding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1852-L1893).
+Replay snapshots all three values for each draw. A polygon bind or an enable
+change leaves the other settings intact. The blit path cannot apply conservative
+coverage or precision bias and rejects either.
+
 `DrawElements` and `DrawElementsBaseVertex` take a 64-bit index address on both ABIs.
 The [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2371-L2380)
 are 24 and 48 command bytes respectively, even with a base of zero. The plain record

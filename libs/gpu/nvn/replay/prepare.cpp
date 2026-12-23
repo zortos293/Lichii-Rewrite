@@ -502,6 +502,21 @@ struct Builder {
         return {};
     }
 
+    Status Record(SetConservative command) {
+        queue.raster.conservative = command.enabled;
+        return {};
+    }
+
+    Status Record(SetDilation command) {
+        queue.raster.dilation = command.dilation;
+        return {};
+    }
+
+    Status Record(SetSubpixelBias command) {
+        queue.raster.subpixel_bias = command.bias;
+        return {};
+    }
+
     Status Record(const SetViewportDepthRange& command) {
         for (auto* view : {&queue.viewport, &state.viewport}) {
             if (!*view) {
@@ -668,6 +683,14 @@ struct Builder {
             }
         }
         draw.raster = queue.raster;
+        const auto* direct = std::get_if<Direct>(&draw.call.arguments);
+        if ((!draw.raster.conservative && draw.raster.subpixel_bias != SubpixelBias{}) ||
+            (draw.raster.conservative &&
+             (draw.call.topology != Topology::Triangles || draw.indices || draw.feedback || draw.byte_count ||
+              !direct || direct->count % 3 || direct->instances != 1 || direct->first_instance))) {
+            Unimplemented("nvnCommandBufferDraw conservative raster");
+            return std::unexpected(InvalidCommand);
+        }
         if (queue.multisample.samples > 1 || (draw.state.color && draw.state.color->image.samples != 1)) {
             Unimplemented("nvnCommandBufferDraw multisample");
             return std::unexpected(InvalidCommand);
@@ -956,7 +979,8 @@ struct Builder {
         if (x0 >= x1 || y0 >= y1) {
             return {};
         }
-        if (!inputs.upper_left || queue.raster.discard || queue.blend.value_or(color.blend) ||
+        if (!inputs.upper_left || queue.raster.discard || queue.raster.conservative ||
+            queue.raster.subpixel_bias != SubpixelBias{} || queue.blend.value_or(color.blend) ||
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||
