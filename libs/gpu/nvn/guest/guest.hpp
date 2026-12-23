@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu/nvn/guest/resources.hpp"
+#include "gpu/nvn/texture/texture.hpp"
 
 namespace lichii::gpu::nvn {
 
@@ -24,6 +25,9 @@ public:
     [[nodiscard]] std::expected<std::size_t, Error> Pump();
     [[nodiscard]] bool Complete(Submission submission);
     MappedResources& Storage() { return resources_; }
+    [[nodiscard]] std::optional<Pinned<ImageView>> Image(u64 address) const {
+        return textures_.Image(address);
+    }
 
 private:
     struct Queue {
@@ -49,6 +53,7 @@ private:
     Memory memory_;
     Recorder recorder_;
     MappedResources resources_;
+    Textures textures_{memory_};
     Replay replay_;
     u64 device_{};
     u32 next_queue_{1};
