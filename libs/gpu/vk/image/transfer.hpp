@@ -1,24 +1,14 @@
 #pragma once
 
-#include "gpu/draw_state/resources.hpp"
+#include "gpu/image/layout.hpp"
 
 #include <expected>
 
 namespace lichii::gpu::vk {
 
-enum class TransferError : u8 {
-    UnsupportedFormat,
-    InvalidExtent,
-    InvalidSubresource,
-    InvalidLayout,
-    UnsupportedSamples,
-    Overflow,
-    ShortStorage,
-    ShortStaging,
-    Overlap
-};
+using image::TransferError;
 
-class ImageTransfer {
+class ImageTransfer : private image::Layout {
 public:
     [[nodiscard]] static std::expected<ImageTransfer, TransferError> Plan(const ImageView& view, u32 mip = 0,
                                                                           u32 layer = 0);
@@ -34,15 +24,12 @@ public:
                                                               std::span<std::byte> storage) const;
 
 private:
-    ImageTransfer() = default;
+    explicit ImageTransfer(const image::Layout& layout) : Layout{layout} {}
 
     template <class Guest, class Host>
     std::expected<void, TransferError> Copy(std::span<Guest> storage, std::span<Host> staging) const;
 
-    u64 offset{}, guest_bytes{}, staging_bytes{}, stencil_offset{};
-    u64 row_bytes{}, rows{}, depth{}, pitch{}, padded_rows{};
-    u32 block_height{}, block_depth{}, texel_bytes{};
-    GobOrder order{};
+    u64 staging_bytes{}, stencil_offset{};
 };
 
 } // namespace lichii::gpu::vk

@@ -122,6 +122,14 @@ class Comparator(unittest.TestCase):
             else:
                 self.assertEqual(len(driver.launch(command, root, "os")), len(simulated("os")))
 
+    def test_relaunches_must_match_guest_crash_records(self):
+        for problem in ("unrecorded", "excessive", "invalid", "missing-count"):
+            root = self.root / problem
+            root.mkdir()
+            command = [sys.executable, Path(__file__).resolve(), problem]
+            with self.assertRaisesRegex(ValueError, "guest crash records"):
+                driver.launch(command, root, "os")
+
 
 def simulate_launcher():
     if sys.argv[2:] != ["--until-exit", "--sdmc", "sdmc", "--timeout-ms", "900000",
@@ -130,9 +138,15 @@ def simulate_launcher():
     card = Path("sdmc/amberlith")
     if (card / "mode").read_bytes() != b"quick notime cpu fs kernel service\n":
         sys.exit("expected plain IPC mode without hooks")
-    session = {"exit_code": 0}
+    session = {"exit_code": 0, "relaunches": 0}
     if sys.argv[1] != "missing":
         session["core"] = sys.argv[1]
+    if sys.argv[1] in ("unrecorded", "excessive", "invalid", "missing-count"):
+        session["core"] = "real"
+        if sys.argv[1] == "missing-count":
+            del session["relaunches"]
+        else:
+            session["relaunches"] = {"unrecorded": 1, "excessive": 17, "invalid": False}[sys.argv[1]]
     Path("session.json").write_text(json.dumps(session))
     run = card / "runs/21c75b5"
     run.mkdir(parents=True)

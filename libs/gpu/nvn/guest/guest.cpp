@@ -226,7 +226,8 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             return std::unexpected(Error::InvalidMemory);
         }
     } else if constexpr (fn == DeviceFinalize) {
-        if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty()) {
+        if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
+            !textures_.Empty()) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_, u64{})) {
@@ -332,6 +333,27 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
             }
             return give(*gpu);
         }
+    } else if constexpr (fn == TextureInitialize) {
+        const auto builder = memory_.Read<TextureBuilder>(args.b.address);
+        if (!builder) {
+            return std::unexpected(Error::InvalidMemory);
+        }
+        const auto* pool = recorder_.FindPool(builder->pool);
+        if (!Device(builder->device) || !pool) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        const auto base = resources_.Address(pool->id);
+        if (!base) {
+            return std::unexpected(Error::InvalidObject);
+        }
+        const auto result = textures_.Initialize(args.t.address, *builder, *pool, *base, resources_);
+        if (!result) {
+            if (result.error() == Error::Unsupported) {
+                return Unsupported(fn);
+            }
+            return std::unexpected(result.error());
+        }
+        return give(*result);
     } else if constexpr (fn == SyncInitialize) {
         if (!Device(args.d.address) || syncs_.contains(args.s.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -470,6 +492,8 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
         return route(a64::MemoryPoolGetBufferAddress{});
     case MemoryPoolMap:
         return route(a64::MemoryPoolMap{});
+    case TextureInitialize:
+        return route(a64::TextureInitialize{});
     case QueueBuilderSetDevice:
         return route(a64::QueueBuilderSetDevice{});
     case QueueBuilderSetDefaults:
@@ -508,11 +532,22 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
     if (static_cast<u16>(fn) >= kNames.size()) {
         return std::unexpected(Error::UnknownFunction);
     }
-    if ((fn == CommandBufferInitialize || fn == MemoryPoolBuilderSetDevice) && !Device(frame.core[1])) {
+    if ((fn == CommandBufferInitialize || fn == MemoryPoolBuilderSetDevice ||
+         fn == TextureBuilderSetDevice) &&
+        !Device(frame.core[1])) {
         return std::unexpected(Error::InvalidObject);
     }
     if (fn == DeviceFinalizeCommandHandle && !Device(frame.core[0])) {
         return std::unexpected(Error::InvalidObject);
+    }
+    if (Name(fn).starts_with("nvnTexture")) {
+        if (const auto result = textures_.Invoke(fn, frame, recorder_); !result) {
+            if (result.error() == Error::Unsupported) {
+                return Unsupported(fn);
+            }
+            return std::unexpected(result.error());
+        }
+        return {};
     }
     const auto result = recorder_.InvokeA64(fn, frame);
     if (!result) {

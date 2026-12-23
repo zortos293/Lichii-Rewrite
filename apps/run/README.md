@@ -1,7 +1,8 @@
 # lichii-run
 
-This build has a **fake core**. It checks that the input is a readable, nonempty file. It does not
-parse a game, run code or draw anything. Use synthetic input to test the launcher.
+`--until-exit` runs a plain AArch64 homebrew NRO on the guest backend. The default and `--frames`
+run a **fake core** for launcher tests. It checks that the input is a readable, nonempty file.
+It does not parse a game, run code or draw anything.
 
 ```sh
 printf 'fixture' > sample.bin
@@ -26,14 +27,15 @@ itself, so it cannot write a result. The fake hang is interruptible on destructi
 ## Run until guest exit
 
 `--until-exit` waits for the session snapshot and `Ended`, even if the guest presents no frames.
-It cannot be combined with `--frames`. The deadline and the child heartbeat still apply. Without
-an explicit fake option, this mode fails with code 1 until a real guest backend is available.
+It cannot be combined with `--frames`. The deadline and the child heartbeat still apply. The
+guest backend rejects `--set`. A malformed NRO or guest CPU fault returns code 1, with `core`
+set to `real`. The launcher does not retry on the fake backend.
 `--until-exit --fake-exit` simulates a normal exit before the first frame. It never writes a guest
-report. `--fake-hang` and `--fake-crash` still act after the first synthetic frame.
+report. `--fake-hang` and `--fake-crash` also select the fake backend and act after the first
+synthetic frame.
 
 For the [pinned Amberlith suite](https://github.com/scarletnx/amberlith/tree/21c75b5ff574a4b7c596721ba36cef27c5da12e2),
-use a fresh, trusted test directory. Keep `--result` outside it. The intended command for a real
-backend is:
+use a fresh, trusted test directory. Keep `--result` outside it.
 
 ```sh
 mkdir -p sdmc/amberlith
@@ -48,6 +50,16 @@ bytes, never the directory path. No SDK hooks are enabled. After a successful re
 CLI exports only `amberlith/runs/21c75b5/report.jsonl`, up to 32 MiB. A missing, empty or oversized
 report fails the run. Accept a result only if the command and JSON exit codes are zero, `core` is
 `real` and the fresh guest report passes validation.
+
+Only the pinned Amberlith NRO can resume after a guest CPU fault. The worker keeps the original
+NRO bytes and the same virtual card. It creates a new process and service registry for each
+attempt. The guest reads its own journal, marks the interrupted case and resumes. The launcher
+does not edit the report or add a ban. `relaunches` in the session result counts these retries.
+
+All launches share the original deadline. The worker stops at 16 relaunches, a repeated case,
+an unchanged or invalid journal, a changed mode, or a fault outside a recorded case. A timeout,
+host crash or normal exit never triggers a retry. The journal and crash list stay on the virtual
+card. The CLI exports the report only after normal completion with a matching journal footer.
 
 ## Frontend integration
 

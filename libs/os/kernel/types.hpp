@@ -319,7 +319,7 @@ protected:
 };
 
 // A range of its owner's memory, lent to a service.
-class TransferMemory final : public KObject {
+class TransferMemory : public KObject {
 public:
     static constexpr ObjectType kType = ObjectType::TransferMemory;
 

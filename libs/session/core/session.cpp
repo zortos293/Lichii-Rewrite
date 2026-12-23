@@ -7,9 +7,11 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "session/core/card.hpp"
 #include "session/core/fake.hpp"
+#include "session/core/guest.hpp"
 
 namespace lichii::session {
 namespace {
@@ -58,7 +60,7 @@ private:
     }
 
     bool Apply(Pause) {
-        if (state_ != SessionState::Running) {
+        if (guest_ || state_ != SessionState::Running) {
             return false;
         }
         Transition(SessionState::Paused);
@@ -84,7 +86,9 @@ private:
         return true;
     }
 
-    bool Apply(const SetSetting& setting) { return state_ != SessionState::Loading && core_.Set(setting); }
+    bool Apply(const SetSetting& setting) {
+        return !guest_ && state_ != SessionState::Loading && fake_.Set(setting);
+    }
 
     bool Apply(const SetSurface& surface) {
         if (pulse_ && (surface.kind == LX_SURFACE_ANDROID || surface.kind == LX_SURFACE_METAL_LAYER)) {
@@ -108,12 +112,18 @@ private:
     bool Apply(TouchInput) { return false; }
 
     bool Apply(const DebugRequest& request) {
-        if (request.json == headless::kIdentify && state_ == SessionState::Idle) {
-            events_.emplace_back(DebugReply{request.id, core_.kIdentity, {}});
+        if (state_ == SessionState::Idle &&
+            (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
+            if (request.json == headless::kSelectGuest && !guest_ && !fake_exit_) {
+                guest_.emplace();
+            }
+            events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
         } else if (request.id == headless::kCard && request.json.starts_with(headless::kModePrefix) &&
                    state_ == SessionState::Idle && !card_) {
             card_ = headless::Card::Prepare(request.json);
             return card_ != nullptr;
+        } else if (guest_) {
+            return false;
         } else if (request.json == headless::kFakeExit && state_ == SessionState::Idle) {
             fake_exit_ = true;
         } else if (request.json == R"({"method":"fake.crash"})") {
@@ -126,9 +136,23 @@ private:
         return true;
     }
 
+    std::optional<Fatal> Load(const Boot& boot) {
+        if (!guest_) {
+            return fake_.Load(boot);
+        }
+        if (card_) {
+            return guest_->Start(boot, card_->Services());
+        }
+        auto services = std::make_shared<os::service::ServiceRegistry>();
+        os::service::InstallFamilies(*services);
+        return guest_->Start(boot, std::move(services));
+    }
+
     void Run() {
         auto pulse = Clock::now() + 100ms;
         auto frame = Clock::now();
+        bool restarting = false;
+        bool completed = false;
         std::unique_lock lock{mutex_};
         for (;;) {
             if (fault_ == Fault::Crash) {
@@ -150,12 +174,12 @@ private:
                 const auto bytes = Encode(event).value();
                 host_.on_event(host_.user, bytes.data(), bytes.size());
                 lock.lock();
-            } else if (boot_) {
-                auto boot = std::move(*boot_);
-                boot_.reset();
+            } else if (state_ == SessionState::Loading) {
+                const auto boot = std::exchange(boot_, {});
                 lock.unlock();
-                auto error = core_.Load(boot);
+                auto error = restarting ? guest_->Restart(card_->Services()) : Load(*boot);
                 lock.lock();
+                restarting = false;
                 if (state_ != SessionState::Stopping) {
                     if (error) {
                         events_.emplace_back(std::move(*error));
@@ -163,28 +187,56 @@ private:
                     } else {
                         events_.emplace_back(Progress{ProgressStage::Loading, 1, 1});
                         Transition(SessionState::Running);
-                        awaiting_user_ = boot.user == UserId{};
+                        awaiting_user_ = !guest_ && boot->user == UserId{};
                         if (awaiting_user_) {
                             events_.emplace_back(AppletRequest{kRequest, UserRequest{}});
                         }
                     }
                 }
             } else if (state_ == SessionState::Stopping) {
-                if (card_ && !closing_) {
-                    if (auto report = card_->Report()) {
+                if (guest_ && !completed) {
+                    lock.unlock();
+                    guest_->Stop();
+                    guest_->Join();
+                    lock.lock();
+                }
+                if (completed && card_ && !closing_) {
+                    if (auto report = card_->Report(guest_->IsAmberlith())) {
                         events_.emplace_back(std::move(*report));
                     }
                 }
-                events_.emplace_back(core_.Snapshot());
+                events_.emplace_back(guest_ ? guest_->Snapshot() : fake_.Snapshot());
                 Transition(SessionState::Ended);
             } else if (closing_) {
                 return;
+            } else if (guest_ && state_ == SessionState::Running) {
+                lock.unlock();
+                const bool exited = guest_->WaitUntil(Clock::now() + 20ms);
+                auto error = exited ? guest_->Join() : std::nullopt;
+                lock.lock();
+                if (!exited || state_ != SessionState::Running) {
+                    continue;
+                }
+                if (error && error->kind == FatalKind::GuestCrash && card_ && guest_->IsAmberlith() &&
+                    card_->Resume()) {
+                    const auto reason = error->message + ": " + error->details;
+                    events_.emplace_back(
+                        DebugReply{headless::kCard, headless::kRelaunch, {reason.begin(), reason.end()}});
+                    restarting = true;
+                    Transition(SessionState::Loading);
+                    continue;
+                }
+                completed = !error;
+                if (error) {
+                    events_.emplace_back(std::move(*error));
+                }
+                StopGame();
             } else {
                 const bool playing = state_ == SessionState::Running && !awaiting_user_;
                 if (playing && fake_exit_) {
                     StopGame();
                 } else if (playing && Clock::now() >= frame) {
-                    events_.emplace_back(core_.Frame());
+                    events_.emplace_back(fake_.Frame());
                     frame = Clock::now() + 16667us;
                 } else {
                     auto deadline = pulse_ ? pulse : Clock::time_point::max();
@@ -204,7 +256,8 @@ private:
     static constexpr u32 kRequest = 1;
     LxHost host_;
     Pulse pulse_;
-    Fake core_;
+    Fake fake_;
+    std::optional<Guest> guest_;
     std::unique_ptr<headless::Card> card_;
     std::mutex mutex_;
     std::condition_variable changed_;

@@ -70,12 +70,14 @@ type nn::codec::detail::HardwareOpusMultiStreamDecoderParameterInternalEx = stru
 
 # The Ounce native audio service (aud:u): a TIPC session that hands back the managers audren:u/audout:u/audin:u
 # serve, one per command. Native-ABI games reach the renderer manager this way, then its GetWorkBufferSize (cmd 1).
+@fallback(ipc_unknown)
 interface nn::audio::detail::INativeAudioManager is aud:u {
     [0] GetAudioInManager() -> object<nn::audio::detail::IAudioInManager> manager;
     [1] GetAudioOutManager() -> object<nn::audio::detail::IAudioOutManager> manager;
     [2] GetAudioRendererManager() -> object<nn::audio::detail::IAudioRendererManager> manager;
 }
 
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioRendererManager is audren:u {
     [0] OpenAudioRenderer(nn::audio::detail::AudioRendererParameterInternal params, u64 work_buffer_size, aruid aruid,
                           handle<copy, transfer_memory> work_buffer, handle<copy, process> process)
@@ -91,6 +93,7 @@ interface nn::audio::detail::IAudioRendererManager is audren:u {
         -> object<nn::audio::detail::IAudioDevice> device;
 }
 
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioRenderer {
     [0] GetSampleRate() -> u32 sample_rate;
     [1] GetSampleCount() -> u32 sample_count;
@@ -103,11 +106,12 @@ interface nn::audio::detail::IAudioRenderer {
     [8] SetRenderingTimeLimit(u32 percent);
     [9] GetRenderingTimeLimit() -> u32 percent;
     [10] RequestUpdateAuto(buffer<u8, 0x21> input, buffer<u8, 0x22> output, buffer<u8, 0x22> performance);
-    @stub [11] ExecuteAudioRendererRendering();
+    [11] ExecuteAudioRendererRendering();
     [12] SetVoiceDropParameter(f32 parameter);
     [13] GetVoiceDropParameter() -> f32 parameter;
 }
 
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioDevice {
     [0] ListAudioDeviceName(array<nn::audio::AudioDeviceName, 6> names) -> i32 count;
     [1] SetAudioDeviceOutputVolume(buffer<nn::audio::AudioDeviceName, 5> name, f32 volume);
@@ -128,15 +132,16 @@ interface nn::audio::detail::IAudioDevice {
     # 17.0.0 and later: the server's own symbols give (Out<NativeHandle>, u64) and (u64). The SDK's client reads a copy
     # handle, and its wrapper aborts on a failed result. A release changes nothing: the device keeps its event to its end
     [15] AcquireAudioInputDeviceNotification(u64 id) -> handle<copy, event> event;
-    @stub [16] ReleaseAudioInputDeviceNotification(u64 id);
+    [16] ReleaseAudioInputDeviceNotification(u64 id);
     [17] AcquireAudioOutputDeviceNotification(u64 id) -> handle<copy, event> event;
-    @stub [18] ReleaseAudioOutputDeviceNotification(u64 id);
+    [18] ReleaseAudioOutputDeviceNotification(u64 id);
     # 18.0.0 and later: a mode in which the console tunes the output volume. A failed result stops the SDK's wrapper
     # (an abort)
     [19] SetAudioDeviceOutputVolumeAutoTuneEnabled(b8 enabled);
     [20] IsAudioDeviceOutputVolumeAutoTuneEnabled() -> b8 enabled;
 }
 
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioOutManager is audout:u {
     [0] ListAudioOuts(array<nn::audio::AudioOutName, 6> names) -> u32 count;
     [1] OpenAudioOut(nn::audio::AudioOutParameter params, aruid aruid, handle<copy, process> process,
@@ -148,6 +153,7 @@ interface nn::audio::detail::IAudioOutManager is audout:u {
         -> (u32 sample_rate, u32 channel_count, u32 sample_format, u32 state, object<nn::audio::detail::IAudioOut> out);
 }
 
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioOut {
     [0] GetAudioOutState() -> u32 state;
     [1] Start();
@@ -165,26 +171,28 @@ interface nn::audio::detail::IAudioOut {
     [13] GetAudioOutVolume() -> f32 volume;
 }
 
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioInManager is audin:u {
-    @stub [0] ListAudioIns(array<nn::audio::AudioDeviceName, 6> names) -> u32 count;
+    [0] ListAudioIns(array<nn::audio::AudioDeviceName, 6> names) -> u32 count;
     [1] OpenAudioIn(nn::audio::AudioInParameter params, aruid aruid, handle<copy, process> process,
                     buffer<nn::audio::AudioDeviceName, 5> name, buffer<nn::audio::AudioDeviceName, 6> name_out)
         -> (u32 sample_rate, u32 channel_count, u32 sample_format, u32 state, object<nn::audio::detail::IAudioIn> in);
-    @stub [2] ListAudioInsAuto(array<nn::audio::AudioDeviceName, 0x22> names) -> u32 count;
+    [2] ListAudioInsAuto(array<nn::audio::AudioDeviceName, 0x22> names) -> u32 count;
     [3] OpenAudioInAuto(nn::audio::AudioInParameter params, aruid aruid, handle<copy, process> process,
                         buffer<nn::audio::AudioDeviceName, 0x21> name, buffer<nn::audio::AudioDeviceName, 0x22> name_out)
         -> (u32 sample_rate, u32 channel_count, u32 sample_format, u32 state, object<nn::audio::detail::IAudioIn> in);
-    @stub [4] ListAudioInsAutoFiltered(array<nn::audio::AudioDeviceName, 0x22> names) -> u32 count;
+    [4] ListAudioInsAutoFiltered(array<nn::audio::AudioDeviceName, 0x22> names) -> u32 count;
     [5] OpenAudioInProtocolSpecified(nn::audio::AudioInProtocol protocol, nn::audio::AudioInParameter params,
                                      aruid aruid, handle<copy, process> process,
                                      buffer<nn::audio::AudioDeviceName, 0x21> name,
                                      buffer<nn::audio::AudioDeviceName, 0x22> name_out)
         -> (u32 sample_rate, u32 channel_count, u32 sample_format, u32 state, object<nn::audio::detail::IAudioIn> in);
 }
+@fallback(ipc_unknown)
 interface nn::audio::detail::IAudioIn {
 }
 
-@fallback(quiet_ok)
+@fallback(ipc_unknown)
 interface nn::codec::detail::IHardwareOpusDecoderManager is hwopus {
     [0] OpenHardwareOpusDecoder(nn::codec::detail::HardwareOpusDecoderParameterInternal params, u32 work_buffer_size,
                                 handle<copy, transfer_memory> work_buffer)
@@ -211,11 +219,12 @@ interface nn::codec::detail::IHardwareOpusDecoderManager is hwopus {
             buffer<nn::codec::detail::HardwareOpusMultiStreamDecoderParameterInternalEx, 0x19> params) -> u32 size;
 }
 
+@fallback(ipc_unknown)
 interface nn::codec::detail::IHardwareOpusDecoder {
     [0] DecodeInterleavedOld(buffer<u8, 5> input, buffer<i16, 6> output) -> (u32 consumed, u32 samples);
-    @stub [1] SetContext(buffer<u8, 5> context);
+    [1] SetContext(buffer<u8, 5> context);
     [2] DecodeInterleavedForMultiStreamOld(buffer<u8, 5> input, buffer<i16, 6> output) -> (u32 consumed, u32 samples);
-    @stub [3] SetContextForMultiStream(buffer<u8, 5> context);
+    [3] SetContextForMultiStream(buffer<u8, 5> context);
     [4] DecodeInterleavedWithPerfOld(buffer<u8, 5> input, buffer<i16, 0x46> output)
         -> (u32 consumed, u32 samples, u64 perf_us);
     [5] DecodeInterleavedForMultiStreamWithPerfOld(buffer<u8, 5> input, buffer<i16, 0x46> output)

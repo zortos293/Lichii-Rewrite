@@ -1,6 +1,7 @@
 # Switch 1 A64 NVN calls
 
-`Guest` owns one address space's recorder, mapped resources, replay, queues and syncs.
+`Guest` owns one address space's recorder, mapped resources, [textures](../texture/README.md),
+replay, queues and syncs.
 Serialize access on the renderer owner thread. No emulator session installs it yet.
 The test host in [tests/nvn](../../../../tests/nvn/guest.test.cpp) uses the real CPU
 and OS arena, synthetic calls and a trace renderer.
@@ -67,7 +68,7 @@ is in nanoseconds, infinite above `INT64_MAX`. Drive replay as follows:
 ## Reproduce the guest boundary
 
 The normal `tests/nvn/guest` test uses a synthetic A64 `blr` caller. To also run
-two compiled functions from the [pinned public NRO](../../../../tests/amberlith/README.md):
+compiled call sites from the [pinned public NRO](../../../../tests/amberlith/README.md):
 
 ```sh
 cmake --preset linux -DLICHII_AMBERLITH_NRO=/absolute/path/to/amberlith-1.32.0-21c75b5.nro
@@ -75,7 +76,7 @@ cmake --build --preset linux --target test-tests-nvn-guest
 ctest --preset linux -R '^tests/nvn/' --output-on-failure
 ```
 
-The optional test checks the NRO hash and redirects only its bootstrap export.
+Both optional cases check the NRO hash at configure time and redirect its bootstrap export.
 [NvnLoadProcs](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/layer.c#L270-L318)
 performs one bootstrap and 526 device lookups. The harness supplies a device, queue
 and open recording containing a barrier. The NRO's
@@ -87,11 +88,13 @@ The [suite](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721b
 runs scene, command and layer-own cases before the looked-up path. Those direct
 calls use deko3d and bypass this adapter. The looked-up path sets device defaults
 and flags, initializes the device, queries major/minor, sets the queue device
-**before** defaults, initializes it and builds two pools. In
+**before** defaults, initializes it and builds two pools. The second test enters the compiled
 [BringUp](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L194-L251)
-the next family starts at `nvnTextureBuilderSetDevice`, before command-buffer
-initialization. Texture setup, state, programs, window calls and presentation
-remain unsupported. This is a source ordering, not a suite result.
+block after loading the procedure table and initializing the device. It supplies a stack and
+table base, replaces `aligned_alloc` with a guest bump allocator in X26 and branches back to
+the test caller after `AddControlMemory`. The target is a pinned 64×64 RGBA8 image in pool three.
+Entering the NRO's `ClearAndRead` then maps the readback pool and begins recording, but
+`nvnCommandBufferSetRenderTargets` is unsupported. No clear or copy ran.
 
 ## Sources
 
