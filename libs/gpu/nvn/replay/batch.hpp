@@ -10,7 +10,7 @@ struct QueueState {
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
     std::optional<SetDescriptorPool> textures, samplers;
     std::optional<GraphicsStages> stages;
-    std::optional<Pinned<ImageView>> color;
+    std::optional<SetRenderTargets> targets;
     std::optional<Viewport> viewport;
     u32 row_stride{};
     std::optional<BindBlend> equations;

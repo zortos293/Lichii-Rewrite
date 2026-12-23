@@ -43,7 +43,8 @@ public:
     void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
                 std::optional<BufferRows> source = {});
     void Transition(VkCommandBuffer commands, VkImageLayout layout);
-    void BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear = nullptr);
+    void BeginColor(VkCommandBuffer commands, VkRect2D area, const std::array<f32, 4>* clear = nullptr,
+                    Target* depth = nullptr);
     void Readback(VkCommandBuffer commands);
     void Readback(VkCommandBuffer commands, Rect region, BufferRows destination);
     void Blit(VkCommandBuffer commands, Target& source, Rect from, Rect to, bool mirror_x, bool mirror_y);
@@ -54,6 +55,8 @@ public:
     VkImageSubresourceRange Range() const { return {copy_.imageSubresource.aspectMask, 0, 1, 0, 1}; }
 
 private:
+    VkRenderingAttachmentInfo Attachment(VkCommandBuffer commands, VkImageLayout layout);
+
     Device& device_;
     BufferRange storage_{};
     std::optional<ImageTransfer> transfer_;

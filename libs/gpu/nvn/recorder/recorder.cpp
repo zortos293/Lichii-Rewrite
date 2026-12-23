@@ -37,8 +37,8 @@ Cost Count(const SyncCommand&) {
 Cost Count(const EventCommand&) {
     return {24};
 }
-Cost Count(const SetRenderTargets&) {
-    return {96};
+Cost Count(const SetRenderTargets& targets) {
+    return {targets.depth ? 328u : 96u};
 }
 Cost Count(const SetViewport&) {
     return {36};
@@ -323,6 +323,9 @@ Result Recorder::Append(Buffer& buffer, Command command, bool copy) {
     open.spilled = true;
     if (const auto* target = std::get_if<SetRenderTargets>(&command)) {
         open.list.images.insert(target->color.value.storage.pool);
+        if (target->depth) {
+            open.list.images.insert(target->depth->value.storage.pool);
+        }
     } else if (const auto* transfer = std::get_if<CopyBufferImage>(&command)) {
         open.list.images.insert(transfer->image.value.image.storage.pool);
     } else if (const auto* images = std::get_if<CopyImages>(&command)) {

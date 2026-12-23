@@ -24,6 +24,7 @@ struct Pinned {
 
 struct SetRenderTargets {
     Pinned<ImageView> color;
+    std::optional<Pinned<ImageView>> depth{};
 };
 struct SetViewport {
     Rect rect;

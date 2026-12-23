@@ -37,12 +37,12 @@ struct Fixture final : nvn::Resources {
     std::unique_ptr<nvn::Replay> replay;
     std::array<std::byte, 0x4000> bytes{};
     nvn::Memory memory{0x1000, bytes};
-    nvn::Recorder recorder{memory};
+    nvn::Recorder recorder;
     std::weak_ptr<const void> staged;
     std::vector<BufferRange> writes;
     xcb_window_t root{};
 
-    Fixture() {
+    explicit Fixture(nvn::ImageResolver images = {}) : recorder{memory, {}, std::move(images)} {
         REQUIRE(arena);
         REQUIRE_FALSE(xcb_connection_has_error(display.get()));
         root = xcb_setup_roots_iterator(xcb_get_setup(display.get())).data->root;
@@ -117,8 +117,8 @@ struct Fixture final : nvn::Resources {
     }
     void Written(BufferRange range) override { writes.push_back(range); }
 
-    nvn::Pinned<ImageView> Image(Format format) {
-        auto pin = Buffer(kGpu + kTarget, kHeight * kPitch);
+    nvn::Pinned<ImageView> Image(Format format, u64 offset = kTarget) {
+        auto pin = Buffer(kGpu + offset, kHeight * kPitch);
         REQUIRE(pin);
         return {{pin->value, format, {kWidth, kHeight}, Linear{kPitch}}, pin->owner};
     }
@@ -459,18 +459,19 @@ TEST_CASE("A Maxwell compute dispatch retires on the same queue as graphics") {
     f.Retire(sent);
 }
 
-void RegisterTriangle(Renderer& renderer, Program program, u32 push_bytes) {
+void RegisterTriangle(Renderer& renderer, Program program, u32 push_bytes, f32 z = -1, f32 green = 0) {
     shader::ShaderCache cache;
     constexpr std::array<u32, 20> vertex_header{0x481};
     std::array<u32, 20> fragment_header{0x1481};
     fragment_header[18] = 15;
-    constexpr std::array<u64, 18> vertex{kSchedule,          0xefd87f802fc7ff00, 0x3848000001f70001,
-                                         0x0400000000270002, kSchedule,          0x3848000001e70202,
-                                         0x044bf80000070101, 0x044bf80000070202, kSchedule,
-                                         Mov(3, -1),         Mov(4, 1),          Position(0, 1),
-                                         kSchedule,          Position(1, 2),     Position(2, 3),
-                                         Position(3, 4),     kSchedule,          kExit};
-    constexpr std::array fragment{kSchedule, Mov(0, 1), Mov(1, 0), Mov(2, 0), kSchedule, Mov(3, 1), kExit};
+    const std::array<u64, 18> vertex{kSchedule,          0xefd87f802fc7ff00, 0x3848000001f70001,
+                                     0x0400000000270002, kSchedule,          0x3848000001e70202,
+                                     0x044bf80000070101, 0x044bf80000070202, kSchedule,
+                                     Mov(3, z),          Mov(4, 1),          Position(0, 1),
+                                     kSchedule,          Position(1, 2),     Position(2, 3),
+                                     Position(3, 4),     kSchedule,          kExit};
+    const std::array fragment{kSchedule, Mov(0, 1 - green), Mov(1, green), Mov(2, 0),
+                              kSchedule, Mov(3, 1),         kExit};
     const auto& vs = Specialize(renderer, cache, shader::Stage::Vertex, vertex, vertex_header);
     const auto& fs = Specialize(renderer, cache, shader::Stage::Fragment, fragment, fragment_header);
     REQUIRE(renderer.RegisterGraphics(program, vs, fs, push_bytes));
@@ -535,6 +536,62 @@ TEST_CASE("A recorded Maxwell draw preserves its push values through replay, rea
     while (!OnScreen(f)) {
         REQUIRE(std::chrono::steady_clock::now() < end);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
+TEST_CASE("D32F writes occlude a later triangle across Vulkan submissions") {
+    constexpr u64 depth_offset = kTarget + kHeight * kPitch;
+    Fixture f{[&](u64 address, u64 view) -> std::expected<nvn::Pinned<ImageView>, nvn::Error> {
+        REQUIRE_FALSE(view);
+        if (address == kTarget) {
+            return f.Image(Format::Rgba8Unorm);
+        }
+        REQUIRE(address == depth_offset);
+        return f.Image(Format::D32Float, depth_offset);
+    }};
+    std::array<f32, 16> push{};
+    push[12] = 1;
+    const Program near{ProgramKey{1}, {}}, far{ProgramKey{2}, {}};
+    RegisterTriangle(*f.gpu, near, sizeof(push), 0.25f);
+    RegisterTriangle(*f.gpu, far, sizeof(push), 0.75f, 1);
+    for (bool write : {true, false}) {
+        CAPTURE(write);
+        f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+        REQUIRE(f.memory.Write(kData, kTarget));
+        f.Invoke("nvnCommandBufferSetRenderTargets", {{kCb, 1, kData, 0, depth_offset}});
+        f.Invoke("nvnCommandBufferSetViewport", {{kCb, 0, 0, kWidth, kHeight}});
+        f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1}, {1.f}});
+        const auto clear = f.Send({});
+        REQUIRE(f.replay->Pump() == 1);
+        f.Retire(clear);
+        const auto draw = [&](Program shader, bool enable, u32 left) {
+            f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+            constexpr u64 kDepthTestLess = 0x88888c409;
+            REQUIRE(f.memory.Write(kData, kDepthTestLess | (enable ? 2u : 0u)));
+            f.Invoke("nvnCommandBufferBindDepthStencilState", {{kCb, kData}});
+            f.Invoke("nvnCommandBufferSetScissor", {{kCb, left, 0, kWidth - left, kHeight}});
+            f.Invoke("nvnCommandBufferDrawArrays", {{kCb, 4, 0, 3}});
+            const auto sent =
+                f.Send({.graphics = nvn::Pipeline{shader, {}, std::as_bytes(std::span{push}), sizeof(push)}});
+            REQUIRE(f.replay->Pump() == 1);
+            f.Retire(sent);
+        };
+        const auto depth = f.Image(Format::D32Float, depth_offset).value.storage;
+        draw(near, write, 2);
+        CHECK((f.Generation(depth) != depth.generation) == write);
+        draw(far, true, 0);
+        for (u32 y = 0; y < kHeight; ++y) {
+            for (u32 x = 0; x < kPitch / 4; ++x) {
+                CAPTURE(x, y);
+                const auto offset = y * kPitch + x * 4;
+                const bool inside = (2 * x + 1) * kHeight + (2 * y + 1) * kWidth < 2 * kWidth * kHeight;
+                const bool red = write && Red(x, y);
+                const auto rgba = red ? 0xff0000ffu : inside ? 0xff00ff00u : 0u;
+                const auto z = red ? 0.25f : inside ? 0.75f : x < kWidth ? 1.f : 0.f;
+                REQUIRE(f.arena->Read<u32>(kBase + kTarget + offset) == rgba);
+                REQUIRE(f.arena->Read<f32>(kBase + depth_offset + offset) == z);
+            }
+        }
     }
 }
 
