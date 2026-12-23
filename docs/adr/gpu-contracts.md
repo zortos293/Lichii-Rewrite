@@ -38,6 +38,40 @@ reuses the address. The memory tracker registers with the CPU fault dispatcher.
 These rules follow [ScarletNX's draw cost analysis](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/docs/dev/draw-cost.md).
 They describe the contracts, not a measured speedup.
 
+## Guest texture storage
+
+`ImageView::storage` starts at layer 0, mip 0. `extent` gives that mip's dimensions in texels.
+`base_layer` and `base_mip` select the first visible subresource. `layers` and `levels` count
+visible layers and mips. `layer_stride` is the byte distance between layer starts. Zero means
+derive it from the mip chain through the last visible level. Supply it explicitly if hidden
+levels or padding change that distance.
+
+`BlockFor(format)` gives the width and height in texels and the guest bytes per block. It
+returns no value for undefined or unknown formats. Shrink the texel extent for each mip before
+rounding up to whole blocks. For example, 11 × 7 texels of ASTC 10 × 6 occupy four 16-byte
+blocks before padding. `Linear::row_pitch` counts bytes between block rows. Uncompressed
+formats use 1 × 1 blocks. `D24UnormS8Uint` stores [stencil in the low byte](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/texture/depth.c#L5-L9).
+
+Block-linear storage groups bytes into 64-byte × 8-row groups of bytes (GOBs). The two log2
+fields in `BlockLinear` give the maximum GOB counts in height and depth. Reduce them for
+[smaller mip levels](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tex.c#L176-L191).
+Replay supplies two independent facts:
+
+- `gob_order` describes the bytes in memory. `Maxwell` is the Switch 1 order. `Ampere` is
+  the native Switch 2 order, with [offset bits 5 and 6 exchanged](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/texture/blocklinear.h#L36-L46).
+- `load_store_hint` preserves the [guest descriptor bit](https://github.com/zortos293/lichii/blob/9f36998388aecb8340261bbb98b509fc68fd9cc4/src/video_core/textures/texture.h#L202).
+  A hinted Switch 2 upload can use Maxwell order, while a [GPU write to the same range](https://github.com/zortos293/lichii/blob/9f36998388aecb8340261bbb98b509fc68fd9cc4/src/video_core/texture_cache/texture_cache.h#L5641-L5652)
+  can leave native bytes. Neither the hint nor the console selects the order on its own.
+
+Use the resolved order for addressing. Cache by `ImageView` value, including both facts, the
+storage generation, format, extent, layout and subresource selection. Never hash struct padding.
+
+The BC and ASTC variants follow [ScarletNX's NVN texture formats](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_tic_format.inc).
+ETC2 and EAC come from [Lichii's guest descriptor lookup](https://github.com/zortos293/lichii/blob/9f36998388aecb8340261bbb98b509fc68fd9cc4/src/video_core/texture_cache/format_lookup_table.cpp#L197-L218),
+not additional NVN enum values. The [Khronos registry](https://github.com/KhronosGroup/Vulkan-Docs/blob/v1.4.321/xml/vk.xml)
+specifies the compressed block sizes. A format here describes storage, not host support or
+permission to use it as a vertex attribute or writable image.
+
 ## Translation and binding
 
 Pass instruction bytes separately from the shader program header. Graphics headers are 20 words
