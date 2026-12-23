@@ -18,8 +18,10 @@ struct Capabilities {
     const char* index_type_uint8{};
     VkPhysicalDeviceCustomBorderColorFeaturesEXT custom_border_colors{};
     u32 max_custom_border_color_samplers{};
+    VkPhysicalDeviceTransformFeedbackPropertiesEXT feedback{};
 
     bool MeetsFloor() const;
+    u32 FeedbackStride() const;
     void Apply(const Quirks& quirks);
     shader::HostCaps ShaderCaps(VkShaderStageFlagBits stage) const;
 };

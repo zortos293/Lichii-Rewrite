@@ -43,6 +43,19 @@ Otherwise it limits the number of live custom-border samplers. They also count t
 `VkSamplerCustomBorderColorCreateInfoEXT` because the device does not enable
 `customBorderColorWithoutFormat`.
 
+`Caps().FeedbackStride()` is zero unless `VK_EXT_transform_feedback`, the
+`transformFeedback` feature and all three buffer bind, begin and end commands
+are available. The device requests neither geometry streams nor feedback
+queries. The vertex shader limit uses the smallest of the stream, buffer,
+stride and storage limits, rounded down to a whole word. This is not a
+guarantee of byte-count indirect draw support.
+
+The Maxwell vertex translator passes the requested ordered words to
+[ShXfb](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L2535-L2613).
+It rejects repeated or missing outputs instead of accepting a partial
+capture. The shader cache stores the host limit, layout presence, byte
+stride and ordered slots, not the draw's destination addresses.
+
 ## Driver rules
 
 `quirks.py` compiles the
