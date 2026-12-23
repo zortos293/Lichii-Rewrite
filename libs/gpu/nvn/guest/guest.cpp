@@ -354,7 +354,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         if (*flags) {
             return Unsupported(fn);
         }
-        if (device_.address) {
+        if (device_.address || !device_generation_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(args.d.address, kDevice)) {
@@ -414,7 +414,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
     } else if constexpr (fn == DeviceFinalize) {
         if (!Device(args.d.address) || !queues_.empty() || !syncs_.empty() || !resources_.Empty() ||
             !textures_.Empty() || !buffers_.empty() || !events_.empty() || recorder_.HasBuffers() ||
-            window_) {
+            !samplers_.empty() || window_) {
             return std::unexpected(Error::InvalidState);
         }
         if (!memory_.Write(device_.address, u64{})) {
@@ -422,6 +422,7 @@ Outcome Guest::Execute(const Binding& args, Frame<u64>& frame, Inputs inputs) {
         }
         recorder_.RetireLists();
         device_ = {};
+        ++device_generation_;
     } else if constexpr (fn == QueueBuilderSetDevice) {
         if (!Device(args.d.address)) {
             return std::unexpected(Error::InvalidObject);
@@ -1087,6 +1088,13 @@ Outcome Guest::Invoke(Function fn, Frame<u64>& frame, Inputs inputs) {
     }
     if (static_cast<u16>(fn) >= kNames.size()) {
         return std::unexpected(Error::UnknownFunction);
+    }
+    if (Name(fn).starts_with("nvnSampler")) {
+        auto result = InvokeSampler(fn, frame);
+        if (!result && result.error() == Error::Unsupported) {
+            return Unsupported(fn);
+        }
+        return result;
     }
     if (Name(fn).starts_with("nvnWindow") || fn == QueueAcquireTexture || fn == QueuePresentTexture) {
         auto result = InvokeWindow(fn, frame);

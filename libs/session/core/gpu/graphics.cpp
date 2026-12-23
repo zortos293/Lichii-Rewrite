@@ -135,6 +135,7 @@ public:
             return wake;
         }
         regs.x[0] = frame.core[0];
+        regs.v[0].low = (regs.v[0].low & 0xffffffff00000000ULL) | std::bit_cast<u32>(frame.fp[0]);
         return {};
     }
 

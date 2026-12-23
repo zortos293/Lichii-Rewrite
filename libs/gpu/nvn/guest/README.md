@@ -1,7 +1,7 @@
 # Switch 1 A64 NVN calls
 
 `Guest` owns one address space's recorder, mapped resources, [textures](../texture/README.md),
-replay, queues, syncs, events and one live window.
+replay, queues, syncs, events, samplers and one live window.
 The [session](../../../session/core/gpu/README.md) serializes access on the renderer owner thread.
 The [test host](machine.test.hpp) uses the real CPU and OS arena. Its two backends
 are a [trace](../../../../tests/nvn/guest.test.cpp) and
@@ -31,9 +31,10 @@ are a [trace](../../../../tests/nvn/guest.test.cpp) and
    Quiesce CPU users and disarm CPU tracking before any host access. Notify the
    renderer of reads and writes before accessing tracked memory.
 5. On error stop the call; never write a synthetic result. If `Invoke` returns an
-   empty optional, copy `frame.core[0]` to X0 and resume at the thunk's `ret`.
-   Void calls preserve X0. Boolean, 32-bit, pointer and 64-bit results use the generated
-   signatures. Floating returns, A32 execution and guest refill callbacks are unsupported.
+   empty optional, copy `frame.core[0]` to X0 and `frame.fp[0]` to S0, preserving
+   the other 96 bits of V0. Resume at the thunk's `ret`. The generated signature
+   selects the result register. Void calls preserve both. A32 execution and
+   guest refill callbacks are unsupported.
 
 ## Device lifetime
 
@@ -50,7 +51,7 @@ submits work, waits for it, releases a mapping nor changes a recording.
 `DeviceFinalizeCommandHandle` retires the handle immediately. Already submitted
 snapshots and their leases live until completion.
 
-Close queues and finalize syncs, command buffers, buffers, textures and pools before
+Close queues and finalize syncs, command buffers, buffers, textures, samplers and pools before
 `DeviceFinalize`. A closed recording can outlive its command buffer. Successful
 device teardown discards remaining recordings without reusing their handles.
 
@@ -62,6 +63,24 @@ color hints. They do not clear or compress an image.
 References: [ScarletNX device behavior and constants](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L74-L216),
 Amberlith's [release calls](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/api55_command.c#L730-L747)
 and [device questions](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvncmd.c#L2240-L2302).
+
+## Samplers
+
+The 48-byte builder carries 44 bytes of state and the generation of the one
+live device. `SetDefaults` preserves the device. Copying a builder copies its
+binding, but closing the device invalidates it even if the next device uses
+the same address. Set the device again before initializing a sampler.
+
+`SamplerInitialize` snapshots the state. Equal states produce identical
+48-byte objects. Queries and comparisons require live objects at their original
+addresses. Border colors round-trip as four raw words through all three APIs.
+Bias, anisotropy and builder LOD snap return in S0. Debug IDs are zero on
+the release device. Debug labels, descriptor registration and texture sampling
+are separate, unsupported operations.
+
+References: ScarletNX [object sizes](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_obj.h#L176-L190)
+and [sampler state](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_object.c#L1512-L1701),
+and Amberlith's [builder and object cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L1343-L1499).
 
 ## Queue status and memory
 

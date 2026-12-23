@@ -510,10 +510,12 @@ TEST_CASE("An A64 lookup cannot route another SVC or invent a successful functio
     CHECK(m.Run(m.Lookup("nvnTextureBuilderSetDevice"), {kBuilder, kDevice}) == kBuilder);
     CHECK(m.error == Error::InvalidObject);
     CHECK(m.Run(m.Lookup("nvnSamplerBuilderSetDevice"), {kBuilder, kDevice}) == kBuilder);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(m.Lookup("nvnSamplerPoolInitialize"), {kBuilder, kPool, 0, 64}) == kBuilder);
     CHECK(m.error == Error::Unsupported);
     const auto names = UnimplementedCalls();
     CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnMissingGuest"; }));
-    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerBuilderSetDevice"; }));
+    CHECK(std::ranges::any_of(names, [](auto call) { return call.name == "nvnSamplerPoolInitialize"; }));
 }
 
 TEST_CASE("Return bits follow the generated A64 signature") {
@@ -529,6 +531,8 @@ TEST_CASE("Return bits follow the generated A64 signature") {
     Machine m;
     m.Start();
     CHECK(m.Run(m.Lookup("nvnSamplerGetLodBias"), {kBuilder}) == kBuilder);
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Run(m.Lookup("nvnDlssParametersGetPreExposure"), {kBuilder}) == kBuilder);
     CHECK(m.error == Error::Unsupported);
     m.Initialize();
     CHECK(m.Call("nvnQueueBuilderGetDevice", {kBuilder}) == kDevice);
@@ -539,6 +543,161 @@ TEST_CASE("Return bits follow the generated A64 signature") {
     CHECK(m.error == Error::Unsupported);
     CHECK(m.Call("nvnCommandBufferBeginRecording", {kCommand}) == kCommand);
     CHECK(m.Call("nvnCommandBufferIsRecording", {kCommand}) == 1);
+}
+
+TEST_CASE("A64 sampler builders copy the device and reset state within the native footprint") {
+    Machine m;
+    m.Start();
+    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, kBuilder}) == 1);
+    constexpr u64 builder = kStack - 0x30;
+    constexpr u64 out = kStorage;
+    std::memset(m.arena->Base() + builder, 0xaa, 0x30);
+    m.Call("nvnSamplerBuilderSetDefaults", {builder});
+    CHECK(m.Call("nvnSamplerBuilderGetDevice", {builder}) == 0);
+    m.Run(m.Lookup("nvnSamplerInitialize"), {kFirst, builder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnSamplerBuilderSetDevice", {builder, kDevice});
+    m.Call("nvnSamplerBuilderSetMinMagFilter", {builder, 5, 0});
+    m.Call("nvnSamplerBuilderSetWrapMode", {builder, 6, 5, 7});
+    m.Call("nvnSamplerBuilderSetReductionFilter", {builder, 2});
+    m.Call("nvnSamplerBuilderSetCompare", {builder, 1, 8});
+    std::memcpy(m.arena->Base() + kBuilder, m.arena->Base() + builder, 0x30);
+    m.Call("nvnSamplerBuilderSetDefaults", {builder});
+    CHECK(m.Call("nvnSamplerBuilderGetDevice", {builder}) == kDevice);
+    CHECK(m.Call("nvnSamplerBuilderGetDevice", {kBuilder}) == kDevice);
+    m.Call("nvnSamplerBuilderGetMinMagFilter", {builder, out, out + 4});
+    m.Call("nvnSamplerBuilderGetWrapMode", {builder, out + 8, out + 12, out + 16});
+    m.Call("nvnSamplerBuilderGetCompare", {builder, out + 20, out + 24});
+    m.Call("nvnSamplerBuilderGetLodClamp", {builder, out + 28, out + 32});
+    for (u64 offset = 0; offset < 20; offset += 4) {
+        CHECK(m.arena->Read<u32>(out + offset) == 1);
+    }
+    CHECK(m.arena->Read<u32>(out + 20) == 0);
+    CHECK(m.arena->Read<u32>(out + 24) == 2);
+    CHECK(m.arena->Read<u32>(out + 28) == 0);
+    CHECK(m.arena->Read<u32>(out + 32) == std::bit_cast<u32>(1000.0f));
+    CHECK(m.Call("nvnSamplerBuilderGetReductionFilter", {builder}) == 0);
+    REQUIRE(m.Call("nvnSamplerInitialize", {kFirst, kBuilder}) == 1);
+    m.Call("nvnSamplerGetMinMagFilter", {kFirst, out, out + 4});
+    m.Call("nvnSamplerGetWrapMode", {kFirst, out + 8, out + 12, out + 16});
+    m.Call("nvnSamplerGetCompare", {kFirst, out + 20, out + 24});
+    constexpr std::array<u32, 7> expected{5, 0, 6, 5, 7, 1, 8};
+    CHECK(std::memcmp(m.arena->Base() + out, expected.data(), sizeof(expected)) == 0);
+    CHECK(m.Call("nvnSamplerGetReductionFilter", {kFirst}) == 2);
+    m.Run(m.Lookup("nvnDeviceFinalize"), {kDevice});
+    CHECK(m.error == Error::InvalidState);
+    m.Call("nvnSamplerFinalize", {kFirst});
+    m.Call("nvnDeviceFinalize", {kDevice});
+    m.Call("nvnDeviceBuilderSetDefaults", {out});
+    REQUIRE(m.Call("nvnDeviceInitialize", {kDevice, out}) == 1);
+    m.Run(m.Lookup("nvnSamplerInitialize"), {kFirst, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    REQUIRE(m.Call("nvnSamplerInitialize", {kFirst, kBuilder}) == 1);
+    m.Call("nvnSamplerFinalize", {kFirst});
+    m.Call("nvnDeviceFinalize", {kDevice});
+}
+
+TEST_CASE("A64 sampler objects snapshot raw borders and return floats in S0 only") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    const auto scalar = [&](std::string_view name, u64 address, f32 value) {
+        cpu::Registers regs{};
+        regs.pc = kCaller;
+        regs.sp = kStack;
+        regs.x[16] = m.Lookup(name);
+        regs.x[0] = address;
+        regs.v[0].low = 0x12345678deadbeef;
+        regs.v[0].high = 0x876543219abcdef0;
+        CHECK(m.RunRegisters(regs) == address);
+        REQUIRE_FALSE(m.error);
+        CHECK(regs.v[0].low == (0x1234567800000000 | std::bit_cast<u32>(value)));
+        CHECK(regs.v[0].high == 0x876543219abcdef0);
+    };
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    scalar("nvnSamplerBuilderGetMaxAnisotropy", kBuilder, 1);
+    m.Call("nvnSamplerBuilderSetMaxAnisotropy", {kBuilder}, 8);
+    cpu::Registers clamp{};
+    clamp.pc = kCaller;
+    clamp.sp = kStack;
+    clamp.x[16] = m.Lookup("nvnSamplerBuilderSetLodClamp");
+    clamp.x[0] = kBuilder;
+    clamp.v[0].low = std::bit_cast<u32>(1.5f);
+    clamp.v[1].low = std::bit_cast<u32>(6.25f);
+    CHECK(m.RunRegisters(clamp) == kBuilder);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnSamplerBuilderSetLodBias", {kBuilder}, -0.75f);
+    m.Call("nvnSamplerBuilderSetLodSnap", {kBuilder}, 0.25f);
+    scalar("nvnSamplerBuilderGetLodBias", kBuilder, -0.75f);
+    scalar("nvnSamplerBuilderGetLodSnap", kBuilder, 0.25f);
+    constexpr std::array<u32, 4> border{0x80000000, 0xffffffff, 0x7fa00000, 0x3f800000};
+    std::memcpy(m.arena->Base() + kStorage, border.data(), sizeof(border));
+    m.Call("nvnSamplerBuilderSetBorderColorui", {kBuilder, kStorage});
+    constexpr u64 sampler = kStack - 0x30;
+    REQUIRE(m.Call("nvnSamplerInitialize", {sampler, kBuilder}) == 1);
+    REQUIRE(m.Call("nvnSamplerInitialize", {kSecond, kBuilder}) == 1);
+    CHECK(std::memcmp(m.arena->Base() + sampler, m.arena->Base() + kSecond, 0x30) == 0);
+    CHECK(m.Call("nvnSamplerCompare", {sampler, kSecond}) == 1);
+    m.Call("nvnSamplerBuilderSetLodSnap", {kBuilder}, 0);
+    REQUIRE(m.Call("nvnSamplerInitialize", {kFirst, kBuilder}) == 1);
+    CHECK(m.Call("nvnSamplerCompare", {sampler, kFirst}) == 0);
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    scalar("nvnSamplerGetLodBias", sampler, -0.75f);
+    scalar("nvnSamplerGetMaxAnisotropy", sampler, 8);
+    m.Call("nvnSamplerGetLodClamp", {sampler, kReadback, kReadback + 4});
+    CHECK(m.arena->Read<u32>(kReadback) == std::bit_cast<u32>(1.5f));
+    CHECK(m.arena->Read<u32>(kReadback + 4) == std::bit_cast<u32>(6.25f));
+    m.Call("nvnSamplerGetBorderColori", {sampler, kReadback});
+    CHECK(std::memcmp(m.arena->Base() + kReadback, border.data(), sizeof(border)) == 0);
+    CHECK(m.Call("nvnSamplerGetDebugID", {sampler}) == 0);
+    m.Call("nvnSamplerFinalize", {sampler});
+    m.Run(m.Lookup("nvnSamplerCompare"), {kFirst, sampler});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(m.Lookup("nvnSamplerFinalize"), {sampler});
+    CHECK(m.error == Error::InvalidObject);
+}
+
+TEST_CASE("A64 samplers reject bad state and truncated mappings before publishing results") {
+    Machine m;
+    m.Start();
+    m.Initialize();
+    m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+    m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+    m.Run(m.Lookup("nvnSamplerBuilderSetDevice"), {kBuilder, kDevice + 8});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(m.Lookup("nvnSamplerBuilderSetWrapMode"), {kBuilder, 2, 0x101, 0});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnSamplerBuilderSetCompare"), {kBuilder, 0, 0});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnSamplerBuilderSetMaxAnisotropy"), {kBuilder}, 17);
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnSamplerBuilderSetLodBias"), {kBuilder}, std::bit_cast<f32>(0x7fc00000u));
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnSamplerBuilderSetBorderColor"), {kBuilder, kStack - 12});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnSamplerBuilderSetDefaults"), {kStack - 40});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnSamplerInitialize"), {kStack - 40, kBuilder});
+    CHECK(m.error == Error::InvalidMemory);
+    REQUIRE(m.Call("nvnSamplerInitialize", {kFirst, kBuilder}) == 1);
+    m.Run(m.Lookup("nvnSamplerInitialize"), {kFirst, kBuilder});
+    CHECK(m.error == Error::InvalidState);
+    m.Run(m.Lookup("nvnSamplerGetWrapMode"), {kFirst, kReadback, kReadback + 4, kStack - 2});
+    CHECK(m.error == Error::InvalidMemory);
+    CHECK(m.arena->Read<u64>(kReadback) == 0);
+    m.Run(m.Lookup("nvnSamplerGetBorderColorui"), {kFirst, kStack - 8});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Call("nvnSamplerGetWrapMode", {kFirst, kReadback, kReadback + 4, kReadback + 8});
+    CHECK(m.arena->Read<u32>(kReadback) == 1);
+    std::memcpy(m.arena->Base() + kSecond, m.arena->Base() + kFirst, 0x30);
+    m.Run(m.Lookup("nvnSamplerGetLodBias"), {kSecond});
+    CHECK(m.error == Error::InvalidObject);
+    m.arena->Base()[kFirst + 4] ^= 1;
+    m.Run(m.Lookup("nvnSamplerGetLodBias"), {kFirst});
+    CHECK(m.error == Error::InvalidObject);
 }
 
 TEST_CASE("Queue status reads a live queue without issuing, retiring or writing fault info") {

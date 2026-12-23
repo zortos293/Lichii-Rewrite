@@ -70,6 +70,7 @@ struct GuestMachine final : cpu::Host, Memory::Mapping {
             return cpu::Next::Exit;
         }
         regs.x[0] = frame.core[0];
+        regs.v[0].low = (regs.v[0].low & 0xffffffff00000000ULL) | std::bit_cast<u32>(frame.fp[0]);
         return cpu::Next::Resume;
     }
     cpu::Next Raise(cpu::Registers&, const cpu::Exception& exception) noexcept override {
