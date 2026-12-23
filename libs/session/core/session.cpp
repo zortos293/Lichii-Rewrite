@@ -23,23 +23,28 @@ namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
 
-struct DesktopBoot {
+struct ConfiguredBoot {
     settings::Store overrides;
-    Audio audio;
     GuestOptions options;
 
-    void Prepare(bool verify) {
+    bool Supports(std::string_view key) const {
+        return options.input == GuestInput::ExeFs ? key == "core.memory" : homebrew::Supports(key);
+    }
+
+    void Prepare(std::optional<Audio>& audio, bool verify) {
         const auto values = overrides.Values();
         constexpr std::array<u32, settings::kMemoryNames.size()> sizes{4, 4, 6, 8, 10, 12};
         options.memory_gb = sizes[std::to_underlying(values.Get<settings::Core>().memory)];
-        options.require_amberlith = verify;
-        audio.Set(values.Get<settings::Audio>());
-        audio.Initialize();
+        if (audio) {
+            options.input = verify ? GuestInput::Amberlith : GuestInput::Nro;
+            audio->Set(values.Get<settings::Audio>());
+            audio->Initialize();
+        }
     }
 
     void Record(SessionSnapshot& snapshot) const {
         for (const auto& entry : settings::Descriptions()) {
-            if (!homebrew::Supports(entry.key)) {
+            if (!Supports(entry.key)) {
                 continue;
             }
             const auto resolved = overrides.Inspect(entry.key);
@@ -121,16 +126,16 @@ private:
     }
 
     bool Apply(const SetSetting& setting) {
-        if (desktop_) {
-            return state_ == SessionState::Idle && homebrew::Supports(setting.key) &&
+        if (configured_) {
+            return state_ == SessionState::Idle && configured_->Supports(setting.key) &&
                    setting.value.size() <= 4096 &&
-                   desktop_->overrides.Set(settings::Source::CommandLine, setting.key, setting.value);
+                   configured_->overrides.Set(settings::Source::CommandLine, setting.key, setting.value);
         }
         return !guest_ && state_ != SessionState::Loading && fake_.Set(setting);
     }
 
     bool Apply(const SetSurface& surface) {
-        if (desktop_ ||
+        if (configured_ ||
             (pulse_ && (surface.kind == LX_SURFACE_ANDROID || surface.kind == LX_SURFACE_METAL_LAYER))) {
             return false;
         }
@@ -154,8 +159,14 @@ private:
     bool Apply(const DebugRequest& request) {
         if (request.json == homebrew::kDesktop && state_ == SessionState::Idle && pulse_ && !guest_ &&
             !fake_exit_) {
-            desktop_.emplace();
+            configured_.emplace();
+            desktop_audio_.emplace();
             guest_.emplace(surface_);
+            events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
+        } else if (request.json == headless::kSelectExeFs && state_ == SessionState::Idle && !guest_ &&
+                   !fake_exit_ && !card_) {
+            configured_.emplace().options.input = GuestInput::ExeFs;
+            guest_.emplace();
             events_.emplace_back(DebugReply{request.id, headless::kReal, {}});
         } else if (state_ == SessionState::Idle &&
                    (request.json == headless::kIdentify || request.json == headless::kSelectGuest)) {
@@ -164,7 +175,7 @@ private:
             }
             events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
         } else if (request.id == headless::kCard && request.json.starts_with(headless::kModePrefix) &&
-                   state_ == SessionState::Idle && !card_) {
+                   state_ == SessionState::Idle && !card_ && (!configured_ || desktop_audio_)) {
             card_ = headless::Card::Prepare(request.json);
             return card_ != nullptr;
         } else if (guest_) {
@@ -189,11 +200,11 @@ private:
         if (!card_) {
             os::service::InstallFamilies(*services);
         }
-        if (desktop_) {
-            if (boot) {
-                desktop_->Prepare(card_ != nullptr);
-            }
-            desktop_->audio.Start(*services);
+        if (configured_ && boot) {
+            configured_->Prepare(desktop_audio_, card_ != nullptr);
+        }
+        if (desktop_audio_) {
+            desktop_audio_->Start(*services);
             if (!card_) {
                 controllers_.emplace(*services);
             }
@@ -201,7 +212,7 @@ private:
         if (!boot) {
             return guest_->Restart(std::move(services));
         }
-        return guest_->Start(*boot, std::move(services), desktop_ ? desktop_->options : GuestOptions{});
+        return guest_->Start(*boot, std::move(services), configured_ ? configured_->options : GuestOptions{});
     }
 
 public:
@@ -241,7 +252,7 @@ public:
                         StopGame();
                     } else {
                         events_.emplace_back(Progress{ProgressStage::Loading, 1, 1});
-                        if (desktop_) {
+                        if (desktop_audio_) {
                             events_.emplace_back(guest_->Snapshot());
                         }
                         Transition(SessionState::Running);
@@ -261,8 +272,8 @@ public:
                     controllers_.reset();
                     lock.lock();
                 }
-                if (desktop_) {
-                    desktop_->audio.Stop();
+                if (desktop_audio_) {
+                    desktop_audio_->Stop();
                 }
                 if (completed && card_ && !closing_) {
                     if (auto report = card_->Report(guest_->IsAmberlith())) {
@@ -270,8 +281,8 @@ public:
                     }
                 }
                 auto snapshot = guest_ ? guest_->Snapshot() : fake_.Snapshot();
-                if (desktop_) {
-                    desktop_->Record(snapshot);
+                if (configured_) {
+                    configured_->Record(snapshot);
                 }
                 events_.emplace_back(std::move(snapshot));
                 Transition(SessionState::Ended);
@@ -328,7 +339,8 @@ private:
     LxHost host_;
     Pulse pulse_;
     Fake fake_;
-    std::optional<DesktopBoot> desktop_;
+    std::optional<ConfiguredBoot> configured_;
+    std::optional<Audio> desktop_audio_;
     std::optional<Controllers> controllers_;
     std::optional<Guest> guest_;
     std::unique_ptr<headless::Card> card_;

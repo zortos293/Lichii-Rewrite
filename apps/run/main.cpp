@@ -22,8 +22,10 @@ using Clock = std::chrono::steady_clock;
 constexpr std::string_view kUsage =
     "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--sdmc DIR]]\n"
     "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
+    "       lichii-run --until-exit --exefs DIR [--set KEY=VALUE] [--in-process] [--timeout-ms N] [--result "
+    "FILE]\n"
     "       lichii-run --version\n"
-    "Use --until-exit for plain NRO execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
+    "Use --until-exit for plain NRO or ExeFS execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
     "Exit codes: 0 completed, 1 failed, 2 bad arguments, 3 crashed, 4 timed out.";
 
 enum class Simulation { None, Crash, Hang, Exit };
@@ -36,6 +38,7 @@ struct Options {
     std::optional<u32> frames;
     u32 timeout_ms = 10000;
     bool local = false;
+    bool exefs = false;
     Simulation simulation = Simulation::None;
 
     bool RunGuest() const { return !frames && simulation == Simulation::None; }
@@ -72,6 +75,10 @@ std::optional<Options> Parse(std::span<char*> args) {
                 }
                 options.settings.push_back(
                     {std::string{value.substr(0, equals)}, std::string{value.substr(equals + 1)}});
+            } else if (arg == "--exefs" && !value.empty() && !value.starts_with('-') &&
+                       options.file.empty()) {
+                options.exefs = true;
+                options.file = value;
             } else if (arg == "--result" && !value.empty()) {
                 options.result = std::u8string{value.begin(), value.end()};
             } else if (arg == "--sdmc" && !value.empty() && options.sdmc.empty()) {
@@ -88,6 +95,7 @@ std::optional<Options> Parse(std::span<char*> args) {
         }
     }
     if (options.file.empty() || (until_exit && options.frames) ||
+        (options.exefs && (!until_exit || options.simulation != Simulation::None || !options.sdmc.empty())) ||
         (!until_exit && (options.simulation == Simulation::Exit || !options.sdmc.empty()))) {
         return {};
     }
@@ -118,11 +126,16 @@ struct Result {
     std::optional<SessionSnapshot> snapshot;
     u32 child_code = 0;
 
-    std::string Json(int code) const {
+    std::string Json(int code, bool exefs) const {
+        std::string identity;
+        if (exefs && snapshot && !snapshot->build_ids.empty()) {
+            identity = std::format(R"(,"title_id":"{:016X}","build_ids":{})", snapshot->title_id,
+                                   snapshot->build_ids);
+        }
         return std::format(
-            R"({{"core":"{}","exit_code":{},"child_code":{},"relaunches":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}}})",
+            R"({{"core":"{}","exit_code":{},"child_code":{},"relaunches":{},"frames":{},"cancelled_applets":{},"settings":{},"played_ms":{}{}}})",
             real ? "real" : "fake", code, child_code, relaunches, frames, cancelled,
-            snapshot ? snapshot->settings.size() : 0, snapshot ? snapshot->played_ms : 0);
+            snapshot ? snapshot->settings.size() : 0, snapshot ? snapshot->played_ms : 0, identity);
     }
 };
 
@@ -137,8 +150,8 @@ bool Start(const Options& options, Result& result, const ToFrontend& event, cons
         std::println(stderr, "The worker did not select the requested backend");
         return false;
     }
-    if (result.real && !options.settings.empty()) {
-        std::println(stderr, "The guest backend does not support --set");
+    if (result.real && !options.exefs && !options.settings.empty()) {
+        std::println(stderr, "NRO execution does not support --set");
         return false;
     }
     if (!options.sdmc.empty()) {
@@ -150,6 +163,7 @@ bool Start(const Options& options, Result& result, const ToFrontend& event, cons
     }
     for (const auto& setting : options.settings) {
         if (!send(setting)) {
+            std::println(stderr, "Invalid or unsupported setting");
             return false;
         }
     }
@@ -174,7 +188,9 @@ int Run(const Options& options, Result& result) {
         const auto bytes = Encode(command);
         return bytes && (*client)->Send(*bytes) == LX_OK;
     };
-    const auto method = options.RunGuest() ? headless::kSelectGuest : headless::kIdentify;
+    const auto method = options.exefs        ? headless::kSelectExeFs
+                        : options.RunGuest() ? headless::kSelectGuest
+                                             : headless::kIdentify;
     bool failed = !send(DebugRequest{headless::kRequest, method});
     bool booted = false;
     bool fatal_error = false;
@@ -277,6 +293,15 @@ int Main(std::span<char*> args) {
             std::println(stderr, "The result file cannot be the input file");
             return 2;
         }
+        if (options->exefs) {
+            const auto relative = std::filesystem::relative(options->result, input, error);
+            if (error || (!relative.empty() && *relative.begin() != "..") ||
+                std::filesystem::symlink_status(options->result, error).type() !=
+                    std::filesystem::file_type::not_found) {
+                std::println(stderr, "Use a new result file outside the ExeFS directory");
+                return 2;
+            }
+        }
         if (!options->sdmc.empty()) {
             const auto relative = std::filesystem::relative(options->result, options->sdmc, error);
             if ((!relative.empty() && *relative.begin() != "..") ||
@@ -291,15 +316,15 @@ int Main(std::span<char*> args) {
     Result result;
     int code = Run(*options, result);
     if (!options->result.empty()) {
-        std::ofstream stream{options->result};
-        stream << result.Json(code) << '\n';
+        std::ofstream stream{options->result, options->exefs ? std::ios::noreplace : std::ios::out};
+        stream << result.Json(code, options->exefs) << '\n';
         stream.close();
         if (!stream) {
             std::println(stderr, "Could not write the result file");
             code = 1;
         }
     }
-    std::println("{}", result.Json(code));
+    std::println("{}", result.Json(code, options->exefs));
     return code;
 }
 
