@@ -24,8 +24,8 @@ constexpr std::string_view kUsage =
     "usage: lichii-run [--in-process] [--set KEY=VALUE]... [--frames N | --until-exit [--windowed] [--sdmc "
     "DIR]]\n"
     "                  [--timeout-ms N] [--result FILE] [--fake-crash | --fake-hang | --fake-exit] FILE\n"
-    "       lichii-run --until-exit [--windowed] --exefs DIR [--romfs FILE] [--set KEY=VALUE] "
-    "[--in-process]\n"
+    "       lichii-run --until-exit [--windowed] --exefs DIR [--romfs FILE | --romfs-dir DIR]\n"
+    "                  [--set KEY=VALUE] [--in-process]\n"
     "                  [--timeout-ms N] [--result FILE]\n"
     "       lichii-run --version\n"
     "Use --until-exit for plain NRO or ExeFS execution. Defaults: 1 fake frame, 10000 ms. Results are JSON.\n"
@@ -37,6 +37,7 @@ enum class Simulation { None, Crash, Hang, Exit };
 struct Options {
     std::string file;
     std::string romfs;
+    headless::RomFsKind romfs_kind = headless::RomFsKind::Image;
     std::filesystem::path result;
     std::filesystem::path sdmc;
     std::vector<SetSetting> settings;
@@ -87,9 +88,12 @@ std::optional<Options> Parse(std::span<char*> args) {
                        options.file.empty()) {
                 options.exefs = true;
                 options.file = value;
-            } else if (arg == "--romfs" && !value.empty() && !value.starts_with('-') &&
-                       options.romfs.empty()) {
+            } else if ((arg == "--romfs" || arg == "--romfs-dir") && !value.empty() &&
+                       !value.starts_with('-') && options.romfs.empty()) {
                 options.romfs = value;
+                if (arg == "--romfs-dir") {
+                    options.romfs_kind = headless::RomFsKind::Directory;
+                }
             } else if (arg == "--result" && !value.empty()) {
                 options.result = std::u8string{value.begin(), value.end()};
             } else if (arg == "--sdmc" && !value.empty() && options.sdmc.empty()) {
@@ -175,7 +179,7 @@ bool Start(const Options& options, Result& result, const ToFrontend& event, cons
         std::println(stderr, "NRO execution does not support --set");
         return false;
     }
-    if (!options.romfs.empty() && !send(headless::RomFsRequest(options.romfs))) {
+    if (!options.romfs.empty() && !send(headless::RomFsRequest(options.romfs, options.romfs_kind))) {
         std::println(stderr, "Invalid RomFS path");
         return false;
     }
@@ -332,9 +336,28 @@ int Main(std::span<char*> args) {
             if (!options->romfs.empty()) {
                 const std::filesystem::path romfs{
                     std::u8string{options->romfs.begin(), options->romfs.end()}};
-                if (std::filesystem::relative(options->result, romfs, error) == "." || error) {
+                const auto relative = std::filesystem::relative(options->result, romfs, error);
+                if (error || relative == ".") {
                     std::println(stderr, "The result file cannot be the RomFS input");
                     return 2;
+                }
+                if (options->romfs_kind == headless::RomFsKind::Directory) {
+                    auto dir = std::filesystem::canonical(
+                        options->result.parent_path().empty() ? "." : options->result.parent_path(), error);
+                    while (!error) {
+                        if (std::filesystem::equivalent(dir, romfs, error)) {
+                            std::println(stderr, "Keep the result file outside the RomFS directory");
+                            return 2;
+                        }
+                        if (dir == dir.root_path()) {
+                            break;
+                        }
+                        dir = dir.parent_path();
+                    }
+                    if (error) {
+                        std::println(stderr, "Cannot verify the RomFS and result directories");
+                        return 2;
+                    }
                 }
             }
             const auto relative = std::filesystem::relative(options->result, input, error);

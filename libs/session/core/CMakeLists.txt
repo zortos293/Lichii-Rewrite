@@ -5,6 +5,13 @@ lichii_library(
 )
 target_link_libraries(lichii-session-core PRIVATE picosha2)
 
+if(WIN32)
+  target_sources(lichii-session-core PRIVATE romfs_windows.cpp)
+  target_link_libraries(lichii-session-core PRIVATE ntdll)
+else()
+  target_sources(lichii-session-core PRIVATE romfs_posix.cpp)
+endif()
+
 target_sources(lichii-session-core PRIVATE audio.cpp)
 target_link_libraries(lichii-session-core PRIVATE lichii-host-audio lichii-os-service-audio)
 
@@ -13,4 +20,5 @@ target_link_libraries(lichii-session-core PRIVATE lichii-host-input lichii-os-se
 
 lichii_test(card SOURCES card.test.cpp journal.test.cpp DEPS session/core)
 lichii_test(guest SOURCES guest.test.cpp DEPS session/core)
+lichii_test(romfs SOURCES romfs.test.cpp DEPS session/core)
 lichii_add_folders(.)

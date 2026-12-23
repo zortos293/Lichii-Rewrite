@@ -125,6 +125,10 @@
       "headers": "^overlay_fixture\\.hpp$",
       "allowed": ["tests/host/overlay/*"]
     },
+    "RomFS directory handles": {
+      "headers": "^(dirent|winternl)\\.h$",
+      "allowed": ["session/core"]
+    },
     "operating system": {
       "headers": "^(sys|linux|mach|mach-o|android|arpa|netinet|X11|xcb)/|^(windows|winsock2|ws2tcpip|unistd|pthread|sched|signal|ucontext|fcntl|poll|dlfcn|netdb)\\.h$",
       "allowed": ["base", "cpu/*", "debug/loopback", "gpu/memory/protection", "host/*", "os/kernel/memory", "session/*", "tests"]

@@ -26,9 +26,13 @@ inline constexpr size_t kMaxMode = 1024;
 inline constexpr size_t kMaxReport = 32 * 1024 * 1024;
 
 std::optional<DebugRequest> ReadMode(const std::filesystem::path& root);
-DebugRequest RomFsRequest(std::string_view path);
-std::optional<std::filesystem::path> RomFsPath(std::string_view json);
-std::expected<std::shared_ptr<const std::vector<u8>>, Fatal> ReadRomFs(const std::filesystem::path& path);
+enum class RomFsKind { Image, Directory };
+struct RomFsInput {
+    std::filesystem::path path;
+    RomFsKind kind;
+};
+DebugRequest RomFsRequest(std::string_view path, RomFsKind kind);
+std::optional<RomFsInput> RomFsPath(std::string_view json);
 bool WriteReport(const std::filesystem::path& root, std::span<const u8> bytes);
 
 } // namespace lichii::session::headless

@@ -16,6 +16,7 @@
 #include "session/core/fake.hpp"
 #include "session/core/guest.hpp"
 #include "session/core/input.hpp"
+#include "session/core/romfs.hpp"
 #include "session/desktop.hpp"
 #include "settings/store.hpp"
 
@@ -28,7 +29,7 @@ using Clock = std::chrono::steady_clock;
 struct ConfiguredBoot {
     settings::Store overrides;
     GuestOptions options;
-    std::optional<std::filesystem::path> romfs;
+    std::optional<headless::RomFsInput> romfs;
     std::optional<Audio> desktop_audio;
 
     bool Supports(std::string_view key) const {
@@ -189,8 +190,12 @@ private:
             events_.emplace_back(DebugReply{request.id, guest_ ? headless::kReal : fake_.kIdentity, {}});
         } else if (request.id == homebrew::kRomFs && state_ == SessionState::Idle && configured_ &&
                    configured_->options.input == GuestInput::ExeFs && !configured_->romfs) {
-            configured_->romfs = headless::RomFsPath(request.json);
-            return configured_->romfs.has_value();
+            auto input = headless::RomFsPath(request.json);
+            if (!input || (configured_->desktop_audio && input->kind == headless::RomFsKind::Directory)) {
+                return false;
+            }
+            configured_->romfs = std::move(input);
+            return true;
         } else if (request.id == headless::kCard && request.json.starts_with(headless::kModePrefix) &&
                    state_ == SessionState::Idle && !card_ &&
                    (!configured_ || configured_->options.input == GuestInput::Nro)) {
@@ -218,7 +223,17 @@ private:
         if (!card_) {
             os::service::InstallFamilies(*services);
             if (configured_ && configured_->romfs) {
-                auto image = headless::ReadRomFs(*configured_->romfs);
+                auto image = headless::MountRomFs(*configured_->romfs, [this, next = Clock::now()]() mutable {
+                    if (Clock::now() < next) {
+                        return true;
+                    }
+                    next = Clock::now() + 100ms;
+                    if (pulse_) {
+                        pulse_(host_.user);
+                    }
+                    std::lock_guard lock{mutex_};
+                    return state_ == SessionState::Loading;
+                });
                 if (!image) {
                     return image.error();
                 }

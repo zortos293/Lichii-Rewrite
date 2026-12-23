@@ -74,8 +74,8 @@ next_open:
     mov w0, w20
     mov x1, x23
     bl send
-    ldr w24, expected_size
-    cbnz w24, present
+    ldr x24, expected_size
+    cbnz x24, present
     cmp w0, w22
     b.ne fault
     b next_command
@@ -96,26 +96,32 @@ present:
     cmp w0, w2
     b.ne fault
     str xzr, [sp]
-    mov x25, #0
+    adr x26, expected
+probe:
+    ldp x25, x24, [x26], #16
     bl read
     cbnz w0, fault
-    adr x3, expected
     mov x4, #0
 compare:
     ldrb w5, [sp, x4]
-    ldrb w6, [x3, x4]
+    ldrb w6, [x26, x4]
     cmp w5, w6
     b.ne fault
     add x4, x4, #1
     cmp x4, x24
     b.ne compare
+    add x26, x26, x24
+    ldr x2, [x26, #8]
+    cbnz x2, probe
     mov w0, w21
     adr x1, write_request
     bl send
     ldr w2, denied
     cmp w0, w2
     b.ne fault
-    mov x25, #1
+    ldr x25, expected_size
+    sub x25, x25, x24
+    add x25, x25, #1
     bl read
     ldr w2, out_of_range
     cmp w0, w2
@@ -163,6 +169,6 @@ write_request:
 
 .org 0x18000
 expected_size:
-    .word 0
+    .quad 0
 expected:
 .org 0x20000

@@ -11,6 +11,7 @@ namespace {
 
 namespace fs = std::filesystem;
 constexpr std::string_view kRomFsPrefix = homebrew::kRomFsPrefix;
+constexpr std::string_view kDirectoryPrefix = R"({"method":"session.romfs_directory","path_hex":")";
 
 DebugRequest HexRequest(u32 id, std::string_view prefix, std::string_view bytes) {
     std::string json{prefix};
@@ -46,17 +47,19 @@ std::optional<DebugRequest> ReadMode(const fs::path& root) {
     return HexRequest(kCard, kModePrefix, {mode.data(), static_cast<size_t>(input.gcount())});
 }
 
-DebugRequest RomFsRequest(std::string_view path) {
-    return HexRequest(homebrew::kRomFs, kRomFsPrefix, path);
+DebugRequest RomFsRequest(std::string_view path, RomFsKind kind) {
+    return HexRequest(homebrew::kRomFs, kind == RomFsKind::Directory ? kDirectoryPrefix : kRomFsPrefix, path);
 }
 
-std::optional<fs::path> RomFsPath(std::string_view json) {
+std::optional<RomFsInput> RomFsPath(std::string_view json) {
     constexpr std::string_view suffix = R"("})";
-    if (!json.starts_with(kRomFsPrefix) || !json.ends_with(suffix) ||
-        json.size() <= kRomFsPrefix.size() + suffix.size()) {
+    const bool directory = json.starts_with(kDirectoryPrefix);
+    const auto prefix = directory ? kDirectoryPrefix : kRomFsPrefix;
+    if (!json.starts_with(prefix) || !json.ends_with(suffix) ||
+        json.size() <= prefix.size() + suffix.size()) {
         return {};
     }
-    json.remove_prefix(kRomFsPrefix.size());
+    json.remove_prefix(prefix.size());
     json.remove_suffix(suffix.size());
     if (json.size() % 2 || json.size() > 2 * 32768) {
         return {};
@@ -72,7 +75,7 @@ std::optional<fs::path> RomFsPath(std::string_view json) {
         path.push_back(static_cast<char8_t>(byte));
         json.remove_prefix(2);
     }
-    return fs::path{path};
+    return RomFsInput{fs::path{path}, directory ? RomFsKind::Directory : RomFsKind::Image};
 }
 
 bool WriteReport(const fs::path& root, std::span<const u8> bytes) {

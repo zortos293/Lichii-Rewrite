@@ -3,11 +3,35 @@
 // Account save types and directory layout: Lichii ce9a6ca748bb, fs_save_data_types.h and fs_directory.h.
 #include "os/service/fs/register.hpp"
 
+#include <algorithm>
+
 #include "os/service/fs/fs.results.hpp"
 #include "os/service/fs/fs.swipc.hpp"
 #include "os/service/time/time.swipc.hpp"
 
 namespace lichii::os::service::fs {
+
+RomFs::RomFs(std::shared_ptr<const std::vector<u8>> image) {
+    if (image) {
+        size_ = image->size();
+        read_ = [image = std::move(image)](u64 offset, std::span<u8> output) {
+            std::ranges::copy(std::span(*image).subspan(offset, output.size()), output.begin());
+            return true;
+        };
+    }
+}
+
+bool RomFs::Read(u64 offset, std::span<u8> output) const {
+    if (!read_ || offset > size_ || output.size() > size_ - offset) {
+        return false;
+    }
+    if (!output.empty() && !read_(offset, output)) {
+        std::ranges::fill(output, 0);
+        return false;
+    }
+    return true;
+}
+
 namespace {
 
 using namespace nn::fssrv::sf;
@@ -54,7 +78,7 @@ std::string Name(PathBuffer buffer) {
 
 class Storage final : public IStorage {
 public:
-    explicit Storage(std::shared_ptr<const std::vector<u8>> data) : data_(std::move(data)) {}
+    explicit Storage(RomFs data) : data_(std::move(data)) {}
 
     Result Read(i64 offset, ipc::OutBuffer<u8> buffer, i64 size) override {
         if (offset < 0) {
@@ -65,15 +89,14 @@ public:
         }
         const auto start = static_cast<std::size_t>(offset);
         const auto length = static_cast<std::size_t>(size);
-        if (start > data_->size() || length > data_->size() - start) {
+        if (start > data_.Size() || length > data_.Size() - start) {
             return kOutOfRange;
         }
-        buffer.WriteAll(std::span(*data_).subspan(start, length));
-        return kSuccess;
+        return data_.Read(start, buffer.Bytes().first(length)) ? kSuccess : kReadUnpermitted;
     }
 
     Result GetSize(i64& size) override {
-        size = static_cast<i64>(data_->size());
+        size = static_cast<i64>(data_.Size());
         return kSuccess;
     }
     Result Write(i64, ipc::InBuffer<u8>, i64) override { return kWriteUnpermitted; }
@@ -81,7 +104,7 @@ public:
     Result Flush() override { return kSuccess; }
 
 private:
-    std::shared_ptr<const std::vector<u8>> data_;
+    RomFs data_;
 };
 
 class File final : public IFile {
