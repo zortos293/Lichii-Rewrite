@@ -3,8 +3,9 @@
 `Guest` owns one address space's recorder, mapped resources, [textures](../texture/README.md),
 replay, queues and syncs.
 Serialize access on the renderer owner thread. No emulator session installs it yet.
-The test host in [tests/nvn](../../../../tests/nvn/guest.test.cpp) uses the real CPU
-and OS arena, synthetic calls and a trace renderer.
+The [test host](machine.test.hpp) uses the real CPU and OS arena. Its two backends
+are a [trace](../../../../tests/nvn/guest.test.cpp) and
+[Vulkan on lavapipe](../../../../tests/nvn/clear.test.cpp).
 
 ## Install and dispatch
 
@@ -72,11 +73,13 @@ compiled call sites from the [pinned public NRO](../../../../tests/amberlith/REA
 
 ```sh
 cmake --preset linux -DLICHII_AMBERLITH_NRO=/absolute/path/to/amberlith-1.32.0-21c75b5.nro
-cmake --build --preset linux --target test-tests-nvn-guest
+cmake --build --preset linux --target test-tests-nvn-guest test-nvn-clear
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation \
+VK_LAYER_ENABLES=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT \
 ctest --preset linux -R '^tests/nvn/' --output-on-failure
 ```
 
-Both optional cases check the NRO hash at configure time and redirect its bootstrap export.
+The optional cases check the NRO hash at configure time and redirect its bootstrap export.
 [NvnLoadProcs](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/nvnlayer/source/layer.c#L270-L318)
 performs one bootstrap and 526 device lookups. The harness supplies a device, queue
 and open recording containing a barrier. The NRO's
@@ -93,8 +96,15 @@ and flags, initializes the device, queries major/minor, sets the queue device
 block after loading the procedure table and initializing the device. It supplies a stack and
 table base, replaces `aligned_alloc` with a guest bump allocator in X26 and branches back to
 the test caller after `AddControlMemory`. The target is a pinned 64×64 RGBA8 image in pool three.
-Entering the NRO's `ClearAndRead` then maps the readback pool and begins recording, but
-`nvnCommandBufferSetRenderTargets` is unsupported. No clear or copy ran.
+The harness enters the compiled
+[ClearAndRead](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L298-L347)
+separately. It checks all twelve calls, including the barrier and queue finish. The trace
+uses simulated addresses and completion, so the guest's readback preset stays intact.
+`tests/nvn/clear` uses simulated GPU addresses but actual Vulkan fences and G6 writes.
+It checks every pixel returned by the guest against Amberlith's
+[red and mid-red cases](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_nvn.c#L3861-L3867).
+The default Linux `tests/nvn/readback` needs no NRO. It uses synthetic A64 calls to
+check scissored clears, target switches and packed subrectangles on lavapipe.
 
 ## Sources
 

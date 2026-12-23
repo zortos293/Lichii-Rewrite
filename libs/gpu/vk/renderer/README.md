@@ -43,12 +43,13 @@ Do not retire failed work. Drain or stop the device before discarding replay's l
 
 ## Scope and verification
 
-The supported paths are D32Float full depth clear, buffer copy, barriers, direct
+The supported paths are D32Float full depth clear, RGBA8 UNORM float color clear
+with an optional scissor, packed RGBA8 image-to-buffer copy, buffer copy, barriers, direct
 descriptor-free compute, and direct non-indexed graphics with one RGBA8 UNORM color
 target, one viewport and no vertex inputs or depth attachment. Images are single-sample
 2D views of the first mip and layer. Presentation uses a nearest blit to a FIFO UNORM
-swapchain. No general render-state recording, textures, descriptors, stencil, color
-clear, image-to-image copy, frame capture, guest window calls or production resource
+swapchain. No general render-state recording, sampled textures, descriptors, stencil,
+masked color clear, image-to-image copy, frame capture, guest window calls or production resource
 provider. This path stages each operation separately. It is not a performance baseline.
 
 After building the Linux preset, run with `vulkan-validationlayers` installed:

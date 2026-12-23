@@ -191,6 +191,33 @@ TEST_CASE("An unsupported recorded clear cannot signal a completed fence") {
     CHECK(f.gpu->Failure()->result == VK_ERROR_FEATURE_NOT_PRESENT);
 }
 
+TEST_CASE("A scissored D32Float clear must cover the full attachment") {
+    Fixture f;
+    Rect scissor{0, 0, kWidth, kHeight};
+    SECTION("Exact coverage") {}
+    SECTION("The scissor extends past the attachment") {
+        scissor = {-1, -2, kWidth + 1, kHeight + 3};
+    }
+    SECTION("One column missing") {
+        scissor.width--;
+    }
+    f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});
+    f.Invoke("nvnCommandBufferClearDepthStencil", {{kCb, 1}, {0.375f}});
+    const auto producer = f.Send(
+        {.depth = f.Image(Format::D32Float), .viewport = Viewport{0, 0, kWidth, kHeight, 0, 1, scissor}});
+    REQUIRE(f.replay->Pump() == 1);
+    if (scissor.width < kWidth) {
+        CHECK_FALSE(f.gpu->NextCompletion());
+        CHECK_FALSE(f.replay->Finished(producer));
+        CHECK(f.arena->Read<u32>(kBase + kTarget) == 0);
+        return;
+    }
+    f.Retire(producer);
+    CHECK(f.arena->Read<u32>(kBase + kTarget) == std::bit_cast<u32>(0.375f));
+    CHECK(f.arena->Read<u32>(kBase + kTarget + (kHeight - 1) * kPitch + (kWidth - 1) * 4) ==
+          std::bit_cast<u32>(0.375f));
+}
+
 TEST_CASE("A submitted depth view pins the real mapping until replay retirement") {
     Fixture f;
     f.Invoke("nvnCommandBufferBeginRecording", {{kCb}});

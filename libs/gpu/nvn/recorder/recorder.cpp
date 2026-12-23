@@ -31,6 +31,21 @@ Cost Count(const DispatchCompute&) {
 Cost Count(const Barrier&) {
     return {12};
 }
+Cost Count(const SetRenderTargets&) {
+    return {96};
+}
+Cost Count(const SetViewport&) {
+    return {36};
+}
+Cost Count(const SetScissor&) {
+    return {12};
+}
+Cost Count(const ClearColorF&) {
+    return {48};
+}
+Cost Count(const CopyTextureToBuffer&) {
+    return {120};
+}
 Cost Count(const ClearDepthStencil&) {
     return {0};
 }

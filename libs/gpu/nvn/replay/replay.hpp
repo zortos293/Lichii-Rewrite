@@ -7,12 +7,6 @@
 
 namespace lichii::gpu::nvn {
 
-template <class T>
-struct Pinned {
-    T value;
-    std::shared_ptr<const void> owner;
-};
-
 class Resources {
 public:
     virtual ~Resources() = default;

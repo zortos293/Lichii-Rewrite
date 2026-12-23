@@ -3,6 +3,7 @@
 #include <expected>
 #include <functional>
 #include <map>
+#include <memory>
 #include <variant>
 #include <vector>
 
@@ -13,6 +14,31 @@ namespace lichii::gpu::nvn {
 
 enum class Handle : u64 {};
 
+template <class T>
+struct Pinned {
+    T value;
+    std::shared_ptr<const void> owner;
+};
+
+using ImageResolver = std::function<std::optional<Pinned<ImageView>>(u64)>;
+
+struct SetRenderTargets {
+    Pinned<ImageView> color;
+};
+struct SetViewport {
+    Rect rect;
+};
+struct SetScissor {
+    Rect rect;
+};
+struct ClearColorF {
+    std::array<f32, 4> rgba;
+};
+struct CopyTextureToBuffer {
+    Pinned<ImageView> source;
+    Rect region;
+    u64 destination;
+};
 struct DrawArrays {
     i32 primitive, first, count;
 };
@@ -48,7 +74,8 @@ struct Call {
     Handle target;
 };
 using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
-                             BindTexture, BindBuffer, UpdateUniform, Call>;
+                             BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets, SetViewport,
+                             SetScissor, ClearColorF, CopyTextureToBuffer>;
 
 enum class Error {
     UnknownFunction,
@@ -85,8 +112,8 @@ using Refill = std::function<void(Request)>;
 
 class Recorder {
 public:
-    explicit Recorder(Memory memory, Refill refill = {})
-        : memory_{memory}, pools_{memory}, refill_{std::move(refill)} {}
+    explicit Recorder(Memory memory, Refill refill = {}, ImageResolver image = {})
+        : memory_{memory}, pools_{memory}, refill_{std::move(refill)}, image_{std::move(image)} {}
 
     template <class Word>
     [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
@@ -147,6 +174,7 @@ private:
     Memory memory_;
     Pools pools_;
     Refill refill_;
+    ImageResolver image_;
     u64 next_id_{1}, next_handle_{1};
     std::unordered_map<u64, Buffer> buffers_;
     std::unordered_map<Handle, Recording> lists_;

@@ -33,10 +33,28 @@ bool Valid(const Pinned<BufferRange>& buffer, u64 size) {
            buffer.value.offset <= std::numeric_limits<u64>::max() - size;
 }
 
+void SetBounds(std::optional<Viewport>& viewport, Rect rect) {
+    if (!viewport) {
+        viewport.emplace();
+    }
+    viewport->x = static_cast<f32>(rect.x);
+    viewport->y = static_cast<f32>(rect.y);
+    viewport->width = static_cast<f32>(rect.width);
+    viewport->height = static_cast<f32>(rect.height);
+}
+
+void SetClip(std::optional<Viewport>& viewport, Rect rect) {
+    if (!viewport) {
+        viewport.emplace();
+    }
+    viewport->scissor = rect;
+}
+
 struct Builder {
     const Inputs& inputs;
     Resources& resources;
-    Slots& slots;
+    QueueState& queue;
+    Rendering state{};
     Batch batch{};
     SnapshotBudget budget{1 << 18, 64 << 20};
 
@@ -65,8 +83,8 @@ struct Builder {
         }
         bindings.reserve(pipeline->descriptors.size());
         for (const auto& descriptor : pipeline->descriptors) {
-            const auto it = slots.find(descriptor.slot);
-            if (it == slots.end() || (descriptor.slot.stage == kCompute) != compute ||
+            const auto it = queue.slots.find(descriptor.slot);
+            if (it == queue.slots.end() || (descriptor.slot.stage == kCompute) != compute ||
                 (descriptor.written && descriptor.slot.kind != ResourceKind::Storage)) {
                 return std::unexpected(MissingResource);
             }
@@ -88,14 +106,14 @@ struct Builder {
         }
         const Slot slot{bind.storage ? ResourceKind::Storage : ResourceKind::Uniform, bind.stage, bind.index};
         if (!bind.size) {
-            slots.erase(slot);
+            queue.slots.erase(slot);
             return {};
         }
         auto range = Buffer(bind.address, bind.size);
         if (!range) {
             return std::unexpected(range.error());
         }
-        slots[slot] = {range->value, std::move(range->owner)};
+        queue.slots[slot] = {range->value, std::move(range->owner)};
         return {};
     }
 
@@ -107,7 +125,7 @@ struct Builder {
         if (!texture || !texture->owner) {
             return std::unexpected(MissingResource);
         }
-        slots[{ResourceKind::Texture, bind.stage, bind.slot}] = {texture->value, texture->owner};
+        queue.slots[{ResourceKind::Texture, bind.stage, bind.slot}] = {texture->value, texture->owner};
         batch.leases.push_back(std::move(texture->owner));
         return {};
     }
@@ -125,7 +143,7 @@ struct Builder {
             return std::unexpected(MissingResource);
         }
         batch.leases.push_back(std::move(source->owner));
-        batch.commands.emplace_back(Upload{source->value, destination->value});
+        batch.commands.emplace_back(Copy{source->value, destination->value});
         return {};
     }
 
@@ -138,7 +156,7 @@ struct Builder {
             return {};
         }
         const Direct direct{static_cast<u32>(draw.count), static_cast<u32>(draw.first)};
-        return Emit(Draw{{kTopologies[primitive], direct}, {}, {}});
+        return Emit(Draw{{kTopologies[primitive], direct}, {}, {}, state});
     }
 
     Status Record(const DrawElementsBaseVertex& draw) {
@@ -156,7 +174,7 @@ struct Builder {
         }
         const Direct direct{.count = static_cast<u32>(draw.count), .base_vertex = draw.base_vertex};
         return Emit(
-            Draw{{kTopologies[primitive], direct}, IndexBuffer{range->value, kIndices[type], {}}, {}});
+            Draw{{kTopologies[primitive], direct}, IndexBuffer{range->value, kIndices[type], {}}, {}, state});
     }
 
     Status Record(const DispatchCompute& groups) {
@@ -170,12 +188,53 @@ struct Builder {
             {static_cast<u32>(groups.x), static_cast<u32>(groups.y), static_cast<u32>(groups.z)}, {}});
     }
 
+    Status Record(const SetRenderTargets& targets) {
+        queue.color = targets.color;
+        state.color = ColorTarget{targets.color.value};
+        state.depth.reset();
+        batch.leases.push_back(targets.color.owner);
+        return {};
+    }
+
+    Status Record(const SetViewport& viewport) {
+        SetBounds(queue.viewport, viewport.rect);
+        SetBounds(state.viewport, viewport.rect);
+        return {};
+    }
+
+    Status Record(const SetScissor& scissor) {
+        SetClip(queue.viewport, scissor.rect);
+        SetClip(state.viewport, scissor.rect);
+        return {};
+    }
+
+    Status Record(const ClearColorF& clear) {
+        if (!state.color) {
+            return std::unexpected(MissingResource);
+        }
+        batch.commands.emplace_back(
+            Clear{{gpu::ClearColor{0, clear.rgba}, state.viewport ? state.viewport->scissor : std::nullopt},
+                  state});
+        return {};
+    }
+
+    Status Record(const CopyTextureToBuffer& copy) {
+        const auto size = u64{copy.region.width} * copy.region.height * 4;
+        auto destination = Buffer(copy.destination, size);
+        if (!destination) {
+            return std::unexpected(destination.error());
+        }
+        batch.leases.push_back(copy.source.owner);
+        batch.commands.emplace_back(Copy{ImageRegion{copy.source.value, copy.region}, destination->value});
+        return {};
+    }
+
     Status Record(const ClearDepthStencil& clear) {
         const u32 mask = static_cast<u32>(clear.stencil_mask) & 0xff;
         if (!clear.depth_mask && !mask) {
             return {};
         }
-        if (!batch.depth) {
+        if (!state.depth) {
             return std::unexpected(MissingResource);
         }
         gpu::ClearDepthStencil command{{}, {}, mask};
@@ -185,7 +244,8 @@ struct Builder {
         if (mask) {
             command.stencil = static_cast<u32>(clear.stencil) & 0xff;
         }
-        batch.commands.emplace_back(command);
+        batch.commands.emplace_back(
+            Clear{{command, state.viewport ? state.viewport->scissor : std::nullopt}, state});
         return {};
     }
 
@@ -264,8 +324,8 @@ struct Builder {
 
 std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder& recorder,
                                           std::span<const Handle> handles, const Inputs& inputs,
-                                          Resources& resources, Slots& slots) {
-    Builder builder{inputs, resources, slots};
+                                          Resources& resources, QueueState& queue) {
+    Builder builder{inputs, resources, queue};
     auto& batch = builder.batch;
     batch.submission = submission;
     batch.waits.assign(inputs.waits.begin(), inputs.waits.end());
@@ -294,17 +354,20 @@ std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder&
         if (!inputs.depth->owner) {
             return std::unexpected(MissingResource);
         }
-        batch.depth = inputs.depth->value;
+        builder.state.depth = inputs.depth->value;
         batch.leases.push_back(inputs.depth->owner);
     }
     if (inputs.color) {
         if (!inputs.color->owner) {
             return std::unexpected(MissingResource);
         }
-        batch.color = inputs.color->value;
+        builder.state.color = inputs.color->value;
         batch.leases.push_back(inputs.color->owner);
+    } else if (queue.color) {
+        builder.state.color = ColorTarget{queue.color->value};
+        batch.leases.push_back(queue.color->owner);
     }
-    batch.viewport = inputs.viewport;
+    builder.state.viewport = inputs.viewport ? inputs.viewport : queue.viewport;
     auto result = builder.Expand(recorder, handles);
     if (!result) {
         return std::unexpected(result.error());
