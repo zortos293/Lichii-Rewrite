@@ -148,6 +148,7 @@ struct DrawState {
     std::optional<FeedbackTarget> feedback{};
     Compare alpha_test{Compare::Always};
     f32 alpha_reference{};
+    u32 patch_control_points{};
 };
 
 struct Direct {

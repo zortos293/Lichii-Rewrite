@@ -93,6 +93,26 @@ constexpr std::array<u64, 11> kVertex{kSchedule,
                                       kStoreVector | (0x90ull << 20),
                                       kMaxwellExit};
 
+TEST_CASE("A warm vertex shader cannot satisfy an unsupported patch variant") {
+    ShaderCache cache;
+    const auto key =
+        cache.Intern(GuestIsa::Maxwell, Stage::Vertex, std::as_bytes(std::span(kVertex)), kVertexHeader);
+    const PipelineFacts plain;
+    CHECK(plain.last_pre_raster);
+    CHECK_FALSE(plain.tessellation);
+    const auto* original = Checked(cache.Specialize(key, plain, {}));
+    auto intermediate = plain;
+    intermediate.last_pre_raster = false;
+    auto evaluation = plain;
+    evaluation.tessellation = Tessellation{TessDomain::Quads, TessSpacing::Equal, TessOutput::Clockwise};
+    for (const auto& facts : {intermediate, evaluation}) {
+        const auto result = cache.Specialize(key, facts, {});
+        REQUIRE_FALSE(result);
+        CHECK(result.error().instruction == "tessellation");
+    }
+    CHECK(Checked(cache.Specialize(key, plain, {})) == original);
+}
+
 TEST_CASE("A warm shader cannot satisfy an unsupported viewport swizzle") {
     ShaderCache cache;
     constexpr std::array program{kExit, kDone};

@@ -31,6 +31,11 @@ public:
     [[nodiscard]] virtual std::expected<void, std::string>
     RegisterGraphics(Program program, const shader::Translated& vertex, const shader::Translated& fragment,
                      u32 push_bytes) = 0;
+    [[nodiscard]] virtual std::expected<void, std::string> RegisterPatches(Program, const shader::Translated&,
+                                                                           const shader::Translated&,
+                                                                           const shader::Translated&, u32) {
+        return std::unexpected("tessellation unavailable");
+    }
 
     virtual void Draw(const DrawState& state, const DrawCall& call) = 0;
     virtual void Dispatch(const DispatchState& state) = 0;
