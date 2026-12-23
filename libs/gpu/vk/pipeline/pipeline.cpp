@@ -303,6 +303,9 @@ struct Pipelines::Cache {
         auto result = std::make_unique<Product>(device);
         if (key.fragment) {
             pipeline::CheckVertexInputs(key.first->words, key.state.inputs);
+            if (key.state.alpha_test != Compare::Always) {
+                pipeline::CheckAlphaTest(key.fragment->words, key.push_bytes);
+            }
         }
         pipeline::CheckFormats(device, key.state);
         result->MakeLayout(key);
@@ -321,7 +324,13 @@ struct Pipelines::Cache {
             ++stats.pipeline_calls;
         }
         if (key.fragment) {
-            const std::array stages{StageInfo(*key.first), StageInfo(*key.fragment)};
+            std::array stages{StageInfo(*key.first), StageInfo(*key.fragment)};
+            const u32 comparison = std::to_underlying(key.state.alpha_test);
+            constexpr VkSpecializationMapEntry entry{pipeline::kAlphaSpecId, 0, sizeof(comparison)};
+            const VkSpecializationInfo alpha{1, &entry, sizeof(comparison), &comparison};
+            if (key.state.alpha_test != Compare::Always) {
+                stages[1].pSpecializationInfo = &alpha;
+            }
             result->pipeline =
                 pipeline::CreateGraphics(device, driver, result->layout, key.state, stages, report);
         } else {

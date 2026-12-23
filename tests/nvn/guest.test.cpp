@@ -86,6 +86,9 @@ struct Trace final : Renderer, Mappings {
         DepthStencil depth;
         std::vector<Attribute> attributes;
         std::vector<VertexStream> streams;
+        Compare alpha_test;
+        f32 alpha_reference;
+        std::array<f32, 4> blend_constant;
     };
     std::vector<Graphics> graphics;
     std::map<ProgramKey, GraphicsPair> registered;
@@ -125,7 +128,10 @@ struct Trace final : Renderer, Mappings {
                             state.raster,
                             state.depth_stencil,
                             {state.attributes.begin(), state.attributes.end()},
-                            {state.streams.begin(), state.streams.end()}});
+                            {state.streams.begin(), state.streams.end()},
+                            state.alpha_test,
+                            state.alpha_reference,
+                            state.blend_constant});
         const auto& program = state.bindings.program;
         if (const auto it = registered.find(program.key); it != registered.end()) {
             REQUIRE(std::ranges::equal(it->second, program.shaders));
@@ -1689,7 +1695,8 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
     for (auto [name, bits] : {std::pair{"BindBlendState", 0x480481040411ULL},
                               {"BindBlendState", 0x480481040400ULL},
                               {"BindColorState", 0x8200ULL},
-                              {"BindColorState", 0x7300ULL},
+                              {"BindColorState", 0x0300ULL},
+                              {"BindColorState", 0x9300ULL},
                               {"BindPolygonState", 0x34ULL},
                               {"BindPolygonState", 0x1cULL},
                               {"BindDepthStencilState", 0ULL},
@@ -1702,6 +1709,50 @@ TEST_CASE("Unrepresentable A64 state does not charge a recording or bind a prefi
     REQUIRE(m.arena->Write(state, std::array<u32, 2>{0x22, 0xff}));
     reject("BindVertexAttribState", 2, state);
     CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE_METHOD(GraphicsFixture<Trace>, "Copied A64 alpha and blend commands stay on their queue",
+                 "[bind-state]") {
+    constexpr u64 other = kStack - 0x4000;
+    m.Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnQueueBuilderSetDefaults", {kBuilder});
+    REQUIRE(m.Call("nvnQueueInitialize", {other, kBuilder}) == 1);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    constexpr std::array color{0.25f, 0.5f, 0.75f, 1.f};
+    REQUIRE(m.arena->Write(kBuilder, color));
+    m.Call("nvnCommandBufferSetBlendColor", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferSetAlphaRef", {kCommand}, 0.5f);
+    REQUIRE(m.arena->Write(kBuilder, 0x7300u));
+    m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    const auto original = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    REQUIRE(m.arena->Write(kBuilder, original));
+    m.Call("nvnCommandBufferCopyCommands", {kCommand, 1, kBuilder});
+    const auto copy = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    m.Call("nvnDeviceFinalizeCommandHandle", {kDevice, original});
+    Submit(copy);
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kSecond);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    const auto draw = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    Submit(draw);
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    Submit(draw, other);
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.graphics.size() == 2);
+    const auto& inherited = m.trace.graphics[0];
+    CHECK(inherited.alpha_test == Compare::GreaterEqual);
+    CHECK(inherited.alpha_reference == 0.5f);
+    CHECK(inherited.blend_constant == color);
+    CHECK_FALSE(inherited.color.blend);
+    const auto& fresh = m.trace.graphics[1];
+    CHECK(fresh.alpha_test == Compare::Always);
+    CHECK(fresh.alpha_reference == 0);
+    CHECK(fresh.blend_constant == std::array<f32, 4>{});
 }
 
 TEST_CASE("A64 state binds survive scratch reuse, target changes and resubmission", "[bind-state]") {

@@ -256,11 +256,13 @@ std::expected<Command, Error> Recorder::ReadState(Function fn, u64 address, i32 
     switch (fn) {
     case CommandBufferBindBlendState:
         return Blend(bits);
-    case CommandBufferBindColorState:
-        if (Field(bits, 8, 8) != 0x83) {
+    case CommandBufferBindColorState: {
+        const auto comparison = Field(bits, 12, 4);
+        if (Field(bits, 8, 4) != 3 || !comparison || comparison > 8) {
             return kUnsupported;
         }
-        return BindColor{(bits & 1) != 0};
+        return BindColor{(bits & 1) != 0, static_cast<Compare>(comparison - 1)};
+    }
     case CommandBufferBindChannelMaskState:
         return BindChannelMask{static_cast<u8>(bits & 15)};
     case CommandBufferBindMultisampleState:

@@ -143,6 +143,12 @@ Cost Count(const BindBlend&) {
 Cost Count(const BindColor&) {
     return {12};
 }
+Cost Count(const SetAlphaRef&) {
+    return {8};
+}
+Cost Count(const SetBlendColor&) {
+    return {20};
+}
 Cost Count(const BindChannelMask&) {
     return {20};
 }

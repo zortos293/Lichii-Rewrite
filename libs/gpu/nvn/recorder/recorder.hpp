@@ -202,6 +202,13 @@ struct BindBlend {
 };
 struct BindColor {
     bool blend;
+    Compare alpha_test;
+};
+struct SetAlphaRef {
+    f32 reference;
+};
+struct SetBlendColor {
+    std::array<f32, 4> rgba;
 };
 struct BindChannelMask {
     u8 mask;
@@ -259,15 +266,17 @@ struct UpdateUniform {
 struct Call {
     Handle target;
 };
-using Command = std::variant<
-    DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil, BindCoverage, SetScratch,
-    BindTextures, DeferredBindings, BindTexture, BindBuffer, UpdateUniform, Call, SetRenderTargets,
-    DiscardTarget, SetViewport, SetScissor, gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage,
-    CopyImages, DrawTexture, SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask,
-    BindMultisample, BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
-    SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced, DrawIndirect,
-    SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl, DrawFeedback, SetRenderEnable,
-    SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds>;
+using Command =
+    std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                 BindCoverage, SetScratch, BindTextures, DeferredBindings, BindTexture, BindBuffer,
+                 UpdateUniform, Call, SetRenderTargets, DiscardTarget, SetViewport, SetScissor,
+                 gpu::ClearColor, SetCopyStride, CopyBuffers, CopyBufferImage, CopyImages, DrawTexture,
+                 SyncCommand, EventCommand, BindBlend, BindColor, BindChannelMask, BindMultisample,
+                 BindPolygon, BindDepthStencil, BindAttributes, BindStreams, BindVertexBuffers,
+                 SetDescriptorPool, BindProgram, DrawElements, DrawArraysInstanced, DrawElementsInstanced,
+                 DrawIndirect, SetPrimitiveRestart, ResetSamples, Report, BindFeedback, FeedbackControl,
+                 DrawFeedback, SetRenderEnable, SetRenderCondition, ClearTexture, ClearBuffer,
+                 SetViewportDepthRange, SetDepthBounds, SetAlphaRef, SetBlendColor>;
 
 enum class Error {
     UnknownFunction,

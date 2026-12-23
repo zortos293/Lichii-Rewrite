@@ -177,7 +177,11 @@ nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `A
 The [guest adapter](../guest/README.md) owns the queue and sync ABI.
 Each draw takes the [bound state](../recorder/README.md#draw-state) at that point on its queue.
 Blend equations, enable and write mask update independently of the target image. Clear masks
-are separate. [Queue creation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L199-L204)
+are separate. The queue retains the [alpha comparison, reference and blend constant](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L671-L690)
+across target changes. Rebinding color state does not reset either dynamic value.
+`DrawTexture` cannot use a blit with an active alpha test.
+
+[Queue creation](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L199-L204)
 captures the device's window origin. A lower-left queue [reverses winding](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L9341-L9347)
 in each prepared draw, including the initial counterclockwise state. Neither viewport updates
 nor later device mode changes alter this rule. Standalone replay fixtures default to upper left.

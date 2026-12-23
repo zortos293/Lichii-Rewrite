@@ -12,6 +12,12 @@ struct FeedbackSession {
     bool paused{};
 };
 
+struct FragmentState {
+    Compare alpha_test{Compare::Always};
+    f32 alpha_reference{};
+    std::array<f32, 4> blend_constant{};
+};
+
 struct QueueState {
     bool initial_upper_left{};
     std::map<Slot, std::variant<Pinned<BufferRange>, BindBuffer, BindTexture>> slots;
@@ -25,6 +31,7 @@ struct QueueState {
     u32 row_stride{}, image_stride{};
     std::optional<BindBlend> equations;
     std::optional<bool> blend;
+    FragmentState fragment;
     std::optional<u8> write_mask;
     BindCoverage coverage;
     std::optional<Pinned<BufferRange>> scratch;
@@ -62,6 +69,7 @@ struct Draw {
     std::optional<GraphicsSelection> graphics{};
     std::optional<FeedbackTarget> feedback{};
     std::optional<ReportTarget> byte_count{};
+    FragmentState fragment{};
 };
 
 struct Clear {

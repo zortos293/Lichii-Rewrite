@@ -448,6 +448,17 @@ struct Builder {
 
     Status Record(const BindColor& bind) {
         queue.blend = bind.blend;
+        queue.fragment.alpha_test = bind.alpha_test;
+        return {};
+    }
+
+    Status Record(const SetAlphaRef& command) {
+        queue.fragment.alpha_reference = command.reference;
+        return {};
+    }
+
+    Status Record(const SetBlendColor& command) {
+        queue.fragment.blend_constant = command.rgba;
         return {};
     }
 
@@ -623,6 +634,7 @@ struct Builder {
                 color->alpha = queue.equations->alpha;
             }
         }
+        draw.fragment = queue.fragment;
         draw.raster = queue.raster;
         if (!queue.initial_upper_left) {
             draw.raster.clockwise = !draw.raster.clockwise;
@@ -905,6 +917,7 @@ struct Builder {
             return {};
         }
         if (!inputs.upper_left || queue.blend.value_or(color.blend) ||
+            queue.fragment.alpha_test != Compare::Always ||
             queue.write_mask.value_or(color.write_mask) != 0xf || queue.raster.alpha_to_coverage ||
             queue.raster.polygon != PolygonMode::Fill || queue.raster.cull != Cull::None ||
             (state.depth && (queue.depth_stencil.depth_test || queue.depth_stencil.depth_write ||

@@ -1,5 +1,6 @@
 #include "gpu/vk/renderer/renderer.hpp"
 
+#include "gpu/vk/pipeline/state.hpp"
 #include "gpu/vk/renderer/target.hpp"
 #include "gpu/vk/renderer/vertex.hpp"
 
@@ -201,6 +202,11 @@ void VulkanRenderer::Draw(const DrawState& state, const DrawCall& call) {
             api.vkCmdBeginQuery(commands_, occlusion_, 0, VK_QUERY_CONTROL_PRECISE_BIT);
         }
         Bind(*pipeline, state.bindings, VK_PIPELINE_BIND_POINT_GRAPHICS);
+        if (state.alpha_test != Compare::Always) {
+            api.vkCmdPushConstants(commands_, pipeline->layout,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   pipeline::kAlphaReferenceOffset, sizeof(f32), &state.alpha_reference);
+        }
         const VkRect2D scissor{{clip.x, clip.y}, {clip.width, clip.height}};
         api.vkCmdSetViewport(commands_, 0, 1, &viewport);
         api.vkCmdSetScissor(commands_, 0, 1, &scissor);

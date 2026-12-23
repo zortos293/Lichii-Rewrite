@@ -142,8 +142,14 @@ multisample, 20 for polygon and 8 for depth/stencil. Switch 1 attribute and stre
 cost 68 and `64 + 4n` bytes. Vertex buffer binds cost 24 for the single call or `16 + 16n`
 for the range call. These are [reference charges](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L2062-L2167), not hardware measurements.
 
+`BindColorState` records the blend enable and one of eight alpha comparisons (1–8).
+[`SetBlendColor`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1758-L1760)
+copies four floats in RGBA order and costs 20 bytes.
+[`SetAlphaRef`](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1847-L1849)
+records one float and costs 8 bytes.
+
 Only target zero is active. The recorder rejects other blend targets, advanced blending,
-logic operations other than copy, alpha comparisons other than always, polygon offset enables,
+logic operations other than copy, polygon offset enables,
 multiple samples, separate raster sample counts, coverage modulation, coverage-to-color,
 coverage truncation, active alpha-to-coverage dithering and programmable sample locations or grids.
 Unused sample positions and disabled advanced-blend parameters have no effect. Unsupported

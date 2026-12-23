@@ -1285,6 +1285,62 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 reports device ticks on either si
     CHECK(second <= after);
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>,
+                 "A64 alpha comparisons and dynamic colors affect individual draws") {
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    Target(kFirst);
+    m.Call("nvnColorStateSetDefaults", {kBuilder});
+    const auto compare = [&](u64 mode) {
+        m.Call("nvnColorStateSetAlphaTest", {kBuilder, mode});
+        m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
+    };
+    constexpr u64 data = kBuilder + 64;
+    u32 draws{};
+    const auto draw = [&] {
+        REQUIRE(m.arena->Write(data, std::array<f32, 4>{}));
+        m.Call("nvnCommandBufferClearColor", {kCommand, 0, data, 15});
+        m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+        REQUIRE(m.arena->Write(data, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+        m.Call("nvnCommandBufferCopyTextureToBuffer",
+               {kCommand, kFirst, 0, data, kGpu + 0x8000 + 256 * draws});
+        ++draws;
+    };
+    m.Call("nvnCommandBufferSetAlphaRef", {kCommand}, 1.f);
+    for (u64 mode : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 5u}) {
+        compare(mode);
+        draw();
+    }
+    m.Call("nvnCommandBufferSetAlphaRef", {kCommand}, 0.5f);
+    draw();
+    m.Call("nvnColorStateSetBlendEnable", {kBuilder, 0, 1});
+    compare(5);
+    m.Call("nvnBlendStateSetDefaults", {data});
+    m.Call("nvnBlendStateSetBlendFunc", {data, 0x61, 1, 0x63, 1});
+    m.Call("nvnCommandBufferBindBlendState", {kCommand, data});
+    for (f32 red : {0.f, 1.f}) {
+        REQUIRE(m.arena->Write(data, std::array{red, 0.f, 0.f, 1.f}));
+        m.Call("nvnCommandBufferSetBlendColor", {kCommand, data});
+        draw();
+    }
+    Submit(m.Call("nvnCommandBufferEndRecording", {kCommand}));
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnQueueFinish", {kQueue});
+    constexpr u32 red = 0xff0000ff;
+    constexpr std::array expected{0u, 0u, red, red, 0u, 0u, red, red, 0u, red, 0xff000000u, red};
+    REQUIRE(draws == expected.size());
+    for (u32 i = 0; i < draws; ++i) {
+        for (u32 y = 0; y < 6; ++y) {
+            for (u32 x = 0; x < 8; ++x) {
+                CAPTURE(i, x, y);
+                const bool inside = (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+                const auto pixel = kStorage + 0x8000 + 256 * i + (y * 8 + x) * 4;
+                REQUIRE(m.arena->Read<u32>(pixel) == (inside ? expected[i] : 0u));
+            }
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 program switches draw two translated Maxwell triangles") {
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
@@ -1790,6 +1846,11 @@ TEST_CASE_METHOD(TextureDrawFixture, "Unsupported DrawTexture submissions do not
     }
     SECTION("The blit cannot bypass a scissor") {
         m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 0, 63, 64});
+    }
+    SECTION("The blit cannot bypass an alpha test") {
+        m.Call("nvnColorStateSetDefaults", {kBuilder});
+        m.Call("nvnColorStateSetAlphaTest", {kBuilder, 5});
+        m.Call("nvnCommandBufferBindColorState", {kCommand, kBuilder});
     }
     SECTION("An out-of-range coordinate cannot wrap") {
         REQUIRE(m.arena->Write(kDst, std::array{0.f, 0.f, 0x1p32f, 32.f}));

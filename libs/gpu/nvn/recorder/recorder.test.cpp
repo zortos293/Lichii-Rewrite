@@ -170,6 +170,22 @@ TEST_CASE("The coverage table is quantized at bind, removable and inactive witho
     CHECK_FALSE(std::get<BindCoverage>(list->back()).values);
 }
 
+TEST_CASE("A32 records blend color and alpha reference at independent command costs") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    const auto bad =
+        f.recorder.Invoke("nvnCommandBufferSetBlendColor", Frame<u32>{{f.kBuffer, f.kBase + 0x4000 - 15}});
+    REQUIRE_FALSE(bad);
+    CHECK(bad.error() == Error::InvalidMemory);
+    f.Counts(0, 16);
+    REQUIRE(f.memory.Write(f.kData, std::array{0.25f, 0.5f, 0.75f, 1.f}));
+    f.Cmd("SetBlendColor", f.kData);
+    f.Counts(20, 16);
+    f.Run("nvnCommandBufferSetAlphaRef", {{f.kBuffer}, {0.125f}});
+    f.Counts(28, 16);
+}
+
 TEST_CASE("State binds preflight whole objects and arrays before charging Switch command bytes") {
     Fixture<> f;
     f.Init();
