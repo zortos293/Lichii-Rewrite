@@ -53,3 +53,12 @@ the shader usable for ordinary draws, including draws during a pause.
 updates it with the actual number of bytes in the buffer after the draw.
 Replay retains both pins until completion. The renderer must reject a
 requested capture it cannot perform.
+
+# Viewport swizzle
+
+`shader::PipelineFacts::viewport_swizzle` selects the signed source of each
+clip-space position component, in X, Y, Z, W order. All four selectors read
+the original position. They can repeat. The default is `+X, +Y, +Z, +W`.
+The last stage before rasterization applies this mapping before clipping.
+It is independent of the enabled clip distances in `clip_mask`. Translators
+that cannot apply a requested mapping must refuse it.
