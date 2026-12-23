@@ -89,6 +89,33 @@ TEST_CASE("JIT and ahead-of-time code both select the guest's ISA extensions", "
     }
 }
 
+TEST_CASE("SM4EKEY, SM4E and EL0 MRS DAIF trap at the faulting instruction", "[cpu]") {
+    for (bool ahead : {false, true}) {
+        for (auto model : {cpu::Model::CortexA57, cpu::Model::CortexA78C}) {
+            for (u32 word : {0xce62c820U, 0xcec08403U, 0xd53b4223U}) {
+                CAPTURE(ahead, model, word);
+                Program program;
+                program.memory.Write(kBase, {Movz(3, 7), word, Movz(3, 9), Svc(0)});
+                program.Create(model, std::array{kBase});
+                if (ahead)
+                    REQUIRE(program.process->CompileAhead());
+                for (int run = 0; run < 2; ++run) {
+                    CAPTURE(run);
+                    program.host.exception.reset();
+                    cpu::Registers registers{.pc = kBase};
+                    program.process->NewThread(program.host)->Run(registers);
+                    REQUIRE(program.host.exception);
+                    CHECK(program.host.exception->kind == cpu::Exception::Kind::UndefinedInstruction);
+                    CHECK(program.host.exception->address == kBase + 4);
+                    CHECK(program.host.exception->detail == word);
+                    CHECK(registers.pc == kBase + 4);
+                    CHECK(registers.x[3] == 7);
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("Published code, a JIT miss and a patched callee share one dispatch table", "[cpu]") {
     Program program;
     program.memory.Write(kBase, {0xa9bf7bfd, BranchLink(15), AddImmediate(0, 0, 1), 0xa8c17bfd, Svc(0)});
