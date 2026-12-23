@@ -30,14 +30,55 @@ std::expected<void, Error> CheckSource(Memory memory, MappedResources& resources
     return {};
 }
 
-ShaderHash Intern(std::unordered_map<ShaderHash, shader::Translated>& modules, shader::Translated module) {
+std::optional<Descriptor> Describe(const shader::Resource& resource, i32 stage) {
+    if (resource.set != static_cast<u32>(stage)) {
+        return {};
+    }
+    if (const auto* uniform = std::get_if<shader::UniformBuffer>(&resource.source)) {
+        if (uniform->storage_descriptor || !uniform->bytes) {
+            return {};
+        }
+        if (uniform->bank == 2 && uniform->bytes <= kHandleBytes) {
+            return Descriptor{{ResourceKind::DriverHandles, stage, 0},
+                              resource.set,
+                              resource.binding,
+                              0,
+                              false,
+                              uniform->bytes};
+        }
+        if (uniform->bank >= 3 && uniform->bank < 18) {
+            return Descriptor{{ResourceKind::Uniform, stage, static_cast<i32>(uniform->bank - 3)},
+                              resource.set,
+                              resource.binding,
+                              0,
+                              false,
+                              uniform->bytes};
+        }
+        return {};
+    }
+    const auto* texture = std::get_if<shader::Texture>(&resource.source);
+    if (!texture || !texture->bindless || texture->handle.bank != 2 || texture->dimension != 1 ||
+        texture->array || texture->multisample || texture->shadow || texture->count != 1 || texture->stride ||
+        !std::holds_alternative<std::monostate>(texture->sampler)) {
+        return {};
+    }
+    const auto offset = texture->handle.byte_offset;
+    if (offset < kHandleOffset || offset >= kHandleBytes || offset % sizeof(u64)) {
+        return {};
+    }
+    const auto slot = static_cast<i32>((offset - kHandleOffset) / sizeof(u64));
+    return Descriptor{{ResourceKind::Texture, stage, slot}, resource.set, resource.binding};
+}
+
+ShaderHash Intern(std::unordered_map<ShaderHash, GraphicsModule>& modules, GraphicsModule module) {
     u64 hash = 14695981039346656037ull;
-    for (auto word : module.spirv) {
+    for (auto word : module.translated.spirv) {
         hash = (hash ^ word) * 1099511628211ull;
     }
     for (;; ++hash) {
         const auto [it, added] = modules.try_emplace(ShaderHash{hash}, std::move(module));
-        if (added || it->second.spirv == module.spirv) {
+        if (added ||
+            (it->second.translated.spirv == module.translated.spirv && it->second.layout == module.layout)) {
             return it->first;
         }
     }
@@ -74,11 +115,19 @@ std::expected<BindProgram, Error> Guest::BindGraphics(u64 address, i32 stages) {
             if (!request) {
                 return std::unexpected(Error::Unsupported);
             }
-            auto module = shader::Translate(*request);
-            if (!module || !module->resources.empty()) {
+            auto translated = shader::Translate(*request);
+            if (!translated) {
                 return std::unexpected(Error::Unsupported);
             }
-            stage.translated = Intern(modules_, std::move(*module));
+            GraphicsModule module{std::move(*translated), {}};
+            for (const auto& resource : module.translated.resources) {
+                const auto descriptor = Describe(resource, static_cast<i32>(i));
+                if (!descriptor) {
+                    return std::unexpected(Error::Unsupported);
+                }
+                module.layout.push_back(*descriptor);
+            }
+            stage.translated = Intern(modules_, std::move(module));
         }
         bind.stages[i] = stage.translated;
     }
@@ -90,8 +139,8 @@ std::optional<ProgramKey> Guest::RegisterGraphics(GraphicsPair pair) {
         return it->second;
     }
     const ProgramKey key{(u64{1} << 63) | graphics_.size()};
-    if (!renderer_.RegisterGraphics({key, pair}, modules_.at(pair[0]), modules_.at(pair[1]),
-                                    kGraphicsPushBytes)) {
+    if (!renderer_.RegisterGraphics({key, pair}, modules_.at(pair[0]).translated,
+                                    modules_.at(pair[1]).translated, kGraphicsPushBytes)) {
         return {};
     }
     graphics_.emplace(pair, key);

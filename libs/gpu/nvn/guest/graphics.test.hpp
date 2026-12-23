@@ -59,6 +59,27 @@ struct GraphicsFixture {
         REQUIRE(m.Call("nvnProgramSetShaders", {kProgram, 2, kPairs}) == 1);
     }
 
+    static constexpr u64 kTextures = kPool + 0x600, kSamplers = kTextures + 32;
+
+    std::array<u64, 2> RegisterTextures() {
+        REQUIRE(m.Call("nvnTexturePoolInitialize", {kTextures, kShaders, 0x2000, 32}) == 1);
+        REQUIRE(m.Call("nvnSamplerPoolInitialize", {kSamplers, kShaders, 0x3000, 32}) == 1);
+        m.Call("nvnTexturePoolRegisterTexture", {kTextures, 7, kFirst, 0});
+        m.Call("nvnTexturePoolRegisterTexture", {kTextures, 8, kSecond, 0});
+        m.Call("nvnSamplerBuilderSetDevice", {kBuilder, kDevice});
+        m.Call("nvnSamplerBuilderSetDefaults", {kBuilder});
+        m.Call("nvnSamplerBuilderSetMinMagFilter", {kBuilder, 0, 0});
+        m.Call("nvnSamplerPoolRegisterSamplerBuilder", {kSamplers, 3, kBuilder});
+        return {m.Call("nvnDeviceGetTextureHandle", {kDevice, 7, 3}),
+                m.Call("nvnDeviceGetTextureHandle", {kDevice, 8, 3})};
+    }
+
+    void BindScene() {
+        m.Call("nvnCommandBufferSetTexturePool", {kCommand, kTextures});
+        m.Call("nvnCommandBufferSetSamplerPool", {kCommand, kSamplers});
+        m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    }
+
     void Target(u64 texture) {
         REQUIRE(m.arena->Write(kBuilder, texture));
         m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});

@@ -3,6 +3,8 @@
 // NVN enum values: Copyright (c) 2020 h1k421 (MIT)
 #include "gpu/nvn/replay/batch.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <limits>
 
 namespace lichii::gpu::nvn::detail {
@@ -96,6 +98,14 @@ struct Builder {
                     viewport.height = -viewport.height;
                 }
                 command.graphics = GraphicsSelection{{*vertex, *fragment}, inputs.near_zero};
+                if (!inputs.graphics_layout) {
+                    return std::unexpected(MissingResource);
+                }
+                for (auto hash : command.graphics->hashes) {
+                    if (auto status = Bind(inputs.graphics_layout(hash), false, command.bindings); !status) {
+                        return status;
+                    }
+                }
                 batch.commands.emplace_back(std::move(command));
                 return {};
             }
@@ -105,17 +115,62 @@ struct Builder {
         if (!pipeline) {
             return std::unexpected(MissingResource);
         }
-        if (!budget.Charge(pipeline->descriptors.size(), 0)) {
+        if (auto status = Bind(pipeline->descriptors, compute, bindings); !status) {
+            return status;
+        }
+        batch.commands.emplace_back(std::move(command));
+        return {};
+    }
+
+    Status Handles(const Descriptor& descriptor, std::vector<Binding>& bindings) {
+        if (!descriptor.bytes || descriptor.bytes > kHandleBytes || descriptor.written) {
+            return std::unexpected(InvalidCommand);
+        }
+        if (!budget.Charge(0, descriptor.bytes)) {
             return std::unexpected(LimitExceeded);
         }
-        bindings.reserve(pipeline->descriptors.size());
-        for (const auto& descriptor : pipeline->descriptors) {
+        auto table = std::make_shared<std::vector<std::byte>>(descriptor.bytes);
+        const auto store = [&](u32 offset, auto value) {
+            const auto count = std::min<std::size_t>(sizeof(value), descriptor.bytes - offset);
+            std::memcpy(table->data() + offset, &value, count);
+        };
+        for (u32 i = 0; i * sizeof(u32) < std::min(kHandleOffset, descriptor.bytes); ++i) {
+            store(i * sizeof(u32), i);
+        }
+        for (u32 offset = kHandleOffset; offset < descriptor.bytes; offset += sizeof(u64)) {
+            const auto slot = static_cast<i32>((offset - kHandleOffset) / sizeof(u64));
+            const auto it = queue.slots.find({ResourceKind::Texture, descriptor.slot.stage, slot});
+            if (it != queue.slots.end()) {
+                store(offset, std::get<BindTexture>(it->second).handle);
+            }
+        }
+        bindings.push_back(
+            {descriptor.set, descriptor.binding, descriptor.element, std::span<const std::byte>{*table}});
+        batch.leases.push_back(std::move(table));
+        return {};
+    }
+
+    Status Bind(std::span<const Descriptor> descriptors, bool compute, std::vector<Binding>& bindings) {
+        if (!budget.Charge(descriptors.size(), 0)) {
+            return std::unexpected(LimitExceeded);
+        }
+        bindings.reserve(bindings.size() + descriptors.size());
+        for (const auto& descriptor : descriptors) {
+            if (!compute && descriptor.slot.kind == ResourceKind::DriverHandles) {
+                if (auto status = Handles(descriptor, bindings); !status) {
+                    return status;
+                }
+                continue;
+            }
             const auto it = queue.slots.find(descriptor.slot);
             if (it == queue.slots.end() || (descriptor.slot.stage == kCompute) != compute ||
                 (descriptor.written && descriptor.slot.kind != ResourceKind::Storage)) {
                 return std::unexpected(MissingResource);
             }
             if (const auto* bind = std::get_if<BindBuffer>(&it->second)) {
+                if (bind->size < descriptor.bytes) {
+                    return std::unexpected(MissingResource);
+                }
                 const auto range = Buffer(bind->address, bind->size);
                 if (!range) {
                     return std::unexpected(range.error());
@@ -133,10 +188,12 @@ struct Builder {
                 continue;
             }
             const auto& pin = std::get<Pinned<BufferRange>>(it->second);
+            if (pin.value.size < descriptor.bytes) {
+                return std::unexpected(MissingResource);
+            }
             batch.leases.push_back(pin.owner);
             bindings.push_back({descriptor.set, descriptor.binding, descriptor.element, pin.value});
         }
-        batch.commands.emplace_back(std::move(command));
         return {};
     }
 

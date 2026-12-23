@@ -79,6 +79,14 @@ Each direct RGBA8 draw keeps its own ordered hashes and registration key. No
 registration occurs for a bind alone. The owner registers a new pair through
 `Inputs.register_graphics` before the queue publishes the submission.
 
+`Inputs.graphics_layout` supplies the descriptors for each selected stage.
+Guest uniforms retain their buffer ranges. Each draw owns the requested bytes of
+its [driver table](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c#L1220-L1234):
+words 0 through 7 followed by the stage's 64-bit texture handles. The batch
+keeps this storage alive across moves and replay. The renderer consumes the
+byte span during `Draw`. Only slots selected by sampled-image descriptors
+require resolution against the queue's current texture and sampler pools.
+
 The [default Maxwell push range](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L14283-L14335)
 is 128 bytes. Unused words are zero. Byte 4 selects conversion from near = −w
 (1.0) or near = 0 (0.0). Byte 44 holds target height as an integer. Byte 48

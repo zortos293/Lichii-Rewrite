@@ -37,6 +37,11 @@ struct ProgramStage {
                                                                   shader::PipelineFacts facts) const&;
 };
 
+struct GraphicsModule {
+    shader::Translated translated;
+    std::vector<Descriptor> layout;
+};
+
 struct GuestProgram {
     ProgramRecord record;
     std::array<std::optional<ProgramStage>, 2> stages{};

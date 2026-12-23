@@ -40,8 +40,8 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
         for (auto& value : values) {
             if (auto* buffer = std::get_if<BufferRange>(&value.resource)) {
                 refresh(*buffer);
-            } else {
-                refresh(std::get<SampledImage>(value.resource).image.storage);
+            } else if (auto* texture = std::get_if<SampledImage>(&value.resource)) {
+                refresh(texture->image.storage);
             }
         }
         return Bindings{{shaders.key, shaders.hashes}, values, shaders.push_constants};
@@ -68,6 +68,7 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
     for (auto& command : batch.commands) {
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
             auto current = state(draw->state);
+            current.bindings = bindings(programs.graphics, draw->bindings);
             current.raster = draw->raster;
             current.depth_stencil = draw->depth_stencil;
             current.attributes = draw->attributes;
@@ -78,9 +79,8 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             Push push;
             if (const auto& program = draw->graphics) {
                 push = DrawPush(current, program->near_zero);
-                current.bindings = {{program->key, program->hashes}, {}, std::as_bytes(std::span{push})};
-            } else {
-                current.bindings = bindings(programs.graphics, draw->bindings);
+                current.bindings.program = {program->key, program->hashes};
+                current.bindings.push_constants = std::as_bytes(std::span{push});
             }
             current.indices = draw->indices;
             if (current.indices) {
