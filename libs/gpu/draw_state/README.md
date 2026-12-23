@@ -24,6 +24,14 @@ by value at binding time. An empty optional means the settings are unavailable.
 A draw that needs them must fail if they are missing or unsupported. Never
 substitute a default sampler or a different border color.
 
+`NullSampledImage` explicitly binds a 1×1 RGBA8 UNORM 2D image with one
+transparent black texel and no guest storage. It carries the sampler settings
+by value, so sampling outside the image can still return a border color.
+A missing binding, invalid view or unresolved sampler never implies this value.
+See ScarletNX's [sampled view and sampler selection](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/render.c#L8863-L8877)
+and [zero image](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/texture.c#L4523-L4585)
+(Copyright 2026 the ScarletNX contributors, GPL-3.0-or-later).
+
 An explicit `SamplerDescription{}` selects nearest minification and magnification,
 no mip filtering, repeat on all three axes, LOD limits of 0 and 1000, and zero
 bias. `border_color` holds four floating-point components in RGBA order. It

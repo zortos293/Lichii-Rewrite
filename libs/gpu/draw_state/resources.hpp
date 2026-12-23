@@ -301,11 +301,18 @@ struct SampledImage {
     bool operator==(const SampledImage&) const = default;
 };
 
+struct NullSampledImage {
+    SamplerDescription description;
+    bool operator==(const NullSampledImage&) const = default;
+};
+
 struct Binding {
     u32 set;
     u32 binding;
     u32 element;
-    std::variant<BufferRange, std::span<const std::byte>, SampledImage, ImageView, SamplerId> resource;
+    std::variant<BufferRange, std::span<const std::byte>, SampledImage, ImageView, SamplerId,
+                 NullSampledImage>
+        resource;
 };
 
 struct Program {

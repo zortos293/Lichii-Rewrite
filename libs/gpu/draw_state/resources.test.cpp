@@ -123,5 +123,19 @@ TEST_CASE("A binding keeps its sampler settings after the source changes and exp
     CHECK((snapshot != SampledImage{image, SamplerId{10}, settings}));
 }
 
+TEST_CASE("An explicit null sampled image carries sampler settings without guest storage") {
+    SamplerDescription sampler{.address_u = SamplerAddress::ClampToBorder, .border_color = {0, 1, 0, 1}};
+    const Binding binding{1, 34, 0, NullSampledImage{sampler}};
+    sampler.border_color = {};
+    const auto& snapshot = std::get<NullSampledImage>(binding.resource);
+    CHECK(snapshot.description.address_u == SamplerAddress::ClampToBorder);
+    CHECK((snapshot.description.border_color == std::array<f32, 4>{0, 1, 0, 1}));
+    CHECK(snapshot != NullSampledImage{sampler});
+
+    const Binding unresolved{1, 34, 0, SampledImage{}};
+    CHECK_FALSE(std::holds_alternative<NullSampledImage>(unresolved.resource));
+    CHECK_FALSE(std::holds_alternative<NullSampledImage>(Binding{}.resource));
+}
+
 } // namespace
 } // namespace lichii::gpu
