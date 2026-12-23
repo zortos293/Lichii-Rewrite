@@ -188,6 +188,58 @@ TEST_CASE("X11 reports fullscreen confirmation and changes to the output's VRR p
     REQUIRE(std::ranges::count(events, WindowEvent::DisplayChanged) == 2);
 }
 
+TEST_CASE("X11 fullscreen targets the managed client, not its frame or embedded widget") {
+    Frontend front;
+    const auto root = xcb_setup_roots_iterator(xcb_get_setup(front.connection)).data->root;
+    const auto child = [&](xcb_window_t parent) {
+        const auto id = xcb_generate_id(front.connection);
+        xcb_create_window(front.connection, XCB_COPY_FROM_PARENT, id, parent, 0, 0, 200, 150, 0,
+                          XCB_WINDOW_CLASS_INPUT_OUTPUT, XCB_COPY_FROM_PARENT, 0, nullptr);
+        xcb_map_window(front.connection, id);
+        return id;
+    };
+    const auto client = child(front.parent);
+    const auto widget = child(client);
+    const auto wm_state = front.Atom("WM_STATE");
+    const u32 normal[]{1, XCB_NONE};
+    xcb_change_property(front.connection, XCB_PROP_MODE_REPLACE, client, wm_state, wm_state, 32, 2, normal);
+    const u32 mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;
+    xcb_change_window_attributes(front.connection, root, XCB_CW_EVENT_MASK, &mask);
+    REQUIRE(front.Children() == 1);
+
+    Window window;
+    REQUIRE(window.SetSurface({LX_SURFACE_X11, 200, 150, 1, widget}));
+    REQUIRE(window.SetFullscreen(true));
+    const auto message = Reply(xcb_poll_for_event(front.connection));
+    REQUIRE((message->response_type & 0x7f) == XCB_CLIENT_MESSAGE);
+    const auto& request = *reinterpret_cast<xcb_client_message_event_t*>(message.get());
+    REQUIRE(request.window == client);
+    REQUIRE(request.type == front.Atom("_NET_WM_STATE"));
+    REQUIRE(request.data.data32[1] == front.Atom("_NET_WM_STATE_FULLSCREEN"));
+    xcb_change_property(front.connection, XCB_PROP_MODE_REPLACE, client, request.type, XCB_ATOM_ATOM, 32, 1,
+                        &request.data.data32[1]);
+    xcb_flush(front.connection);
+    PollUntil(window, [&] { return window.State().fullscreen; });
+    REQUIRE(window.State().width == 200);
+
+    const auto resources = Reply(xcb_randr_get_screen_resources_current_reply(
+        front.connection, xcb_randr_get_screen_resources_current(front.connection, root), nullptr));
+    REQUIRE(resources->num_outputs == 1);
+    const auto output = *xcb_randr_get_screen_resources_current_outputs(resources.get());
+    const u32 enabled = 1;
+    xcb_randr_change_output_property(front.connection, output, front.Atom("vrr_capable"), XCB_ATOM_INTEGER,
+                                     32, XCB_PROP_MODE_REPLACE, 1, &enabled);
+    xcb_flush(front.connection);
+    PollUntil(window, [&] { return window.State().display.vrr_capable == true; });
+    const u32 offscreen = 2000;
+    xcb_configure_window(front.connection, front.parent, XCB_CONFIG_WINDOW_X, &offscreen);
+    xcb_flush(front.connection);
+    PollUntil(window, [&] { return !window.State().display.vrr_capable.has_value(); });
+    REQUIRE(window.State().width == 200);
+    xcb_randr_delete_output_property(front.connection, output, front.Atom("vrr_capable"));
+    REQUIRE(front.Children() == 1);
+}
+
 TEST_CASE("The X11 frontend still handles focus and resize with a stopped then killed emulator") {
     Frontend front;
     const auto pid = fork();

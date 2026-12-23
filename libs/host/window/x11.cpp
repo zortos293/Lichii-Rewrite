@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <span>
 #include <string_view>
+#include <vector>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
 
@@ -41,9 +42,10 @@ public:
         parent_width_ = geometry->width;
         parent_height_ = geometry->height;
         constexpr u32 events = XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_FOCUS_CHANGE;
-        constexpr u32 parent_events = events | XCB_EVENT_MASK_PROPERTY_CHANGE;
-        if (!Checked(xcb_change_window_attributes_checked(connection_, parent_, XCB_CW_EVENT_MASK,
-                                                          &parent_events))) {
+        client_state_ = Atom("WM_STATE");
+        wm_state_ = Atom("_NET_WM_STATE");
+        fullscreen_ = Atom("_NET_WM_STATE_FULLSCREEN");
+        if (!TrackClient()) {
             return std::unexpected(WindowError::InvalidSurface);
         }
         window_ = xcb_generate_id(connection_);
@@ -58,12 +60,10 @@ public:
         state.width = surface.width;
         state.height = surface.height;
         state.scale = surface.scale;
-        wm_state_ = Atom("_NET_WM_STATE");
-        fullscreen_ = Atom("_NET_WM_STATE_FULLSCREEN");
-        UpdateFullscreen();
         const auto focus =
             Reply(xcb_get_input_focus_reply(connection_, xcb_get_input_focus(connection_), nullptr));
-        state.focused = focus && (focus->focus == parent_ || focus->focus == window_);
+        state.focused =
+            focus && (focus->focus == client_ || focus->focus == parent_ || focus->focus == window_);
         const auto* extension = xcb_get_extension_data(connection_, &xcb_randr_id);
         if (extension && extension->present) {
             const auto version = Reply(xcb_randr_query_version_reply(
@@ -99,7 +99,7 @@ public:
         xcb_client_message_event_t event{};
         event.response_type = XCB_CLIENT_MESSAGE;
         event.format = 32;
-        event.window = parent_;
+        event.window = client_;
         event.type = wm_state_;
         event.data.data32[0] = fullscreen ? 1 : 0;
         event.data.data32[1] = fullscreen_;
@@ -115,12 +115,22 @@ public:
 
     void Poll() override {
         bool display_changed = false;
+        bool hierarchy_changed = false;
         while (auto event = Reply(xcb_poll_for_event(connection_))) {
             const int type = event->response_type & 0x7f;
             switch (type) {
-            case XCB_DESTROY_NOTIFY:
-                lost = true;
-                return;
+            case XCB_DESTROY_NOTIFY: {
+                const auto destroyed = reinterpret_cast<xcb_destroy_notify_event_t*>(event.get())->window;
+                if (destroyed == window_ || destroyed == parent_) {
+                    lost = true;
+                    return;
+                }
+                break;
+            }
+            case XCB_REPARENT_NOTIFY:
+                hierarchy_changed = true;
+                display_changed = true;
+                break;
             case XCB_CONFIGURE_NOTIFY: {
                 const auto& configure = *reinterpret_cast<xcb_configure_notify_event_t*>(event.get());
                 if (configure.window == parent_) {
@@ -132,7 +142,7 @@ public:
                                              XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, size);
                         xcb_flush(connection_);
                     }
-                } else {
+                } else if (configure.window == window_) {
                     state.width = configure.width;
                     state.height = configure.height;
                 }
@@ -143,16 +153,20 @@ public:
             case XCB_FOCUS_OUT:
                 state.focused = type == XCB_FOCUS_IN;
                 break;
-            case XCB_PROPERTY_NOTIFY:
-                if (reinterpret_cast<xcb_property_notify_event_t*>(event.get())->atom == wm_state_) {
+            case XCB_PROPERTY_NOTIFY: {
+                const auto& property = *reinterpret_cast<xcb_property_notify_event_t*>(event.get());
+                if (property.atom == client_state_) {
+                    hierarchy_changed = true;
+                } else if (property.window == client_ && property.atom == wm_state_) {
                     UpdateFullscreen();
                 }
                 break;
+            }
             default:
                 display_changed |= type == randr_event_ || type == randr_event_ + XCB_RANDR_NOTIFY;
             }
         }
-        lost = xcb_connection_has_error(connection_) != 0;
+        lost = xcb_connection_has_error(connection_) != 0 || (hierarchy_changed && !TrackClient());
         if (display_changed && randr_event_ && !lost) {
             state.display = QueryDisplay();
         }
@@ -169,8 +183,48 @@ private:
         return reply ? reply->atom : XCB_NONE;
     }
 
+    bool TrackClient() {
+        constexpr u32 none = 0;
+        for (const auto ancestor : ancestors_) {
+            xcb_change_window_attributes(connection_, ancestor, XCB_CW_EVENT_MASK, &none);
+        }
+        ancestors_.clear();
+        client_ = XCB_NONE;
+        for (auto id = parent_; id != root_;) {
+            if (std::ranges::contains(ancestors_, id)) {
+                return false;
+            }
+            ancestors_.push_back(id);
+            constexpr u32 events = XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE;
+            xcb_change_window_attributes(connection_, id, XCB_CW_EVENT_MASK, &events);
+            const auto tree =
+                Reply(xcb_query_tree_reply(connection_, xcb_query_tree(connection_, id), nullptr));
+            if (!tree) {
+                return false;
+            }
+            if (!client_) {
+                const auto cookie =
+                    xcb_get_property(connection_, false, id, client_state_, client_state_, 0, 0);
+                const auto state_property = Reply(xcb_get_property_reply(connection_, cookie, nullptr));
+                if ((state_property && state_property->type == client_state_) || tree->parent == root_) {
+                    client_ = id;
+                }
+            }
+            id = tree->parent;
+        }
+        if (!client_) {
+            return false;
+        }
+        constexpr u32 events =
+            XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE | XCB_EVENT_MASK_FOCUS_CHANGE;
+        xcb_change_window_attributes(connection_, client_, XCB_CW_EVENT_MASK, &events);
+        xcb_change_window_attributes(connection_, parent_, XCB_CW_EVENT_MASK, &events);
+        UpdateFullscreen();
+        return true;
+    }
+
     void UpdateFullscreen() {
-        const auto cookie = xcb_get_property(connection_, false, parent_, wm_state_, XCB_ATOM_ATOM, 0, 256);
+        const auto cookie = xcb_get_property(connection_, false, client_, wm_state_, XCB_ATOM_ATOM, 0, 256);
         const auto reply = Reply(xcb_get_property_reply(connection_, cookie, nullptr));
         if (reply && reply->format == 32 && reply->type == XCB_ATOM_ATOM) {
             const auto* atoms = static_cast<xcb_atom_t*>(xcb_get_property_value(reply.get()));
@@ -231,6 +285,9 @@ private:
     xcb_connection_t* connection_{};
     xcb_window_t root_{};
     xcb_window_t parent_{};
+    std::vector<xcb_window_t> ancestors_;
+    xcb_window_t client_{};
+    xcb_atom_t client_state_{};
     u16 parent_width_{};
     u16 parent_height_{};
     xcb_window_t window_{};
