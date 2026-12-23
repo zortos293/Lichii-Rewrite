@@ -70,6 +70,7 @@ bool Device::Rebuild(VkExtent2D pixels) {
     info.surface = surface;
     info.minImageCount = count;
     info.imageFormat = format->format;
+    format_ = info.imageFormat;
     info.imageColorSpace = format->colorSpace;
     info.imageExtent = extent;
     info.imageArrayLayers = 1;
@@ -99,7 +100,7 @@ bool Device::Rebuild(VkExtent2D pixels) {
     return true;
 }
 
-void Device::Record(VkImage image, VkClearColorValue color) {
+void Device::Record(VkImage image, const Source& source) {
     Check(api.vkResetCommandPool(device, pool, 0), "reset commands");
     VkCommandBufferBeginInfo begin{};
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -107,8 +108,8 @@ void Device::Record(VkImage image, VkClearColorValue color) {
     Check(api.vkBeginCommandBuffer(commands, &begin), "begin commands");
     VkImageMemoryBarrier2 barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-    barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
     barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -121,7 +122,20 @@ void Device::Record(VkImage image, VkClearColorValue color) {
     dependency.imageMemoryBarrierCount = 1;
     dependency.pImageMemoryBarriers = &barrier;
     api.vkCmdPipelineBarrier2(commands, &dependency);
-    api.vkCmdClearColorImage(commands, image, barrier.newLayout, &color, 1, &barrier.subresourceRange);
+    if (const auto* color = std::get_if<VkClearColorValue>(&source)) {
+        api.vkCmdClearColorImage(commands, image, barrier.newLayout, color, 1, &barrier.subresourceRange);
+    } else {
+        const auto& [input, crop] = std::get<PresentImageSource>(source);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstSubresource = blit.srcSubresource;
+        blit.srcOffsets[0] = {crop.offset.x, crop.offset.y, 0};
+        blit.srcOffsets[1] = {crop.offset.x + static_cast<i32>(crop.extent.width),
+                              crop.offset.y + static_cast<i32>(crop.extent.height), 1};
+        blit.dstOffsets[1] = {static_cast<i32>(extent.width), static_cast<i32>(extent.height), 1};
+        api.vkCmdBlitImage(commands, input, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image, barrier.newLayout, 1,
+                           &blit, VK_FILTER_NEAREST);
+    }
     barrier.srcAccessMask = barrier.dstAccessMask;
     barrier.dstAccessMask = VK_ACCESS_2_NONE;
     barrier.oldLayout = barrier.newLayout;
@@ -130,13 +144,21 @@ void Device::Record(VkImage image, VkClearColorValue color) {
     Check(api.vkEndCommandBuffer(commands), "end commands");
 }
 
-Presentation Device::Draw(VkExtent2D pixels, VkClearColorValue color) {
+Presentation Device::Draw(VkExtent2D pixels, const Source& source) {
     if (!pixels.width || !pixels.height) {
         requested = {};
         return Presentation::Suspended;
     }
     if ((requested.width != pixels.width || requested.height != pixels.height) && !Rebuild(pixels)) {
         return Presentation::Suspended;
+    }
+    if (std::holds_alternative<PresentImageSource>(source)) {
+        VkFormatProperties support{};
+        loader.vkGetPhysicalDeviceFormatProperties(physical, format_, &support);
+        if (!(support.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) ||
+            (format_ != VK_FORMAT_B8G8R8A8_UNORM && format_ != VK_FORMAT_R8G8B8A8_UNORM)) {
+            throw Error{"blit to UNORM swapchain", VK_ERROR_FORMAT_NOT_SUPPORTED};
+        }
     }
     Check(api.vkWaitForFences(device, 1, &submitted, VK_TRUE, std::numeric_limits<u64>::max()),
           "wait for clear");
@@ -152,7 +174,7 @@ Presentation Device::Draw(VkExtent2D pixels, VkClearColorValue color) {
     } else {
         Check(acquire, "acquire image");
     }
-    Record(images[index], color);
+    Record(images[index], source);
     VkSemaphoreSubmitInfo wait{};
     wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO;
     wait.semaphore = acquired;
@@ -188,6 +210,20 @@ Presentation Device::Draw(VkExtent2D pixels, VkClearColorValue color) {
     }
     Check(result, "present");
     return Presentation::Presented;
+}
+
+std::expected<Presentation, Error> Device::PresentImage(VkExtent2D pixels, PresentImageSource source) try {
+    if (failure) {
+        return std::unexpected(*failure);
+    }
+    const auto result = Draw(pixels, source);
+    Check(api.vkWaitForFences(device, 1, &submitted, VK_TRUE, std::numeric_limits<u64>::max()),
+          "retire present source");
+    return result;
+} catch (const Error& error) {
+    api.vkDeviceWaitIdle(device);
+    failure = error;
+    return std::unexpected(error);
 }
 
 std::expected<Presentation, Error> Device::PresentClear(VkExtent2D pixels, VkClearColorValue color) try {

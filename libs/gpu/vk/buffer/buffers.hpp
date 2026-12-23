@@ -24,6 +24,8 @@ public:
     [[nodiscard]] bool WillWrite(GuestRange range);
 
     [[nodiscard]] std::optional<BufferRange> Resolve(PoolId id, u64 offset, u64 size);
+    [[nodiscard]] std::span<const std::byte> View(BufferRange range);
+    [[nodiscard]] bool Write(BufferRange range, std::span<const std::byte> bytes);
     [[nodiscard]] bool Copy(BufferRange source, BufferRange destination);
     [[nodiscard]] bool LandWrites();
     [[nodiscard]] const std::optional<Error>& Failure() const { return failure_; }

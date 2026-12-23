@@ -1,0 +1,280 @@
+#include "gpu/vk/renderer/renderer.hpp"
+
+#include "gpu/vk/device/check.hpp"
+#include "gpu/vk/renderer/target.hpp"
+
+#include <limits>
+
+namespace lichii::gpu::vk {
+
+VulkanRenderer::VulkanRenderer(std::unique_ptr<Device> device, CheckedMapping mapping)
+    : device_{std::move(device)}, mapping_{std::move(mapping)} {}
+
+std::expected<std::unique_ptr<VulkanRenderer>, Error>
+VulkanRenderer::Create(std::unique_ptr<Device> device, std::unique_ptr<memory::Tracker> tracker,
+                       CheckedMapping mapping) try {
+    if (!device || !mapping) {
+        return std::unexpected(Error{"renderer configuration", VK_ERROR_INITIALIZATION_FAILED});
+    }
+    std::unique_ptr<VulkanRenderer> result{new VulkanRenderer(std::move(device), std::move(mapping))};
+    auto buffers = Buffers::Create(*result->device_, std::move(tracker));
+    if (!buffers) {
+        return std::unexpected(buffers.error());
+    }
+    result->buffers_ = std::move(*buffers);
+    auto pipelines = Pipelines::Open(*result->device_);
+    if (!pipelines) {
+        return std::unexpected(pipelines.error());
+    }
+    result->pipelines_ = std::move(*pipelines);
+    const auto handle = result->device_->Handle();
+    const auto& api = result->device_->Api();
+    VkCommandPoolCreateInfo pool{};
+    pool.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    pool.queueFamilyIndex = result->device_->GraphicsFamily();
+    result->pool_ =
+        CreateHandle<VkCommandPool>("renderer pool", api.vkCreateCommandPool, handle, &pool, nullptr);
+    VkCommandBufferAllocateInfo allocation{};
+    allocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    allocation.commandPool = result->pool_;
+    allocation.commandBufferCount = 1;
+    allocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    Check(api.vkAllocateCommandBuffers(handle, &allocation, &result->commands_), "renderer commands");
+    VkFenceCreateInfo fence{};
+    fence.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    result->fence_ = CreateHandle<VkFence>("renderer fence", api.vkCreateFence, handle, &fence, nullptr);
+    return result;
+} catch (const Error& error) {
+    return std::unexpected(error);
+}
+
+VulkanRenderer::~VulkanRenderer() {
+    CheckOwner();
+    if (buffers_) {
+        LandWrites({});
+    }
+    device_->Api().vkDestroyFence(device_->Handle(), fence_, nullptr);
+    device_->Api().vkDestroyCommandPool(device_->Handle(), pool_, nullptr);
+}
+
+void VulkanRenderer::Send(VkCommandBuffer commands) {
+    const auto& api = device_->Api();
+    VkCommandBufferSubmitInfo buffer{};
+    buffer.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+    buffer.commandBuffer = commands;
+    VkSubmitInfo2 submit{};
+    submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+    if (commands) {
+        Check(api.vkEndCommandBuffer(commands), "end renderer commands");
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &buffer;
+    }
+    Check(api.vkResetFences(device_->Handle(), 1, &fence_), "reset renderer fence");
+    Check(api.vkQueueSubmit2(device_->GraphicsQueue(), 1, &submit, fence_), "submit renderer commands");
+    pending_ = true;
+}
+
+void VulkanRenderer::Drain() {
+    if (pending_) {
+        Check(device_->Api().vkWaitForFences(device_->Handle(), 1, &fence_, VK_TRUE,
+                                             std::numeric_limits<u64>::max()),
+              "wait for renderer");
+        pending_ = false;
+        if (target_) {
+            target_->Commit(*buffers_);
+            target_.reset();
+        }
+    }
+    if (!buffers_->LandWrites()) {
+        throw Error{"land buffer copy", VK_ERROR_UNKNOWN};
+    }
+}
+
+std::expected<std::optional<Submission>, Error> VulkanRenderer::NextCompletion() {
+    LandWrites({});
+    if (failure_) {
+        return std::unexpected(*failure_);
+    }
+    if (issued_.empty()) {
+        return std::nullopt;
+    }
+    const auto submission = issued_.front();
+    issued_.pop_front();
+    completed_[submission.queue] = submission.id;
+    return submission;
+}
+
+void VulkanRenderer::Map(PoolId pool, GuestRange range) {
+    Run([&] {
+        if (!buffers_->Map(pool, range, mapping_(range))) {
+            throw Error{"map checked GPU pool", VK_ERROR_MEMORY_MAP_FAILED};
+        }
+    });
+}
+
+void VulkanRenderer::LandWrites(GuestRange) {
+    Run([&] { Drain(); });
+}
+
+void VulkanRenderer::WillRead(GuestRange range) {
+    LandWrites(range);
+}
+
+void VulkanRenderer::BeginChange(GuestRange range) {
+    LandWrites(range);
+    buffers_->BeginChange(range);
+}
+
+void VulkanRenderer::EndChange(bool committed) {
+    CheckOwner();
+    buffers_->EndChange(committed);
+}
+
+void VulkanRenderer::Unmap(GuestRange range) {
+    BeginChange(range);
+    EndChange(true);
+}
+
+bool VulkanRenderer::BeginCpu() {
+    LandWrites({});
+    return !failure_ && buffers_->BeginCpu();
+}
+
+void VulkanRenderer::EndCpu() {
+    CheckOwner();
+    buffers_->EndCpu();
+}
+
+bool VulkanRenderer::WillWrite(GuestRange range) {
+    LandWrites(range);
+    return !failure_ && buffers_->WillWrite(range);
+}
+
+std::optional<BufferRange> VulkanRenderer::Resolve(PoolId id, u64 offset, u64 size) {
+    LandWrites({});
+    return failure_ ? std::nullopt : buffers_->Resolve(id, offset, size);
+}
+
+void VulkanRenderer::BeginTarget(const ImageView& view, VkImageUsageFlags usage) {
+    Drain();
+    target_ = std::make_unique<Target>(*device_);
+    target_->Create(*buffers_, view, usage);
+    Begin();
+}
+
+void VulkanRenderer::Begin() {
+    const auto& api = device_->Api();
+    Check(api.vkResetCommandPool(device_->Handle(), pool_, 0), "reset renderer commands");
+    VkCommandBufferBeginInfo begin{};
+    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    Check(api.vkBeginCommandBuffer(commands_, &begin), "begin renderer commands");
+}
+
+void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
+    Run([&] {
+        const auto* depth = std::get_if<ClearDepthStencil>(&call.value);
+        if (call.region || !depth || !depth->depth || depth->stencil || !state.depth ||
+            state.depth->format != Format::D32Float || !(*depth->depth >= 0 && *depth->depth <= 1)) {
+            throw Error{"full D32Float depth clear", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+        BeginTarget(*state.depth, 0);
+        target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkClearDepthStencilValue value{*depth->depth, 0};
+        const auto range = target_->Range();
+        device_->Api().vkCmdClearDepthStencilImage(commands_, target_->Image(),
+                                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &value, 1, &range);
+        target_->Readback(commands_);
+        Send(commands_);
+    });
+}
+
+void VulkanRenderer::Copy(const CopyCall& call) {
+    Run([&] {
+        Drain();
+        const auto* src = std::get_if<BufferRange>(&call.source);
+        const auto* dst = std::get_if<BufferRange>(&call.destination);
+        if (!src || !dst || call.linear_filter || !buffers_->Copy(*src, *dst)) {
+            throw Error{"mapped buffer copy", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+    });
+}
+
+void VulkanRenderer::Barrier(Submission, BarrierKind) {
+    LandWrites({});
+}
+
+void VulkanRenderer::Wait(Submission, SyncpointId point, u64 value) {
+    Run([&] {
+        Drain();
+        if (signals_[point] < value) {
+            throw Error{"unsatisfied queue wait", VK_ERROR_UNKNOWN};
+        }
+    });
+}
+
+void VulkanRenderer::Signal(Submission, SyncpointId point, u64 value) {
+    Run([&] { signals_[point] = value; });
+}
+
+void VulkanRenderer::Submit(Submission submission) {
+    Run([&] {
+        if (!pending_) {
+            Send({});
+        }
+        issued_.push_back(submission);
+    });
+}
+
+void VulkanRenderer::Resize(VkExtent2D pixels) {
+    CheckOwner();
+    pixels_ = pixels;
+}
+
+void VulkanRenderer::Present(const PresentCall& call) {
+    Run([&] {
+        presented_.reset();
+        if ((display_ && *display_ != call.display) || call.submission.id == SubmissionId{} ||
+            completed_[call.submission.queue] < call.submission.id) {
+            throw Error{"display or incomplete source submission", VK_ERROR_UNKNOWN};
+        }
+        display_ = call.display;
+        const auto& [x, y, width, height] = call.crop;
+        if (call.image.format != Format::Rgba8Unorm || call.color_space != ColorSpace::Srgb ||
+            call.interval != 1 || x < 0 || y < 0 || !width || !height ||
+            u64(x) + width > call.image.extent.width || u64(y) + height > call.image.extent.height) {
+            throw Error{"SDR RGBA8 present crop", VK_ERROR_FEATURE_NOT_PRESENT};
+        }
+        VkFormatProperties support{};
+        device_->Loader().vkGetPhysicalDeviceFormatProperties(device_->Physical(), VK_FORMAT_R8G8B8A8_UNORM,
+                                                              &support);
+        if (!(support.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) {
+            throw Error{"blit source", VK_ERROR_FORMAT_NOT_SUPPORTED};
+        }
+        BeginTarget(call.image, 0);
+        target_->Upload(*buffers_, commands_);
+        target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Send(commands_);
+        const auto result = device_->PresentImage(pixels_, {target_->Image(), {{x, y}, {width, height}}});
+        if (!result) {
+            throw result.error();
+        }
+        Drain();
+        presented_ = *result;
+    });
+}
+
+std::expected<Capture, std::string> VulkanRenderer::CaptureFrame(CaptureKind) {
+    return std::unexpected("Vulkan frame capture unavailable");
+}
+
+void VulkanRenderer::RejectShader(ShaderHash shader, bool reject) {
+    CheckOwner();
+    if (reject) {
+        rejected_.insert(shader);
+    } else {
+        rejected_.erase(shader);
+    }
+}
+
+} // namespace lichii::gpu::vk

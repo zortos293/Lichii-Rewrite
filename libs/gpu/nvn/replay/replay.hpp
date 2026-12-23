@@ -40,12 +40,16 @@ struct Descriptor {
 struct Pipeline {
     Program program;
     std::span<const Descriptor> descriptors{};
+    std::span<const std::byte> push_constants{};
+    u32 push_bytes{};
 };
 
 struct Inputs {
     std::span<const Submission> waits{};
     std::optional<Pipeline> graphics{}, compute{};
     std::optional<Pinned<ImageView>> depth{};
+    std::optional<Pinned<ColorTarget>> color{};
+    std::optional<Viewport> viewport{};
 };
 
 enum class ReplayError {

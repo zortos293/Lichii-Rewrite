@@ -271,6 +271,11 @@ std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder&
     batch.waits.assign(inputs.waits.begin(), inputs.waits.end());
     const auto save = [](Shaders& output, const std::optional<Pipeline>& pipeline) {
         if (pipeline) {
+            const auto push = pipeline->push_constants;
+            if (push.size() != pipeline->push_bytes || push.size() > 128 || push.size() % sizeof(u32)) {
+                return false;
+            }
+            output.push_constants.assign(push.begin(), push.end());
             output.key = pipeline->program.key;
             const auto shaders = pipeline->program.shaders;
             output.hashes.assign(shaders.begin(), shaders.end());
@@ -280,9 +285,11 @@ std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder&
                 }
             }
         }
+        return true;
     };
-    save(batch.graphics, inputs.graphics);
-    save(batch.compute, inputs.compute);
+    if (!save(batch.graphics, inputs.graphics) || !save(batch.compute, inputs.compute)) {
+        return std::unexpected(InvalidCommand);
+    }
     if (inputs.depth) {
         if (!inputs.depth->owner) {
             return std::unexpected(MissingResource);
@@ -290,6 +297,14 @@ std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder&
         batch.depth = inputs.depth->value;
         batch.leases.push_back(inputs.depth->owner);
     }
+    if (inputs.color) {
+        if (!inputs.color->owner) {
+            return std::unexpected(MissingResource);
+        }
+        batch.color = inputs.color->value;
+        batch.leases.push_back(inputs.color->owner);
+    }
+    batch.viewport = inputs.viewport;
     auto result = builder.Expand(recorder, handles);
     if (!result) {
         return std::unexpected(result.error());
