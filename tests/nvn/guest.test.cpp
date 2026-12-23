@@ -396,7 +396,9 @@ TEST_CASE("A failed replay stops queue status instead of reporting a GPU result"
     RecordColors(m);
     const auto query = m.Lookup("nvnQueueGetError");
     m.trace.unavailable = true;
-    CHECK(m.guest.Pump() == std::unexpected(Error::InvalidMemory));
+    const auto pumped = m.guest.Pump();
+    REQUIRE_FALSE(pumped);
+    CHECK(pumped.error() == Error::InvalidMemory);
     CHECK(m.Run(query, {kQueue, kBuilder}) == kQueue);
     CHECK(m.error == Error::InvalidMemory);
     CHECK(m.trace.issued.empty());
