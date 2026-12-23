@@ -9,6 +9,7 @@
 #include <bit>
 #include <cstring>
 
+#include "os/ipc/delivery.hpp"
 #include "os/kernel/kernel.results.hpp"
 
 namespace lichii::os::ipc {
@@ -136,6 +137,15 @@ bool WriteReply(std::span<u8> message, Protocol protocol, u16 type, u32 token, R
 } // namespace
 
 std::expected<Message, Result> ReadMessage(std::span<const u8> message) {
+    bool overlap = false;
+    auto read = detail::ReadForDelivery(message, overlap);
+    if (overlap) {
+        return std::unexpected{result::svc::kInvalidCombination};
+    }
+    return read;
+}
+
+std::expected<Message, Result> detail::ReadForDelivery(std::span<const u8> message, bool& overlapping_list) {
     constexpr auto refuse = [](Result result) { return std::unexpected{result}; };
     if (message.size() < 8) {
         return refuse(result::svc::kInvalidCombination);
@@ -180,9 +190,10 @@ std::expected<Message, Result> ReadMessage(std::span<const u8> message) {
     if (data_end > kServerMessageSize) {
         return refuse(result::svc::kMessageTooLarge);
     }
-    if (data_end > message.size() || moves != 0 || (receive_count && receive_at < data_end)) {
+    if (data_end > message.size() || moves != 0) {
         return refuse(result::svc::kInvalidCombination);
     }
+    overlapping_list = receive_count && receive_at < data_end;
 
     for (u32 i = 0; i < copies; ++i) {
         read.copy_handles.Add(Word(message, handles_at + 4 * i));

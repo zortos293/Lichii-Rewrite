@@ -1,0 +1,455 @@
+#include "gpu/nvn/recorder/recorder.hpp"
+
+#include <algorithm>
+#include <array>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "base/unimplemented.hpp"
+
+namespace lichii::gpu::nvn {
+namespace {
+
+template <class Word = u64>
+struct Fixture {
+    static constexpr Word kBase = sizeof(Word) == 8 ? static_cast<Word>(0x100000000) : 0x10000;
+    static constexpr Word kBuffer = kBase + 0x100;
+    static constexpr Word kPool = kBase + 0x300;
+    static constexpr Word kBuilder = kBase + 0x400;
+    static constexpr Word kHandles = kBase + 0x500;
+    static constexpr Word kData = kBase + 0x600;
+    static constexpr Word kControl = kBase + 0x1000;
+    static constexpr Word kCommands = kBase + 0x2000;
+    std::array<std::byte, 0x4000> bytes{};
+    Memory memory{kBase, bytes};
+    std::vector<Request> requests;
+    Refill respond;
+    Recorder recorder{memory, [this](Request request) {
+                          requests.push_back(request);
+                          if (respond) {
+                              respond(request);
+                          }
+                      }};
+
+    u64 Run(std::string_view name, Frame<Word> frame) {
+        CAPTURE(name);
+        const auto result = recorder.Invoke(name, frame);
+        REQUIRE(result);
+        return *result;
+    }
+
+    u64 Cmd(std::string_view op, Word a = 0, Word b = 0, Word c = 0) {
+        return Run("nvnCommandBuffer" + std::string{op}, {{kBuffer, a, b, c}});
+    }
+
+    void Init(Word commands = 0x400, Word control = 0x100) {
+        Run("nvnMemoryPoolBuilderSetDefaults", {{kBuilder}});
+        Run("nvnMemoryPoolBuilderSetDevice", {{kBuilder, kBase}});
+        Run("nvnMemoryPoolBuilderSetFlags", {{kBuilder, 7}});
+        Run("nvnMemoryPoolBuilderSetStorage", {{kBuilder, kCommands, 0x2000}});
+        REQUIRE(Run("nvnMemoryPoolInitialize", {{kPool, kBuilder}}) == 1);
+        REQUIRE(Run("nvnMemoryPoolGetFlags", {{kPool}}) == 7);
+        REQUIRE(Cmd("Initialize", kBase) == 1);
+        Cmd("AddCommandMemory", kPool, 0, commands);
+        Cmd("AddControlMemory", kControl, control);
+    }
+
+    void Counts(u64 command, u64 control, u64 command_size = 0x400, u64 control_size = 0x100) {
+        CHECK(Cmd("GetCommandMemorySize") == command_size);
+        CHECK(Cmd("GetCommandMemoryUsed") == command);
+        CHECK(Cmd("GetCommandMemoryFree") == command_size - command);
+        CHECK(Cmd("GetControlMemorySize") == control_size);
+        CHECK(Cmd("GetControlMemoryUsed") == control);
+        CHECK(Cmd("GetControlMemoryFree") == control_size - std::min(control_size, control));
+    }
+};
+
+template <class Word>
+void ExerciseBindings() {
+    Fixture<Word> f;
+    f.Init();
+    f.Counts(0, 0);
+    CHECK_FALSE(f.Cmd("IsRecording"));
+    f.Cmd("BeginRecording");
+    CHECK(f.Cmd("IsRecording"));
+    f.Counts(0, 16);
+    f.Cmd("DrawArrays", 4, 2, 3);
+    f.Counts(32, 16);
+    Frame<Word> indexed{{f.kBuffer, 4, 1, 6}};
+    Frame<Word> bind{{f.kBuffer, 5, 7}};
+    const u32 stack[]{0x1234, 0x56, 0xfffffffe};
+    if constexpr (sizeof(Word) == 4) {
+        indexed.stack = std::as_bytes(std::span{stack});
+        bind.stack = indexed.stack.first(8);
+        auto short_frame = indexed;
+        short_frame.stack = indexed.stack.first(11);
+        CHECK(f.recorder.Invoke("nvnCommandBufferDrawElementsBaseVertex", short_frame).error() ==
+              Error::ShortStack);
+        f.Counts(32, 16);
+    } else {
+        indexed.core[4] = 0x5600001234;
+        indexed.core[5] = 0xfffffffe;
+        bind.core[3] = 0x5600001234;
+    }
+    f.Run("nvnCommandBufferDrawElementsBaseVertex", indexed);
+    f.Run("nvnCommandBufferBindTexture", bind);
+    f.Counts(80, 64);
+    f.Run("nvnCommandBufferClearDepthStencil", {{f.kBuffer, 0x180, 9, 255}, {0.625f}});
+    f.Cmd("DispatchCompute", 3, 4, 5);
+    f.Counts(120, 80);
+    const Handle handle{f.Cmd("EndRecording")};
+    f.Counts(120, 120);
+    REQUIRE(f.memory.Write(f.kHandles, handle));
+    f.Cmd("SetMemoryCallback", 1);
+    f.Cmd("SetMemoryCallbackData", 2);
+    f.Cmd("SetControlMemoryCallbackEnabled", 0);
+    f.Cmd("SetCommandMemoryCallbackEnabled", 0);
+    f.Cmd("BeginRecording");
+    f.Cmd("CallCommands", 1, f.kHandles);
+    f.Cmd("CopyCommands", 1, f.kHandles);
+    f.Cmd("Barrier", 7);
+    const auto second = f.Cmd("EndRecording");
+    f.Counts(252, 200);
+    auto second_list = f.recorder.Snapshot(Handle{second});
+    REQUIRE(second_list);
+    REQUIRE(second_list->size() == 7);
+    CHECK(std::get<Call>(second_list->front()).target == handle);
+    CHECK(std::get<Barrier>(second_list->back()).bits == 7);
+    if constexpr (sizeof(Word) == 4) {
+        f.Run("nvnDeviceFinalizeCommandHandle",
+              {{f.kBase, 0xbad, static_cast<u32>(second), static_cast<u32>(second >> 32)}});
+    } else {
+        f.Run("nvnDeviceFinalizeCommandHandle", {{f.kBase, second}});
+    }
+    CHECK_FALSE(f.recorder.Snapshot(Handle{second}));
+    f.Cmd("Finalize");
+    const auto list = f.recorder.Snapshot(handle);
+    REQUIRE(list);
+    REQUIRE(list->size() == 5);
+    CHECK(std::get<DrawArrays>((*list)[0]).first == 2);
+    const auto draw = std::get<DrawElementsBaseVertex>((*list)[1]);
+    CHECK(draw.base_vertex == -2);
+    CHECK(draw.index_buffer == 0x5600001234);
+    CHECK(std::get<BindTexture>((*list)[2]).handle == 0x5600001234);
+    const auto clear = std::get<ClearDepthStencil>((*list)[3]);
+    CHECK(clear.depth == 0.625f);
+    CHECK(clear.depth_mask);
+    CHECK(clear.stencil == 9);
+    CHECK(std::get<DispatchCompute>((*list)[4]).z == 5);
+    f.Run("nvnMemoryPoolFinalize", {{f.kPool}});
+    CHECK_FALSE(f.recorder.Snapshot(handle));
+    CHECK(std::get<DrawArrays>((*list)[0]).count == 3);
+}
+
+TEST_CASE("Both NVN ABIs decode checked registers, stack arguments and floating lanes") {
+    ExerciseBindings<u32>();
+    ExerciseBindings<u64>();
+}
+
+TEST_CASE("Recording writes only charged command bytes and snapshots inline values") {
+    Fixture f;
+    f.Init(116);
+    std::ranges::fill(f.memory.View({f.kCommands, 128}), std::byte{0xcd});
+    const u64 value = 0x123456789abcdef0;
+    REQUIRE(f.memory.Write(f.kData, value));
+    f.Cmd("BeginRecording");
+    f.Cmd("DispatchCompute", 1, 2, 3);
+    f.Run("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 0x1000, 256, 20, 5, f.kData}});
+    f.Cmd("DrawArrays", 2, 3, 4);
+    REQUIRE(f.memory.Write(f.kData, u64{}));
+    f.Counts(116, 32, 116);
+    f.Cmd("Barrier", 13);
+    const Handle handle{f.Cmd("EndRecording")};
+    f.Counts(116, 72, 116);
+    CHECK(f.bytes[0x2000] != std::byte{0xcd});
+    CHECK(f.bytes[0x2000 + 116] == std::byte{0xcd});
+    const auto list = f.recorder.Snapshot(handle);
+    REQUIRE(list);
+    REQUIRE(list->size() == 4);
+    const auto& update = std::get<UpdateUniform>((*list)[1]);
+    CHECK(update.destination == 0x1014);
+    CHECK(std::ranges::equal(update.data, std::as_bytes(std::span{&value, 1}).first(5)));
+    CHECK(std::get<Barrier>(list->back()).bits == 13);
+    REQUIRE(f.memory.Write(f.kCommands + 40 + 16, ~u64{}));
+    CHECK(f.recorder.Snapshot(handle).error() == Error::InvalidMemory);
+}
+
+TEST_CASE("NVN A32 uniform updates and buffer binds read aligned guest pairs") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    const u32 update[]{256, 4, 8, f.kData};
+    f.Run("nvnCommandBufferUpdateUniformBuffer",
+          {{f.kBuffer, 0xbad, 6, 7}, {}, std::as_bytes(std::span{update})});
+    const u32 bind[]{9, 1, 64};
+    f.Run("nvnCommandBufferBindUniformBuffer",
+          {{f.kBuffer, 5, 2, 0xbad}, {}, std::as_bytes(std::span{bind})});
+    f.Run("nvnCommandBufferBindStorageBuffer",
+          {{f.kBuffer, 0, 3, 0xbad}, {}, std::as_bytes(std::span{bind})});
+    const Handle handle{f.Cmd("EndRecording")};
+    f.Counts(64, 112);
+    const auto list = f.recorder.Snapshot(handle);
+    REQUIRE(list);
+    CHECK(std::get<UpdateUniform>((*list)[0]).destination == 0x70000000a);
+    CHECK(std::get<BindBuffer>((*list)[1]).address == 0x100000009);
+    CHECK(std::get<BindBuffer>((*list)[2]).storage);
+}
+
+TEST_CASE("NVN counts command ranges, not callee entries, across calls and copies") {
+    Fixture f;
+    f.Init(0x400, 0x200);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 1, 3, 4);
+    f.Run("nvnCommandBufferBindUniformBuffer", {{f.kBuffer, 1, 2, 0x100000004, 128}});
+    f.Run("nvnCommandBufferBindStorageBuffer", {{f.kBuffer, 5, 2, 32, 16}});
+    const Handle source{f.Cmd("EndRecording")};
+    f.Counts(52, 80, 0x400, 0x200);
+    REQUIRE(f.memory.Write(f.kHandles, std::array{source, source}));
+
+    f.Cmd("BeginRecording");
+    f.Cmd("Barrier", 1);
+    f.Cmd("CallCommands", 2, f.kHandles);
+    f.Counts(64, 176, 0x400, 0x200);
+    f.Cmd("DrawArrays", 1, 2, 3);
+    const Handle caller{f.Cmd("EndRecording")};
+    f.Counts(96, 208, 0x400, 0x200);
+    const auto calls = f.recorder.Snapshot(caller);
+    REQUIRE(calls);
+    CHECK(std::get<Call>((*calls)[1]).target == source);
+    CHECK(std::get<Call>((*calls)[2]).target == source);
+
+    f.Cmd("BeginRecording");
+    f.Cmd("CopyCommands", 2, f.kHandles);
+    const Handle copy{f.Cmd("EndRecording")};
+    f.Counts(200, 264, 0x400, 0x200);
+    f.Run("nvnDeviceFinalizeCommandHandle", {{f.kBase, static_cast<u64>(source)}});
+    CHECK_FALSE(f.recorder.Snapshot(source));
+    const auto copied = f.recorder.Snapshot(copy);
+    REQUIRE(copied);
+    REQUIRE(copied->size() == 6);
+    CHECK(std::get<DrawArrays>((*copied)[3]).first == 3);
+    CHECK(std::get<BindBuffer>((*copied)[4]).address == 0x100000004);
+    CHECK(std::get<BindBuffer>((*copied)[5]).storage);
+}
+
+TEST_CASE("NVN checks 32 bytes for a pending range but only charges 24 in an open block") {
+    for (const u64 capacity : {88u, 95u, 96u}) {
+        Fixture f;
+        f.Init();
+        f.Cmd("BeginRecording");
+        const Handle empty{f.Cmd("EndRecording")};
+        f.Counts(0, 24);
+        REQUIRE(f.memory.Write(f.kHandles, empty));
+        f.Cmd("AddControlMemory", f.kControl + 0x200, capacity);
+        f.Cmd("BeginRecording");
+        f.Cmd("CallCommands", 1, f.kHandles);
+        f.Cmd("Barrier", 1);
+        f.Cmd("EndRecording");
+        f.Counts(12, capacity < 96 ? 56 : 80, 0x400, capacity);
+    }
+}
+
+TEST_CASE("Control-only recordings keep four command bytes if available but live by control reuse") {
+    for (const u64 capacity : {0u, 3u, 4u, 20u}) {
+        Fixture f;
+        f.Init(capacity);
+        f.Cmd("BeginRecording");
+        f.Cmd("BindTexture", 5, 3, 4);
+        const Handle first{f.Cmd("EndRecording")};
+        f.Counts(capacity < 4 ? 0 : 4, 40, capacity);
+        CHECK(f.requests.empty());
+        f.Cmd("AddCommandMemory", f.kPool, 0, 64);
+        f.Cmd("BeginRecording");
+        f.Cmd("DrawArrays");
+        const Handle later{f.Cmd("EndRecording")};
+        REQUIRE(f.recorder.Snapshot(first));
+        f.Cmd("AddControlMemory", f.kControl, 0x100);
+        REQUIRE(f.recorder.Snapshot(first));
+        f.Cmd("BeginRecording");
+        CHECK_FALSE(f.recorder.Snapshot(first));
+        f.Cmd("EndRecording");
+        REQUIRE(f.recorder.Snapshot(later));
+    }
+}
+
+TEST_CASE("A reused command ring retires only overwritten ranges, never on add") {
+    Fixture f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("BindTexture", 1, 2, 3);
+    const Handle spilled{f.Cmd("EndRecording")};
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    const Handle next{f.Cmd("EndRecording")};
+    f.Cmd("AddCommandMemory", f.kPool, 0, 52);
+    REQUIRE(f.recorder.Snapshot(spilled));
+    f.Cmd("BeginRecording");
+    f.Cmd("BindTexture", 1, 3, 4);
+    f.Cmd("EndRecording");
+    f.Counts(20, 168, 52);
+    CHECK_FALSE(f.recorder.Snapshot(spilled));
+    REQUIRE(f.recorder.Snapshot(next));
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    CHECK_FALSE(f.recorder.Snapshot(next));
+    const Handle replacement{f.Cmd("EndRecording")};
+    f.Cmd("Initialize", f.kBase);
+    f.Counts(0, 0, 0, 0);
+    REQUIRE(f.recorder.Snapshot(replacement));
+    f.Run("nvnMemoryPoolFinalize", {{f.kPool}});
+    CHECK_FALSE(f.recorder.Snapshot(replacement));
+}
+
+TEST_CASE("Replacing memory mid-recording keeps both segments live until either is overwritten") {
+    Fixture f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 1, 2, 3);
+    f.Cmd("AddCommandMemory", f.kPool, 256, 64);
+    f.Cmd("AddControlMemory", f.kControl + 256, 64);
+    f.Counts(0, 0, 64, 64);
+    f.Cmd("DrawArrays", 4, 5, 6);
+    const Handle split{f.Cmd("EndRecording")};
+    f.Counts(32, 40, 64, 64);
+    const auto snapshot = f.recorder.Snapshot(split);
+    REQUIRE(snapshot);
+    REQUIRE(snapshot->size() == 2);
+    CHECK(std::get<DrawArrays>(snapshot->back()).count == 6);
+    f.Cmd("AddControlMemory", f.kControl + 16, 128);
+    f.Cmd("BeginRecording");
+    CHECK_FALSE(f.recorder.Snapshot(split));
+    f.Cmd("DrawArrays");
+    const Handle next{f.Cmd("EndRecording")};
+    f.Cmd("AddCommandMemory", f.kPool, 0, 512);
+    f.Cmd("AddControlMemory", f.kControl + 512, 128);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    REQUIRE(f.recorder.Snapshot(next));
+    f.Cmd("AddCommandMemory", f.kPool, 296, 64);
+    f.Cmd("Barrier", 1);
+    CHECK_FALSE(f.recorder.Snapshot(next));
+    f.Cmd("EndRecording");
+}
+
+TEST_CASE("One buffer cannot publish a recording overwritten by another buffer") {
+    Fixture f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    const u64 other = f.kBuffer + 0x100;
+    f.Run("nvnCommandBufferInitialize", {{other, f.kBase}});
+    f.Run("nvnCommandBufferAddCommandMemory", {{other, f.kPool, 8, 32}});
+    f.Run("nvnCommandBufferBeginRecording", {{other}});
+    f.Run("nvnCommandBufferDrawArrays", {{other, 1, 2, 3}});
+    const Handle live{f.Run("nvnCommandBufferEndRecording", {{other}})};
+    const auto stale = f.recorder.Invoke("nvnCommandBufferEndRecording", Frame<u64>{{f.kBuffer}});
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error() == Error::InvalidMemory);
+    CHECK_FALSE(f.Cmd("IsRecording"));
+    REQUIRE(f.recorder.Snapshot(live));
+}
+
+TEST_CASE("A callback replacing control memory at Begin does not link an unopened list") {
+    Fixture f;
+    f.Init(32, 16);
+    f.Cmd("SetMemoryCallback", 1);
+    f.respond = [&](Request request) {
+        REQUIRE(request.event == Event::Control);
+        const auto nested = f.recorder.Invoke("nvnCommandBufferFinalize", Frame<u64>{{f.kBuffer}});
+        REQUIRE_FALSE(nested);
+        CHECK(nested.error() == Error::InvalidState);
+        f.Cmd("AddControlMemory", f.kControl, 256);
+    };
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    const Handle handle{f.Cmd("EndRecording")};
+    REQUIRE(f.recorder.Snapshot(handle));
+    f.Counts(32, 56, 32, 256);
+}
+
+TEST_CASE("NVN refill events carry the request minimum, not a reserved capacity") {
+    Fixture f;
+    f.Init(31, 40);
+    f.Cmd("SetMemoryCallback", 99);
+    f.Cmd("SetMemoryCallbackData", 42);
+    f.respond = [&](Request request) {
+        CHECK(request.buffer == f.kBuffer);
+        CHECK(request.callback == 99);
+        CHECK(request.data == 42);
+        if (request.event == Event::Command) {
+            f.Cmd("AddCommandMemory", f.kPool, 512, 32);
+        } else {
+            f.Cmd("AddControlMemory", f.kControl + 256, 256);
+        }
+    };
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    f.Cmd("EndRecording");
+    REQUIRE(f.requests.size() == 2);
+    CHECK(f.requests[0].event == Event::Command);
+    CHECK(f.requests[0].minimum == 0x200);
+    CHECK(f.requests[1].event == Event::Control);
+    CHECK(f.requests[1].minimum == 0x100);
+    f.Counts(32, 40, 32, 256);
+
+    f.respond = {};
+    f.Cmd("BeginRecording");
+    f.Run("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 1, 1024, 0, 513, f.kData}});
+    f.Cmd("EndRecording");
+    REQUIRE(f.requests.size() == 3);
+    CHECK(f.requests.back().minimum == 36 + 516);
+    f.Counts(32, 64, 32, 256);
+}
+
+TEST_CASE("NVN callback switches are independent; unchecked control is accounting only") {
+    Fixture f;
+    f.Init(3, 16);
+    f.Cmd("SetMemoryCallback", 1);
+    f.Cmd("SetCommandMemoryCallbackEnabled", 0);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    f.Cmd("EndRecording");
+    REQUIRE(f.requests.size() == 2);
+    CHECK(f.requests[0].event == Event::Control);
+    CHECK(f.requests[1].event == Event::Control);
+    f.Counts(0, 0, 3, 16);
+    f.Cmd("SetControlMemoryCallbackEnabled", 0);
+    f.Cmd("SetCommandMemoryCallbackEnabled", 1);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays");
+    f.Cmd("EndRecording");
+    REQUIRE(f.requests.size() == 3);
+    CHECK(f.requests.back().event == Event::Command);
+    f.Counts(0, 24, 3, 16);
+    CHECK(f.memory.Read<u64>(f.kControl) == 0);
+}
+
+TEST_CASE("Failed NVN resolution, unsupported adapters and bad guest ranges stop before mutation") {
+    Fixture f;
+    f.Init();
+    const Frame<u64> frame{{f.kBuffer}};
+    const auto bad = [&](std::string_view name, const Frame<u64>& args, Error error) {
+        const auto result = f.recorder.Invoke(name, args);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == error);
+    };
+    bad("nvnNotACommand", frame, Error::UnknownFunction);
+    bad("nvnCommandBufferBindProgram", frame, Error::Unsupported);
+    CHECK(UnimplementedCalls() ==
+          std::vector<UnimplementedCall>{{"nvnCommandBufferBindProgram", 1}, {"nvnNotACommand", 1}});
+    bad("nvnCommandBufferEndRecording", frame, Error::InvalidState);
+    bad("nvnCommandBufferAddCommandMemory", {{f.kBuffer, f.kPool, ~u64{}, 1}}, Error::InvalidMemory);
+    bad("nvnCommandBufferAddControlMemory", {{f.kBuffer, ~u64{}, 1}}, Error::InvalidMemory);
+    f.Cmd("BeginRecording");
+    bad("nvnCommandBufferBeginRecording", frame, Error::InvalidState);
+    bad("nvnCommandBufferCallCommands", {{f.kBuffer, 2, f.kHandles}}, Error::InvalidHandle);
+    bad("nvnCommandBufferCopyCommands", {{f.kBuffer, ~u64{}, f.kHandles}}, Error::InvalidMemory);
+    bad("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 6, 256, 250, 8, f.kData}}, Error::InvalidMemory);
+    bad("nvnCommandBufferUpdateUniformBuffer", {{f.kBuffer, 6, 256, 0, 8, ~u64{}}}, Error::InvalidMemory);
+    f.Counts(0, 16);
+    f.Cmd("Finalize");
+    bad("nvnCommandBufferBeginRecording", frame, Error::InvalidObject);
+}
+
+} // namespace
+} // namespace lichii::gpu::nvn

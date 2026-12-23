@@ -1,0 +1,138 @@
+#pragma once
+
+#include <expected>
+#include <functional>
+#include <map>
+#include <variant>
+#include <vector>
+
+#include "gpu/nvn/api/abi.hpp"
+#include "gpu/nvn/objects/objects.hpp"
+
+namespace lichii::gpu::nvn {
+
+enum class Handle : u64 {};
+
+struct DrawArrays {
+    i32 primitive, first, count;
+};
+struct DrawElementsBaseVertex {
+    i32 primitive, index_type, count, base_vertex;
+    u64 index_buffer;
+};
+struct DispatchCompute {
+    i32 x, y, z;
+};
+struct Barrier {
+    i32 bits;
+};
+struct ClearDepthStencil {
+    f32 depth;
+    bool depth_mask;
+    i32 stencil, stencil_mask;
+};
+struct BindTexture {
+    i32 stage, slot;
+    u64 handle;
+};
+struct BindBuffer {
+    i32 stage, index;
+    u64 address, size;
+    bool storage;
+};
+struct UpdateUniform {
+    u64 destination;
+    std::vector<std::byte> data;
+};
+struct Call {
+    Handle target;
+};
+using Command = std::variant<DrawArrays, DrawElementsBaseVertex, DispatchCompute, Barrier, ClearDepthStencil,
+                             BindTexture, BindBuffer, UpdateUniform, Call>;
+
+enum class Error {
+    UnknownFunction,
+    Unsupported,
+    ShortStack,
+    InvalidMemory,
+    InvalidObject,
+    InvalidState,
+    InvalidHandle
+};
+using Result = std::expected<u64, Error>;
+
+enum class Event { Command, Control };
+struct Request {
+    u64 callback, buffer, data;
+    Event event;
+    u64 minimum;
+};
+using Refill = std::function<void(Request)>;
+
+class Recorder {
+public:
+    explicit Recorder(Memory memory, Refill refill = {})
+        : memory_{memory}, pools_{memory}, refill_{std::move(refill)} {}
+
+    template <class Word>
+    [[nodiscard]] Result Invoke(std::string_view name, const Frame<Word>& frame);
+    [[nodiscard]] std::expected<std::vector<Command>, Error> Snapshot(Handle handle) const;
+    [[nodiscard]] const Pool* FindPool(u64 address) const { return pools_.Find(address); }
+
+private:
+    struct Window {
+        GuestRange range{};
+        u64 used{};
+        bool callback{true};
+
+        u64 Free() const { return used < range.size ? range.size - used : 0; }
+    };
+    struct GuestRecord {
+        Function function;
+        GuestRange bytes;
+    };
+    struct Recording {
+        std::vector<std::variant<GuestRecord, Command>> records;
+        std::vector<GuestRange> commands, controls;
+    };
+    struct Open {
+        Recording list;
+        bool started{}, pending{}, block{}, spilled{}, overwritten{};
+    };
+    struct Buffer {
+        u64 address, id;
+        PoolId pool{};
+        Window command{}, control{};
+        u64 callback{}, data{};
+        std::optional<Open> open{};
+    };
+    struct Reservation {
+        u64 end;
+        Handle handle;
+    };
+
+    template <class Binding>
+    Result Execute(const Binding& args);
+    Result AddCommand(Buffer& buffer, u64 pool, i64 offset, u64 size);
+    Result AddControl(Buffer& buffer, GuestRange range);
+    bool Release(Handle handle);
+    void Retire(GuestRange range);
+    void Charge(Window& window, std::vector<GuestRange>& ranges, u64 bytes);
+    void Ask(Buffer& buffer, Event event, u64 minimum);
+    void Control(Buffer& buffer, u64 bytes, u64 need = 0);
+    void Flush(Buffer& buffer);
+    Result Append(Buffer& buffer, Command command, bool copy = false);
+    Result End(Buffer& buffer);
+    Result Lists(Buffer& buffer, u64 address, i32 count, bool copy);
+
+    Memory memory_;
+    Pools pools_;
+    Refill refill_;
+    u64 next_id_{1}, next_handle_{1};
+    std::unordered_map<u64, Buffer> buffers_;
+    std::unordered_map<Handle, Recording> lists_;
+    std::map<u64, Reservation> occupied_;
+    std::optional<u64> refilling_;
+};
+
+} // namespace lichii::gpu::nvn

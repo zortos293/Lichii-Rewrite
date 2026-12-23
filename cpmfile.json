@@ -10,6 +10,21 @@
     "version": "v3.4.0",
     "hash": "c227fc8147c9459b29ad24002aaf6ab2c42fac22ea04c1c52b283a0172581ccd4527b33c1931e0ef0d1db6b6a53f9e9882c6d4231c7f3494cf070d0220741aa5"
   },
+  "picosha2": {
+    "repo": "okdshin/PicoSHA2",
+    "version": "v1.0.1",
+    "hash": "e6315f9f3a00197dcdd1cf459d956048e5c15f40d158537a061181d43e02ee46b979b650a05e748f61b85149f32f77625dacb869402dc243bdca71c5d2a0cc6d"
+  },
+  "zstd": {
+    "url": "https://github.com/facebook/zstd/archive/refs/tags/v1.5.7.tar.gz",
+    "version": "v1.5.7",
+    "hash": "26e441267305f6e58080460f96ab98645219a90d290a533410b1b0b1d2f870721c95f8384e342ee647c5e968385a5b7e30c2d04340c37f59b3e6d86762c3260c",
+    "source_subdir": "build/cmake",
+    "options": [
+      "ZSTD_BUILD_SHARED OFF", "ZSTD_BUILD_PROGRAMS OFF", "ZSTD_BUILD_TESTS OFF",
+      "ZSTD_BUILD_DICTBUILDER OFF", "ZSTD_LEGACY_SUPPORT OFF", "ZSTD_MULTITHREAD_SUPPORT OFF"
+    ]
+  },
   "catch2": {
     "repo": "catchorg/Catch2",
     "version": "v3.13.0",
@@ -29,6 +44,17 @@
       "cmake/scarletnx/dispatch.patch",
       "cmake/scarletnx/library-only.patch"
     ]
+  },
+  "Vulkan-Headers": {
+    "repo": "KhronosGroup/Vulkan-Headers",
+    "version": "vulkan-sdk-1.4.370.0",
+    "hash": "9240ff52138e910394de1d27093ed8a412decb5b5bbd3160d01a7e2a33bf3096b59ffadab86734d2a97b0bff86eb41b06ada0e23f4f88d36fcc4eb0d56cc2ed2"
+  },
+  "volk": {
+    "repo": "zeux/volk",
+    "version": "vulkan-sdk-1.4.370.0",
+    "hash": "20c6e48fcda79f2268594985812c50e0d0ca40e4eda67ed0fc140ecd846a49a6240cb9a9f0591d70e562d940151611738c92ac327e8b94e2a2aebb35d0534061",
+    "options": ["VOLK_PULL_IN_VULKAN OFF"]
   },
   "SPIRV-Headers": {
     "repo": "KhronosGroup/SPIRV-Headers",
