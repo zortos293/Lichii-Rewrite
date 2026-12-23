@@ -689,12 +689,12 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferBindMultisampleState{}, a64::CommandBufferBindMultisampleState{});
     route(a32::CommandBufferBindPolygonState{}, a64::CommandBufferBindPolygonState{});
     route(a32::CommandBufferBindDepthStencilState{}, a64::CommandBufferBindDepthStencilState{});
+    route(a32::CommandBufferSetPointSize{}, a64::CommandBufferSetPointSize{});
+    route(a32::CommandBufferSetLineWidth{}, a64::CommandBufferSetLineWidth{});
     route(a32::CommandBufferBindVertexAttribState{}, a64::CommandBufferBindVertexAttribState{});
     route(a32::CommandBufferBindVertexStreamState{}, a64::CommandBufferBindVertexStreamState{});
     route(a32::CommandBufferBindVertexBuffer{}, a64::CommandBufferBindVertexBuffer{});
     route(a32::CommandBufferBindVertexBuffers{}, a64::CommandBufferBindVertexBuffers{});
-    route(a32::CommandBufferSetPointSize{}, a64::CommandBufferSetPointSize{});
-    route(a32::CommandBufferSetLineWidth{}, a64::CommandBufferSetLineWidth{});
     route(a32::CommandBufferDrawTexture{}, a64::CommandBufferDrawTexture{});
     route(a32::CommandBufferDrawArrays{}, a64::CommandBufferDrawArrays{});
     route(a32::CommandBufferDrawElements{}, a64::CommandBufferDrawElements{});

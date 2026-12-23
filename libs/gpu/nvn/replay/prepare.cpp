@@ -421,6 +421,16 @@ struct Builder {
         return {};
     }
 
+    Status Record(const SetPointSize& point) {
+        queue.raster.point_size = point.size;
+        return {};
+    }
+
+    Status Record(const SetLineWidth& line) {
+        queue.raster.line_width = line.width;
+        return {};
+    }
+
     Status Record(const BindAttributes& bind) {
         queue.attributes = bind.attributes;
         return {};
@@ -447,16 +457,6 @@ struct Builder {
                 buffer = std::move(*pin);
             }
         }
-        return {};
-    }
-
-    Status Record(const SetPointSize& point) {
-        queue.raster.point_size = point.size;
-        return {};
-    }
-
-    Status Record(const SetLineWidth& line) {
-        queue.raster.line_width = line.width;
         return {};
     }
 
