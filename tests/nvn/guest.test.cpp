@@ -1,30 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Amberlith contributors
-#include <algorithm>
-#include <bit>
-#include <deque>
-#include <fstream>
+#include "gpu/nvn/guest/machine.test.hpp"
 
-#include <catch2/catch_test_macros.hpp>
+#include <deque>
 
 #include "base/unimplemented.hpp"
-#include "cpu/core/process.hpp"
-#include "gpu/nvn/api/bindings.hpp"
-#include "gpu/nvn/guest/guest.hpp"
 #include "gpu/nvn/recorder/return.hpp"
-#include "os/kernel/memory/memory.hpp"
 
 namespace lichii::gpu::nvn::test {
 
-using P = os::MemoryPermission;
-using T = os::MemoryType;
-constexpr u64 kCaller = 0x10000, kCode = 0x20000, kData = 0x30000, kStack = 0x60000;
-constexpr u64 kDevice = kData, kBuilder = kData + 0x4000, kName = kData + 0x5000;
-constexpr u64 kQueue = kData + 0x8000, kCommand = kData + 0xc000, kSync = kData + 0xd000;
-
-constexpr u64 kGpu = 0x100000000, kUpload = kData + 0x20000;
-
 struct Trace final : Renderer, Mappings {
+    explicit Trace(os::memory::Arena* memory) : arena{memory} {}
     os::memory::Arena* arena{};
     bool keep_pins{true};
     u64 pool_spacing{};
@@ -35,13 +21,37 @@ struct Trace final : Renderer, Mappings {
     std::deque<Submission> issued;
     std::vector<Submission> completed;
     std::vector<f32> depths;
+    struct Color {
+        BufferRange target;
+        Viewport viewport;
+        std::array<f32, 4> rgba;
+    };
+    std::vector<Color> colors;
+    std::vector<ImageRegion> reads;
     u32 barriers{}, waits{}, signals{};
 
+    Renderer& Get() { return *this; }
+    std::optional<Submission> NextCompletion() {
+        if (issued.empty()) {
+            return {};
+        }
+        completed.push_back(issued.front());
+        issued.pop_front();
+        return completed.back();
+    }
     void Submit(Submission submission) override { issued.push_back(submission); }
     void Barrier(Submission, BarrierKind) override { ++barriers; }
     void Wait(Submission, SyncpointId, u64) override { ++waits; }
     void Signal(Submission, SyncpointId, u64) override { ++signals; }
     void Clear(const DrawState& state, const ClearCall& call) override {
+        if (const auto* color = std::get_if<gpu::ClearColor>(&call.value)) {
+            REQUIRE(state.colors.size() == 1);
+            REQUIRE(state.colors.front());
+            REQUIRE(state.viewports.size() == 1);
+            colors.push_back({state.colors.front()->image.storage, state.viewports.front(),
+                              std::get<std::array<f32, 4>>(color->value)});
+            return;
+        }
         if (state.depth && state.depth->format == Format::D32Float) {
             depths.push_back(std::get<gpu::ClearDepthStencil>(call.value).depth.value());
         }
@@ -50,11 +60,21 @@ struct Trace final : Renderer, Mappings {
     void LandWrites(GuestRange) override { FAIL(); }
     void WillRead(GuestRange) override { FAIL(); }
     void Unmap(GuestRange) override { FAIL(); }
-    void Draw(const DrawState&, const DrawCall&) override { FAIL(); }
+    std::vector<std::pair<BufferRange, Viewport>> draws;
+    void Draw(const DrawState& state, const DrawCall&) override {
+        REQUIRE(state.colors.size() == 1);
+        REQUIRE(state.colors.front());
+        REQUIRE(state.viewports.size() == 1);
+        draws.emplace_back(state.colors[0]->image.storage, state.viewports[0]);
+    }
     void Dispatch(const DispatchState&) override { FAIL(); }
     void Copy(const CopyCall& call) override {
-        const auto source = std::get<BufferRange>(call.source);
         copies.push_back(std::get<BufferRange>(call.destination));
+        if (const auto* image = std::get_if<ImageRegion>(&call.source)) {
+            reads.push_back(*image);
+            return;
+        }
+        const auto source = std::get<BufferRange>(call.source);
         CHECK(source.pool == PoolId{99});
         CHECK(source.size == 4);
         CHECK(arena->Read<u32>(kUpload) == 0x12345678);
@@ -92,155 +112,7 @@ struct Trace final : Renderer, Mappings {
     }
 };
 
-struct Machine final : cpu::Host, Memory::Mapping {
-    std::unique_ptr<os::memory::Arena> arena = os::memory::Arena::Create(32, {.direct_cpu = true});
-    std::optional<os::memory::Pins> pins;
-    Trace trace;
-    Guest guest{kCode, 8, {0, {}, this}, trace, trace};
-    Inputs inputs{};
-    std::unique_ptr<cpu::RecompiledProcess> process;
-    std::unique_ptr<cpu::Thread> thread;
-    std::vector<Function> calls;
-    std::optional<Error> error;
-    std::optional<Wait> wait;
-    std::optional<cpu::Exception> fault;
-    bool returned{};
-
-    std::span<std::byte> Pin(GuestRange range, bool writable) override {
-        auto* data = pins->Access(range.address, range.size, writable ? P::ReadWrite : P::Read);
-        return data ? std::as_writable_bytes(std::span{data, range.size}) : std::span<std::byte>{};
-    }
-
-    cpu::Next Svc(cpu::Registers& regs, u32 svc) noexcept override {
-        const auto fn = guest.Trap(regs.pc, svc);
-        if (!fn) {
-            returned = svc == 0 && regs.pc == kCaller + 8;
-            return cpu::Next::Exit;
-        }
-        calls.push_back(*fn);
-        pins.emplace(*arena);
-        Frame<u64> frame{};
-        std::copy_n(regs.x.begin(), 8, frame.core.begin());
-        for (std::size_t i = 0; i < frame.fp.size(); ++i) {
-            frame.fp[i] = std::bit_cast<f32>(static_cast<u32>(regs.v[i].low));
-        }
-        const auto result = guest.Invoke(*fn, frame, inputs);
-        pins.reset();
-        if (!result) {
-            error = result.error();
-            return cpu::Next::Exit;
-        }
-        if (*result) {
-            wait = **result;
-            return cpu::Next::Exit;
-        }
-        regs.x[0] = frame.core[0];
-        return cpu::Next::Resume;
-    }
-    cpu::Next Raise(cpu::Registers&, const cpu::Exception& exception) noexcept override {
-        fault = exception;
-        return cpu::Next::Exit;
-    }
-    cpu::Next Poll(cpu::Registers&) noexcept override { return cpu::Next::Resume; }
-    u64 Ticks() noexcept override { return 0; }
-
-    void Start(std::optional<cpu::CodeImage> extra = {}) {
-        REQUIRE(arena);
-        REQUIRE(arena->CpuBase());
-        trace.arena = arena.get();
-        const std::array<u32, 2> caller{0xd63f0200, 0xd4000001};
-        const auto code = [&](u64 address, std::span<const u32> words) {
-            REQUIRE(arena
-                        ->Map(address, 0x10000, T::Code, P::ReadExecute,
-                              {reinterpret_cast<const u8*>(words.data()), words.size_bytes()})
-                        .Ok());
-        };
-        code(kCaller, caller);
-        code(kCode, Guest::Code());
-        REQUIRE(arena->Map(kData, 0x30000, T::Normal, P::ReadWrite).Ok());
-        std::vector<cpu::CodeImage> images{{kCaller, 4096, {}}, {kCode, 8192, {}}};
-        if (extra) {
-            images.push_back(*extra);
-        }
-        auto result = cpu::RecompiledProcess::Create(
-            {cpu::Model::CortexA57, cpu::Isa::A64, {arena->CpuBase(), 32}, images});
-        REQUIRE(result);
-        process = std::move(*result);
-        thread = process->NewThread(*this);
-    }
-
-    void Drain() {
-        REQUIRE(guest.Pump());
-        while (!trace.issued.empty()) {
-            const auto submission = trace.issued.front();
-            REQUIRE(guest.Complete(submission));
-            trace.completed.push_back(submission);
-            trace.issued.pop_front();
-            REQUIRE(guest.Pump());
-        }
-    }
-
-    u64 Run(u64 address, std::array<u64, 8> args, f32 depth = 0) {
-        cpu::Registers regs{};
-        regs.pc = kCaller;
-        regs.sp = kStack;
-        regs.x[16] = address;
-        std::ranges::copy(args, regs.x.begin());
-        regs.v[0].low = std::bit_cast<u32>(depth);
-        return RunRegisters(regs);
-    }
-
-    u64 RunRegisters(cpu::Registers& regs) {
-        returned = false;
-        error.reset();
-        thread->Run(regs);
-        if (wait) {
-            Drain();
-            Frame<u64> frame{{regs.x[0]}};
-            REQUIRE(guest.Resume(*wait, frame, false));
-            regs.x[0] = frame.core[0];
-            wait.reset();
-            thread->Run(regs);
-        }
-        if (fault) {
-            FAIL("guest exception " << static_cast<int>(fault->kind) << " at " << std::hex << fault->address
-                                    << ", pc " << regs.pc);
-        }
-        REQUIRE((returned || error));
-        return regs.x[0];
-    }
-
-    u64 Lookup(std::string_view name, u64 get = 0) {
-        std::ranges::copy(name, arena->Base() + kName);
-        arena->Base()[kName + name.size()] = 0;
-        const auto address = get ? Run(get, {0, kName}) : Run(guest.Bootstrap(), {kName});
-        REQUIRE_FALSE(error);
-        return address;
-    }
-
-    u64 Call(std::string_view name, std::array<u64, 8> args, f32 depth = 0) {
-        const auto result = Run(Lookup(name), args, depth);
-        REQUIRE_FALSE(error);
-        return result;
-    }
-
-    std::optional<Pinned<ImageView>> Image(u64 address) {
-        pins.emplace(*arena);
-        const auto result = guest.Image(address);
-        pins.reset();
-        return result;
-    }
-
-    void Initialize(u64 queue = kQueue, u64 command = kCommand) {
-        Call("nvnDeviceBuilderSetDefaults", {kBuilder});
-        Call("nvnDeviceBuilderSetFlags", {kBuilder, 0});
-        REQUIRE(Call("nvnDeviceInitialize", {kDevice, kBuilder}) == 1);
-        Call("nvnQueueBuilderSetDevice", {kBuilder, kDevice});
-        Call("nvnQueueBuilderSetDefaults", {kBuilder});
-        REQUIRE(Call("nvnQueueInitialize", {queue, kBuilder}) == 1);
-        REQUIRE(Call("nvnCommandBufferInitialize", {command, kDevice}) == 1);
-    }
-};
+using Machine = GuestMachine<Trace>;
 
 TEST_CASE("A64 guest resolves, records, waits for completion and retires a queue") {
     Machine m;
@@ -721,57 +593,142 @@ TEST_CASE("A64 textures retain exact mapped ranges independently of builder, poo
     }
 }
 
-TEST_CASE("Amberlith's compiled BringUp creates a pinned target before the first clear", "[.amberlith]") {
-    constexpr u64 image = 0x400000, heap = 0x100000;
-    constexpr u64 table_page = image + 0x186b000, table = table_page + 0x988;
-    constexpr u64 device = image + 0x186ca08, target = image + 0x1871da8;
-    constexpr u64 bootstrap = 0x1841c0, load = 0x185410, allocate = 0x1da960;
-    constexpr u64 bring_up = 0xeeff4, after_control = 0xef38c, clear_and_read = 0xe43e0;
-    std::ifstream file("amberlith.nro", std::ios::binary);
-    std::vector<u8> code(0x3a2000);
-    REQUIRE(file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(code.size())));
+TEST_CASE("A64 image routes refuse inaccessible, stale and unsupported arguments before recording") {
     Machine m;
-    REQUIRE(m.arena);
-    m.trace.pool_spacing = 0x10000;
-    const auto redirect = [&](u64 site, u64 destination) {
-        const u32 branch = 0x14000000 | static_cast<u32>(((destination - (image + site)) >> 2) & 0x3ffffff);
-        std::memcpy(code.data() + site, &branch, sizeof(branch));
-    };
-    redirect(bootstrap, m.guest.Bootstrap());
-    redirect(after_control, kCaller + 4);
-    constexpr std::array<u32, 3> bump_allocator{0xaa1a03e0, 0x8b01035a, 0xd65f03c0};
-    std::memcpy(code.data() + allocate, bump_allocator.data(), sizeof(bump_allocator));
-    REQUIRE(m.arena->Map(image, 0x400000, T::Code, P::ReadExecute, code).Ok());
-    REQUIRE(m.arena->Map(image + 0x1860000, 0x20000, T::Normal, P::ReadWrite).Ok());
-    REQUIRE(m.arena->Map(image + 0x2870000, 0x10000, T::Normal, P::ReadWrite).Ok());
-    REQUIRE(m.arena->Map(heap, 0x20000, T::Normal, P::ReadWrite).Ok());
-    m.Start(cpu::CodeImage{image, 0x1fd000, {}});
-    REQUIRE(m.Run(image + load, {table, kName, 64}) == 1);
-    REQUIRE_FALSE(m.error);
-    m.Call("nvnDeviceBuilderSetDefaults", {kBuilder});
-    REQUIRE(m.Call("nvnDeviceInitialize", {device, kBuilder}) == 1);
-    m.calls.clear();
-    cpu::Registers regs{};
-    regs.pc = image + bring_up;
-    regs.sp = kStack - 0x1000;
-    regs.x[26] = heap;
-    regs.x[27] = table_page;
-    m.RunRegisters(regs);
-    REQUIRE_FALSE(m.error);
-    CHECK(regs.x[26] == heap + 0x1a000);
-    CHECK(std::ranges::count(m.calls, Function::MemoryPoolInitialize) == 3);
-    REQUIRE_FALSE(m.calls.empty());
-    CHECK(m.calls.back() == Function::CommandBufferAddControlMemory);
-    const auto view = m.Image(target);
-    REQUIRE(view);
-    CHECK(view->value ==
-          ImageView{{PoolId{3}, 0, 16384, 1}, Format::Rgba8Unorm, {64, 64}, BlockLinear{3, 0}});
-    CHECK(m.Call("nvnTextureGetTextureAddress", {target}) == kGpu + 0x20000);
-    m.calls.clear();
-    m.Run(image + clear_and_read, {image + 0x33da40, kName});
+    CreateTargets(m);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    const auto set = m.Lookup("nvnCommandBufferSetRenderTargets");
+    m.Run(set, {kCommand, 1, kStack - 4});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(set, {kCommand, 2, kBuilder});
     CHECK(m.error == Error::Unsupported);
-    CHECK(m.calls == std::vector{Function::MemoryPoolMap, Function::CommandBufferBeginRecording,
-                                 Function::CommandBufferSetRenderTargets});
+    m.Run(set, {kCommand, 1, kBuilder, kBuilder});
+    CHECK(m.error == Error::Unsupported);
+    m.Run(m.Lookup("nvnCommandBufferClearColor"), {kCommand, 0, kStack - 12, 15});
+    CHECK(m.error == Error::InvalidMemory);
+    m.Run(m.Lookup("nvnCommandBufferClearColor"), {kCommand, 0, kBuilder, 7});
+    CHECK(m.error == Error::Unsupported);
+    const auto copy = m.Lookup("nvnCommandBufferCopyTextureToBuffer");
+    m.Run(copy, {kCommand, kFirst, 0, kStack - 20, kGpu});
+    CHECK(m.error == Error::InvalidMemory);
+    const std::array<i32, 6> outside{1, 0, 0, 8, 6, 1};
+    std::memcpy(m.arena->Base() + kBuilder, outside.data(), sizeof(outside));
+    m.Run(copy, {kCommand, kFirst, 0, kBuilder, kGpu});
+    CHECK(m.error == Error::Unsupported);
+    m.Call("nvnTextureFinalize", {kFirst});
+    std::memcpy(m.arena->Base() + kBuilder, &kFirst, sizeof(kFirst));
+    m.Run(set, {kCommand, 1, kBuilder});
+    CHECK(m.error == Error::InvalidObject);
+    m.Run(copy, {kCommand, kFirst, 0, kBuilder, kGpu});
+    CHECK(m.error == Error::InvalidObject);
+    CHECK(m.Call("nvnCommandBufferGetCommandMemoryUsed", {kCommand}) == 0);
+}
+
+TEST_CASE("Recorded draw state persists per queue and a rejected list cannot replace it") {
+    Machine m;
+    CreateTargets(m);
+    m.inputs.graphics = Pipeline{{ProgramKey{1}, {}}};
+    const auto submit = m.Lookup("nvnQueueSubmitCommands");
+    const auto send = [&] {
+        const auto handle = m.Call("nvnCommandBufferEndRecording", {kCommand});
+        std::memcpy(m.arena->Base() + kBuilder, &handle, sizeof(handle));
+        m.Run(submit, {kQueue, 1, kBuilder});
+    };
+    const auto bind = [&](u64 target, u64 width) {
+        std::memcpy(m.arena->Base() + kBuilder, &target, sizeof(target));
+        m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder});
+        m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, width, 6});
+    };
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferSetScissor", {kCommand, 1, 2, 3, 4});
+    bind(kFirst, 8);
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    bind(kSecond, 7);
+    send();
+    REQUIRE_FALSE(m.error);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    bind(kFirst, 5);
+    constexpr std::array<i32, 6> region{0, 0, 0, 8, 6, 1};
+    std::memcpy(m.arena->Base() + kBuilder, region.data(), sizeof(region));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 65532});
+    send();
+    REQUIRE(m.error == Error::Unsupported);
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    send();
+    REQUIRE_FALSE(m.error);
+    m.Drain();
+    REQUIRE(m.trace.draws.size() == 2);
+    CHECK(m.trace.draws[0].first.offset == 0);
+    CHECK(m.trace.draws[0].second.width == 8);
+    CHECK(m.trace.draws[1].first.offset == 4096);
+    CHECK(m.trace.draws[1].second.width == 7);
+    REQUIRE(m.trace.draws[1].second.scissor);
+    CHECK(m.trace.draws[1].second.scissor->y == 2);
+    CHECK(m.trace.copies.empty());
+    CHECK(m.trace.signals == 2);
+}
+
+TEST_CASE("A64 target, rectangle and copy records retain distinct snapshots through completion") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    RecordColors(m);
+    REQUIRE_FALSE(m.guest.Storage().Buffer(kGpu, 4));
+    CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+    SECTION("A stale execution range cannot issue a clear or signal") {
+        m.trace.unavailable = true;
+        CHECK(m.guest.Pump() == std::unexpected(Error::InvalidMemory));
+        CHECK(m.trace.colors.empty());
+        CHECK(m.trace.copies.empty());
+        CHECK(m.trace.signals == 0);
+        CHECK(m.trace.issued.empty());
+    }
+    SECTION("Changes after recording affect only generation, not selected images or rectangles") {
+        m.trace.generation = 9;
+        REQUIRE(m.guest.Pump() == 1);
+        const auto& colors = m.trace.colors;
+        REQUIRE(colors.size() == 3);
+        CHECK(colors[0].target.offset == 0);
+        CHECK(colors[0].target.generation == 9);
+        CHECK(colors[0].viewport.width == 8);
+        REQUIRE(colors[0].viewport.scissor);
+        CHECK(colors[0].viewport.scissor->width == 8);
+        CHECK(colors[0].rgba == std::array<f32, 4>{1, 0, 0, 1});
+        CHECK(colors[1].target == colors[0].target);
+        REQUIRE(colors[1].viewport.scissor);
+        CHECK(colors[1].viewport.scissor->width == 3);
+        CHECK(colors[1].rgba == std::array<f32, 4>{0, 1, 0, 1});
+        CHECK(colors[2].target.offset == 4096);
+        CHECK(colors[2].viewport.width == 5);
+        CHECK(colors[2].rgba == std::array<f32, 4>{0, 0, 1, 1});
+        REQUIRE(m.trace.reads.size() == 2);
+        CHECK(m.trace.reads[0].image.storage == colors[0].target);
+        CHECK(m.trace.reads[1].image.storage == colors[2].target);
+        CHECK(m.trace.copies == std::vector<BufferRange>{{PoolId{2}, 128, 96, 9}, {PoolId{2}, 256, 24, 9}});
+        CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+        CHECK_FALSE(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+        m.Drain();
+        CHECK(m.arena->Unmap(kReadStorage, 0x10000).Ok());
+        CHECK_FALSE(m.arena->Unmap(kStorage, 0x10000).Ok());
+        m.Call("nvnQueueFinalize", {kQueue});
+        CHECK(m.arena->Unmap(kStorage, 0x10000).Ok());
+    }
+}
+
+TEST_CASE("Amberlith's compiled BringUp creates a pinned target before the first clear", "[.amberlith]") {
+    Machine m;
+    m.trace.pool_spacing = 0x10000;
+    BringUp(m);
+    REQUIRE(m.Image(0x400000 + 0x1871da8)->value.storage.generation == 1);
+    const auto pixels = ClearAndRead(m, 0x33da40);
+    CHECK(m.arena->Read<u32>(pixels) == 0xa5a5a5a5);
+    CHECK(m.trace.completed.size() == 1);
+    CHECK(m.trace.barriers == 1);
+    REQUIRE(m.trace.colors.size() == 1);
+    CHECK(m.trace.colors[0].rgba == std::array<f32, 4>{1, 0, 0, 1});
+    REQUIRE(m.trace.reads.size() == 1);
+    CHECK(m.trace.reads[0].image.storage == m.trace.colors[0].target);
+    CHECK(m.trace.copies == std::vector{BufferRange{PoolId{2}, 0, 16384, 1}});
 }
 
 TEST_CASE("Amberlith's compiled NvnLoadProcs and Finish reach guest NVN", "[.amberlith]") {

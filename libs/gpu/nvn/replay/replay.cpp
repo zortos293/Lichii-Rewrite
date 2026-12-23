@@ -27,42 +27,48 @@ void Execute(detail::Batch& batch, Renderer& renderer, Resources& resources) {
             resources.Written(std::get<BufferRange>(values[index].resource));
         }
     };
-    const auto state = [&] {
-        DrawState draw{.submission = submission, .depth = batch.depth};
+    const auto state = [&](detail::Rendering& snapshot) {
+        DrawState draw{.submission = submission, .depth = snapshot.depth};
         if (draw.depth) {
             refresh(draw.depth->storage);
+        }
+        if (snapshot.color) {
+            refresh(snapshot.color->image.storage);
+            draw.colors = {&snapshot.color, 1};
+        }
+        if (snapshot.viewport) {
+            draw.viewports = {&*snapshot.viewport, 1};
         }
         return draw;
     };
     for (auto& command : batch.commands) {
         if (auto* draw = std::get_if<detail::Draw>(&command)) {
-            auto current = state();
-            if (batch.color) {
-                refresh(batch.color->image.storage);
-                current.colors = {&batch.color, 1};
-            }
-            if (batch.viewport) {
-                current.viewports = {&*batch.viewport, 1};
-            }
+            auto current = state(draw->state);
             current.bindings = bindings(batch.graphics, draw->bindings);
             current.indices = draw->indices;
             if (current.indices) {
                 refresh(current.indices->buffer);
             }
             renderer.Draw(current, draw->call);
-            if (batch.color && batch.color->write_mask) {
-                resources.Written(batch.color->image.storage);
+            if (draw->state.color && draw->state.color->write_mask) {
+                resources.Written(draw->state.color->image.storage);
             }
             written(batch.graphics, draw->bindings);
         } else if (auto* dispatch = std::get_if<detail::Dispatch>(&command)) {
             renderer.Dispatch({submission, bindings(batch.compute, dispatch->bindings), dispatch->groups});
             written(batch.compute, dispatch->bindings);
-        } else if (const auto* clear = std::get_if<gpu::ClearDepthStencil>(&command)) {
-            const auto current = state();
-            renderer.Clear(current, {*clear});
-            resources.Written(current.depth->storage);
-        } else if (auto* copy = std::get_if<detail::Upload>(&command)) {
-            refresh(copy->source);
+        } else if (auto* clear = std::get_if<detail::Clear>(&command)) {
+            const auto current = state(clear->state);
+            renderer.Clear(current, clear->call);
+            resources.Written(std::holds_alternative<gpu::ClearColor>(clear->call.value)
+                                  ? clear->state.color->image.storage
+                                  : current.depth->storage);
+        } else if (auto* copy = std::get_if<detail::Copy>(&command)) {
+            if (auto* buffer = std::get_if<BufferRange>(&copy->source)) {
+                refresh(*buffer);
+            } else {
+                refresh(std::get<ImageRegion>(copy->source).image.storage);
+            }
             refresh(copy->destination);
             renderer.Copy({submission, copy->source, copy->destination});
             resources.Written(copy->destination);
@@ -78,7 +84,7 @@ struct Replay::Queue {
     SyncpointId point;
     u64 promised{}, finished{};
     bool closed{};
-    detail::Slots slots;
+    detail::QueueState state;
     std::deque<detail::Batch> pending, issued;
 };
 
@@ -106,7 +112,7 @@ bool Replay::Close(QueueId queue) {
             }
         }
     }
-    it->second.slots.clear();
+    it->second.state = {};
     it->second.closed = true;
     return true;
 }
@@ -130,13 +136,13 @@ std::expected<Submission, ReplayError> Replay::Submit(QueueId queue, const Recor
         }
     }
     const Submission submission{queue, SubmissionId{stream.promised + 1}};
-    auto slots = stream.slots;
-    auto batch = detail::Prepare(submission, recorder, handles, inputs, resources_, slots);
+    auto state = stream.state;
+    auto batch = detail::Prepare(submission, recorder, handles, inputs, resources_, state);
     if (!batch) {
         return std::unexpected(batch.error());
     }
     stream.pending.push_back(std::move(*batch));
-    stream.slots = std::move(slots);
+    stream.state = std::move(state);
     ++stream.promised;
     return submission;
 }

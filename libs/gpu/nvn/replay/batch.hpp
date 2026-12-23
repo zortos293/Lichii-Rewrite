@@ -5,12 +5,28 @@
 namespace lichii::gpu::nvn::detail {
 
 using Lease = std::shared_ptr<const void>;
-using Slots = std::map<Slot, Pinned<std::variant<BufferRange, SampledImage>>>;
+struct QueueState {
+    std::map<Slot, Pinned<std::variant<BufferRange, SampledImage>>> slots;
+    std::optional<Pinned<ImageView>> color;
+    std::optional<Viewport> viewport;
+};
+
+struct Rendering {
+    std::optional<ImageView> depth;
+    std::optional<ColorTarget> color;
+    std::optional<Viewport> viewport;
+};
 
 struct Draw {
     DrawCall call;
     std::optional<IndexBuffer> indices;
     std::vector<Binding> bindings;
+    Rendering state;
+};
+
+struct Clear {
+    ClearCall call;
+    Rendering state;
 };
 
 struct Dispatch {
@@ -18,8 +34,9 @@ struct Dispatch {
     std::vector<Binding> bindings;
 };
 
-struct Upload {
-    BufferRange source, destination;
+struct Copy {
+    std::variant<BufferRange, ImageRegion> source;
+    BufferRange destination;
 };
 
 struct Shaders {
@@ -33,15 +50,12 @@ struct Batch {
     Submission submission;
     std::vector<Submission> waits;
     Shaders graphics, compute;
-    std::optional<ImageView> depth;
-    std::optional<ColorTarget> color;
-    std::optional<Viewport> viewport;
-    std::vector<std::variant<Draw, Dispatch, gpu::ClearDepthStencil, Upload, BarrierKind>> commands;
+    std::vector<std::variant<Draw, Dispatch, Clear, Copy, BarrierKind>> commands;
     std::vector<Lease> leases;
 };
 
 [[nodiscard]] std::expected<Batch, ReplayError> Prepare(Submission submission, const Recorder& recorder,
                                                         std::span<const Handle> handles, const Inputs& inputs,
-                                                        Resources& resources, Slots& slots);
+                                                        Resources& resources, QueueState& queue);
 
 } // namespace lichii::gpu::nvn::detail

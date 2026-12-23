@@ -3,6 +3,7 @@
 #include "gpu/vk/device/check.hpp"
 #include "gpu/vk/renderer/target.hpp"
 
+#include <algorithm>
 #include <limits>
 
 namespace lichii::gpu::vk {
@@ -173,6 +174,38 @@ void VulkanRenderer::Begin() {
 
 void VulkanRenderer::Clear(const DrawState& state, const ClearCall& call) {
     Run([&] {
+        if (const auto* color = std::get_if<ClearColor>(&call.value)) {
+            const auto* rgba = std::get_if<std::array<f32, 4>>(&color->value);
+            if (!rgba || color->target || color->mask != 0xf || state.colors.size() != 1 ||
+                !state.colors[0] || state.colors[0]->image.format != Format::Rgba8Unorm) {
+                throw Error{"RGBA8 slot zero clear", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            const auto& image = state.colors[0]->image;
+            const auto [width, height, depth] = image.extent;
+            const auto& limits = Caps().properties.limits;
+            if (!width || !height || width > limits.maxFramebufferWidth ||
+                height > limits.maxFramebufferHeight) {
+                throw Error{"clear area", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            const auto clip = call.region.value_or(Rect{0, 0, width, height});
+            const auto x = std::max(0, clip.x);
+            const auto y = std::max(0, clip.y);
+            const auto right = std::min<i64>(width, i64{clip.x} + clip.width);
+            const auto bottom = std::min<i64>(height, i64{clip.y} + clip.height);
+            if (right <= x || bottom <= y) {
+                return;
+            }
+            BeginTarget(image, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            if (x || y || right != width || bottom != height) {
+                target_->Upload(*buffers_, commands_);
+            }
+            const VkExtent2D extent{static_cast<u32>(right - x), static_cast<u32>(bottom - y)};
+            target_->BeginColor(commands_, {{x, y}, extent}, rgba);
+            device_->Api().vkCmdEndRendering(commands_);
+            target_->Readback(commands_);
+            Send(commands_);
+            return;
+        }
         const auto* depth = std::get_if<ClearDepthStencil>(&call.value);
         if (call.region || !depth || !depth->depth || depth->stencil || !state.depth ||
             state.depth->format != Format::D32Float || !(*depth->depth >= 0 && *depth->depth <= 1)) {
@@ -194,6 +227,21 @@ void VulkanRenderer::Copy(const CopyCall& call) {
         Drain();
         const auto* src = std::get_if<BufferRange>(&call.source);
         const auto* dst = std::get_if<BufferRange>(&call.destination);
+        if (const auto* image = std::get_if<ImageRegion>(&call.source)) {
+            const auto& [x, y, width, height] = image->region;
+            const auto extent = image->image.extent;
+            if (!dst || call.linear_filter || image->image.format != Format::Rgba8Unorm || image->z ||
+                x < 0 || y < 0 || !width || !height || u64(x) + width > extent.width ||
+                u64(y) + height > extent.height || dst->size % 4 || dst->size / 4 != u64{width} * height ||
+                buffers_->View(*dst).empty()) {
+                throw Error{"packed RGBA8 texture readback", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            BeginTarget(image->image, 0);
+            target_->Upload(*buffers_, commands_);
+            target_->Readback(commands_, image->region, *dst);
+            Send(commands_);
+            return;
+        }
         if (!src || !dst || call.linear_filter || !buffers_->Copy(*src, *dst)) {
             throw Error{"mapped buffer copy", VK_ERROR_FEATURE_NOT_PRESENT};
         }

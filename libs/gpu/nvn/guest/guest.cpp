@@ -49,8 +49,9 @@ std::span<const u32> Guest::Code() {
 }
 
 Guest::Guest(u64 code_base, u32 api55_minor, Memory memory, Renderer& renderer, Mappings& mappings)
-    : code_base_{code_base}, api55_minor_{api55_minor}, memory_{memory}, recorder_{memory},
-      resources_{mappings}, replay_{renderer, resources_} {}
+    : code_base_{code_base}, api55_minor_{api55_minor}, memory_{memory},
+      recorder_{memory, {}, [this](u64 address) { return Image(address); }}, resources_{mappings},
+      replay_{renderer, resources_} {}
 
 u64 Guest::Address(Function fn) const {
     if (!code_base_ || code_base_ % 4 || code_base_ > std::numeric_limits<u64>::max() - Code().size_bytes()) {

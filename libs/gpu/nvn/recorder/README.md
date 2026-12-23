@@ -36,6 +36,15 @@ written. Handles are opaque IDs, not guest or host pointers. A handle survives b
 but not explicit handle release, pool retirement over its ranges or a write into a charged range.
 Adding a window alone does not overwrite a recording.
 
+The guest supplies `ImageResolver` to look up a texture object **during** the call,
+while checked guest pages are pinned. Target and copy records retain the image and
+mapping lease, not a pointer to the object. Color values, target arrays and copy
+rectangles may live on a guest stack reused before submission. The supported case
+is one RGBA8 UNORM target at slot zero, no view or depth override, one viewport and
+scissor, a full channel mask and an unflagged 2D copy to tightly packed storage.
+The texture-to-buffer charge follows the reference's 120-byte record (8-byte
+header, 72-byte copy payload and 40-byte texture snapshot), not a hardware measurement.
+
 `Snapshot(handle)` copies one closed list. Before returning from submission, replay must snapshot
 each `Call::target` as well, stop on invalid handles, and retain the copies until completion.
 `CopyCommands` copies records, including inline data, but preserves nested calls as calls. No
