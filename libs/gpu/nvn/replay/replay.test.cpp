@@ -1,0 +1,428 @@
+#include "gpu/nvn/replay/replay.hpp"
+
+#include <algorithm>
+
+#include <catch2/catch_test_macros.hpp>
+
+namespace lichii::gpu::nvn {
+namespace {
+
+constexpr QueueId kA{1}, kB{2};
+constexpr SyncpointId kPointA{11}, kPointB{12};
+constexpr u64 kGpu = 0x100000000;
+constexpr ImageView kDepth{{PoolId{8}, 0, 256, 0}, Format::D24UnormS8Uint, {8, 8}, Linear{32}};
+constexpr Pipeline kGraphics{{ProgramKey{5}, {}}};
+
+struct Backing final : Resources {
+    std::shared_ptr<int> pool = std::make_shared<int>();
+    std::weak_ptr<std::vector<std::byte>> staged;
+    std::vector<BufferRange> writes;
+    u32 lookups{};
+
+    std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) override {
+        ++lookups;
+        if (!pool || address < kGpu || size > 4096 || address - kGpu > 4096 - size) {
+            return {};
+        }
+        return Pinned<BufferRange>{{PoolId{7}, address - kGpu, size, 0}, pool};
+    }
+
+    std::optional<Pinned<SampledImage>> Texture(u64 handle) override {
+        ++lookups;
+        if (handle != 789 || !pool) {
+            return {};
+        }
+        return Pinned<SampledImage>{{kDepth, SamplerId{17}}, pool};
+    }
+
+    std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) override {
+        auto storage = std::make_shared<std::vector<std::byte>>(bytes.begin(), bytes.end());
+        staged = storage;
+        return Pinned<BufferRange>{{PoolId{9}, 0, bytes.size(), 0}, storage};
+    }
+
+    u64 Generation(BufferRange range) override {
+        return static_cast<u64>(std::ranges::count_if(writes, [range](BufferRange write) {
+            return range.pool == write.pool && range.offset < write.offset + write.size &&
+                   write.offset < range.offset + range.size;
+        }));
+    }
+    void Written(BufferRange range) override { writes.push_back(range); }
+};
+
+struct Trace final : Renderer {
+    std::vector<std::string> events;
+    std::vector<Direct> draws;
+    std::vector<Topology> topologies;
+    std::vector<std::optional<IndexBuffer>> indices;
+    std::vector<std::vector<Binding>> bindings;
+    std::vector<ShaderHash> hashes;
+
+    void Draw(const DrawState& state, const DrawCall& call) override {
+        events.emplace_back("draw");
+        CHECK(state.submission.queue == kA);
+        CHECK(state.bindings.program.key == kGraphics.program.key);
+        const auto shaders = state.bindings.program.shaders;
+        hashes.assign(shaders.begin(), shaders.end());
+        draws.push_back(std::get<Direct>(call.arguments));
+        topologies.push_back(call.topology);
+        indices.push_back(state.indices);
+        bindings.emplace_back(state.bindings.resources.begin(), state.bindings.resources.end());
+    }
+    void Dispatch(const DispatchState& state) override {
+        events.emplace_back("dispatch");
+        const auto [x, y, z] = std::get<Workgroups>(state.groups);
+        CHECK(x == 3);
+        CHECK(y == 4);
+        CHECK(z == 5);
+        CHECK(state.bindings.program.key == ProgramKey{7});
+        REQUIRE(state.bindings.resources.size() == 1);
+        const auto& slot = state.bindings.resources.front();
+        CHECK(slot.set == 3);
+        CHECK(slot.binding == 9);
+        CHECK(std::get<BufferRange>(slot.resource) == BufferRange{PoolId{7}, 128, 16, 0});
+    }
+    void Clear(const DrawState& state, const ClearCall& call) override {
+        events.emplace_back("clear");
+        CHECK(state.depth == kDepth);
+        const auto& clear = std::get<gpu::ClearDepthStencil>(call.value);
+        CHECK(clear.depth == 0.625f);
+        CHECK(clear.stencil == 9);
+        CHECK(clear.stencil_mask == 0x7f);
+    }
+    void Copy(const CopyCall& call) override {
+        events.emplace_back("copy");
+        CHECK(std::get<BufferRange>(call.source) == BufferRange{PoolId{9}, 0, 4, 0});
+        CHECK(std::get<BufferRange>(call.destination) == BufferRange{PoolId{7}, 20, 4, 0});
+    }
+    void Barrier(Submission, BarrierKind kind) override {
+        events.emplace_back(kind == BarrierKind::Order ? "order" : "all");
+    }
+    void Wait(Submission, SyncpointId point, u64 value) override {
+        events.push_back("wait" + std::to_string(static_cast<u32>(point)) + ":" + std::to_string(value));
+    }
+    void Signal(Submission submission, SyncpointId point, u64 value) override {
+        CHECK(value == static_cast<u64>(submission.id));
+        CHECK(point == (submission.queue == kA ? kPointA : kPointB));
+        events.push_back("signal" + std::to_string(static_cast<u32>(point)) + ":" + std::to_string(value));
+    }
+    void Submit(Submission submission) override {
+        events.push_back("submit" + std::to_string(static_cast<u32>(submission.queue)));
+    }
+    void Map(PoolId, GuestRange) override { FAIL(); }
+    void LandWrites(GuestRange) override { FAIL(); }
+    void WillRead(GuestRange) override { FAIL(); }
+    void Unmap(GuestRange) override { FAIL(); }
+    void Present(const PresentCall&) override { FAIL(); }
+    std::expected<Capture, std::string> CaptureFrame(CaptureKind) override {
+        return std::unexpected("no frame");
+    }
+    void RejectShader(ShaderHash, bool) override { FAIL(); }
+};
+
+struct Fixture {
+    static constexpr u64 kCb = 0x1100, kPool = 0x1300, kBuilder = 0x1400, kData = 0x1500, kCommands = 0x3000;
+    std::array<std::byte, 0x4000> bytes{};
+    Memory memory{0x1000, bytes};
+    Recorder recorder{memory};
+    Trace renderer;
+    Backing resources;
+    Replay replay{renderer, resources};
+
+    Fixture() {
+        REQUIRE(replay.Open(kA, kPointA));
+        REQUIRE(replay.Open(kB, kPointB));
+        Run("nvnMemoryPoolBuilderSetDefaults", {{kBuilder}});
+        Run("nvnMemoryPoolBuilderSetStorage", {{kBuilder, kCommands, 0x2000}});
+        REQUIRE(Run("nvnMemoryPoolInitialize", {{kPool, kBuilder}}) == 1);
+        REQUIRE(Cmd("Initialize", 0x1000) == 1);
+        Cmd("AddCommandMemory", kPool, 0, 0x2000);
+        Cmd("AddControlMemory", 0x2000, 0x1000);
+    }
+
+    u64 Run(std::string_view name, Frame<u64> frame) {
+        CAPTURE(name);
+        auto result = recorder.Invoke(name, frame);
+        REQUIRE(result);
+        return *result;
+    }
+    u64 Cmd(std::string_view name, u64 a = 0, u64 b = 0, u64 c = 0, u64 d = 0, u64 e = 0) {
+        return Run("nvnCommandBuffer" + std::string{name}, {{kCb, a, b, c, d, e}});
+    }
+    Handle End() { return Handle{Cmd("EndRecording")}; }
+    void Include(Handle handle, bool copy = false) {
+        REQUIRE(memory.Write(kData, handle));
+        Cmd(copy ? "CopyCommands" : "CallCommands", 1, kData);
+    }
+    void Release(Handle handle) {
+        Run("nvnDeviceFinalizeCommandHandle", {{0x1000, static_cast<u64>(handle)}});
+    }
+    Submission Send(QueueId queue, std::initializer_list<Handle> lists, Inputs inputs = {}) {
+        auto submitted = replay.Submit(queue, recorder, lists, inputs);
+        REQUIRE(submitted);
+        return *submitted;
+    }
+};
+
+TEST_CASE("A future fence blocks only its queue and never retires on renderer submission") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("Barrier", 1);
+    const auto list = f.End();
+    std::array waits{Submission{kB, SubmissionId{2}}};
+    const auto first = f.Send(kA, {list}, {.waits = waits});
+    waits[0] = {};
+    const auto second = f.Send(kA, {});
+    CHECK_FALSE(f.replay.Close(kB));
+    CHECK(f.replay.Pump() == 0);
+    CHECK_FALSE(f.replay.Complete(first));
+    const auto one = f.Send(kB, {});
+    const auto two = f.Send(kB, {});
+    CHECK(f.renderer.events.empty());
+    CHECK(f.replay.Pump() == 2);
+    CHECK_FALSE(f.replay.Complete(two));
+    CHECK_FALSE(f.replay.Finished(one));
+    CHECK(f.replay.Complete(one));
+    CHECK(f.replay.Pump() == 0);
+    CHECK_FALSE(f.replay.Complete(one));
+    CHECK(f.replay.Complete(two));
+    CHECK(f.replay.Close(kB));
+    CHECK(f.replay.Pump() == 2);
+    CHECK(f.replay.Pump() == 0);
+    CHECK_FALSE(f.replay.Close(kA));
+    CHECK(f.replay.Complete(first));
+    CHECK(f.replay.Complete(second));
+    CHECK(f.replay.Finished(second));
+    CHECK(f.replay.Close(kA));
+    CHECK(f.renderer.events == std::vector<std::string>{"signal12:1", "submit2", "signal12:2", "submit2",
+                                                        "wait12:2", "order", "signal11:1", "submit1",
+                                                        "signal11:2", "submit1"});
+}
+
+TEST_CASE("Nested calls and copied lists survive handle release and reuse of the recorder's guest pool") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 2, 7, 4);
+    const auto leaf = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(leaf);
+    f.Cmd("Barrier", 0x10);
+    const auto inner = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(inner, true);
+    f.Include(inner);
+    f.Cmd("DrawArrays", 3, 8, 5);
+    const auto outer = f.End();
+    std::array hashes{ShaderHash{55}};
+    const auto sent = f.Send(kA, {outer, leaf}, {.graphics = Pipeline{{ProgramKey{5}, hashes}}});
+    hashes[0] = ShaderHash{};
+    f.Release(inner);
+    f.Release(outer);
+    f.Cmd("AddCommandMemory", f.kPool, 0, 0x2000);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 99, 99);
+    f.End();
+    CHECK_FALSE(f.recorder.Snapshot(leaf));
+    f.Run("nvnMemoryPoolFinalize", {{f.kPool}});
+    f.bytes.fill(std::byte{0xff});
+    CHECK(f.replay.Pump() == 1);
+    CHECK(f.renderer.events ==
+          std::vector<std::string>{"draw", "all", "draw", "all", "draw", "draw", "signal11:1", "submit1"});
+    CHECK(f.renderer.topologies ==
+          std::vector{Topology::LineLoop, Topology::LineLoop, Topology::LineStrip, Topology::LineLoop});
+    REQUIRE(f.renderer.draws.size() == 4);
+    CHECK(f.renderer.draws[0].first == 7);
+    CHECK(f.renderer.draws[2].count == 5);
+    CHECK(f.renderer.hashes == std::vector{ShaderHash{55}});
+    CHECK(f.replay.Complete(sent));
+}
+
+TEST_CASE("Replay pins uploads and bindings and refreshes only overlapping generations in execution order") {
+    Fixture f;
+    constexpr u32 word = 0xf0ab1221;
+    REQUIRE(f.memory.Write(f.kData, word));
+    f.Cmd("BeginRecording");
+    f.Cmd("UpdateUniformBuffer", kGpu, 128, 20, 4, f.kData);
+    const auto update = f.End();
+    f.Cmd("BeginRecording");
+    f.Cmd("BindUniformBuffer", 0, 2, kGpu, 128);
+    f.Cmd("BindStorageBuffer", 5, 2, kGpu + 128, 16);
+    f.Cmd("BindTexture", 1, 3, 789);
+    f.Cmd("DrawElementsBaseVertex", 4, 1, 6, kGpu + 500, 0xfffffffe);
+    f.Include(update, true);
+    f.Cmd("DrawArrays", 4, 5, 3);
+    f.Cmd("DispatchCompute", 3, 4, 5);
+    f.Run("nvnCommandBufferClearDepthStencil", {{f.kCb, 1, 9, 0x17f}, {0.625f}});
+    const auto list = f.End();
+    f.Release(update);
+    const std::array graphics{Descriptor{{ResourceKind::Uniform, 0, 2}, 1, 4},
+                              Descriptor{{ResourceKind::Texture, 1, 3}, 2, 6, 1}};
+    const std::array compute{Descriptor{{ResourceKind::Storage, 5, 2}, 3, 9, 0, true}};
+    std::weak_ptr<int> pool = f.resources.pool;
+    const auto sent = f.Send(kA, {list},
+                             {.graphics = Pipeline{kGraphics.program, graphics},
+                              .compute = Pipeline{{ProgramKey{7}, {}}, compute},
+                              .depth = Pinned<ImageView>{kDepth, f.resources.pool}});
+    f.Release(list);
+    f.bytes.fill(std::byte{});
+    f.resources.pool.reset();
+    const auto lookups = f.resources.lookups;
+    CHECK(f.resources.writes.empty());
+    CHECK(f.replay.Pump() == 1);
+    CHECK(f.resources.lookups == lookups);
+    CHECK(f.resources.writes ==
+          std::vector<BufferRange>{{PoolId{7}, 20, 4, 0}, {PoolId{7}, 128, 16, 0}, kDepth.storage});
+    CHECK_FALSE(pool.expired());
+    REQUIRE_FALSE(f.resources.staged.expired());
+    CHECK(std::ranges::equal(*f.resources.staged.lock(), std::as_bytes(std::span{&word, 1})));
+    CHECK(f.renderer.events ==
+          std::vector<std::string>{"draw", "copy", "draw", "dispatch", "clear", "signal11:1", "submit1"});
+    REQUIRE(f.renderer.draws.size() == 2);
+    CHECK(f.renderer.draws[0].first == 0);
+    CHECK(f.renderer.draws[0].base_vertex == -2);
+    REQUIRE(f.renderer.indices[0]);
+    CHECK(f.renderer.indices[0]->type == IndexType::U16);
+    CHECK(f.renderer.indices[0]->buffer == BufferRange{PoolId{7}, 500, 12, 0});
+    CHECK_FALSE(f.renderer.indices[1]);
+    const auto& before = f.renderer.bindings[0];
+    const auto& after = f.renderer.bindings[1];
+    REQUIRE(before.size() == 2);
+    REQUIRE(after.size() == 2);
+    CHECK(std::get<BufferRange>(before[0].resource) == BufferRange{PoolId{7}, 0, 128, 0});
+    CHECK(std::get<BufferRange>(after[0].resource) == BufferRange{PoolId{7}, 0, 128, 1});
+    CHECK(after[1].element == 1);
+    CHECK(std::get<SampledImage>(after[1].resource).sampler == SamplerId{17});
+    REQUIRE(f.replay.Complete(sent));
+    CHECK(f.resources.staged.expired());
+    CHECK_FALSE(pool.expired());
+    CHECK(f.replay.Close(kA));
+    CHECK(pool.expired());
+}
+
+TEST_CASE("In-flight indexed draws retain their own range until their exact fence retires") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawElementsBaseVertex", 4, 2, 3, kGpu, 0);
+    const auto list = f.End();
+    std::weak_ptr<int> first = f.resources.pool;
+    const auto one = f.Send(kA, {list}, {.graphics = kGraphics});
+    f.resources.pool = std::make_shared<int>();
+    std::weak_ptr<int> second = f.resources.pool;
+    const auto two = f.Send(kA, {list}, {.graphics = kGraphics});
+    f.resources.pool.reset();
+    CHECK(f.replay.Pump() == 2);
+    CHECK_FALSE(f.replay.Complete(two));
+    CHECK_FALSE(first.expired());
+    CHECK_FALSE(second.expired());
+    REQUIRE(f.replay.Complete(one));
+    CHECK(first.expired());
+    CHECK_FALSE(second.expired());
+    REQUIRE(f.replay.Complete(two));
+    CHECK(second.expired());
+}
+
+TEST_CASE("Rejected nested calls roll back slots, uploads, fence values and every earlier root") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    f.Cmd("BindUniformBuffer", 0, 2, kGpu, 32);
+    const auto bind = f.End();
+    const auto bound = f.Send(kA, {bind});
+    f.Cmd("BeginRecording");
+    f.Cmd("BindUniformBuffer", 0, 2, kGpu + 32, 32);
+    f.Cmd("UpdateUniformBuffer", kGpu, 128, 20, 4, f.kData);
+    const auto bad = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(bind);
+    const auto parent = f.End();
+    f.Release(bind);
+    auto result = f.replay.Submit(kA, f.recorder, std::array{bad, parent});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::InvalidHandle);
+    CHECK(f.resources.staged.expired());
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 0, 3);
+    const auto draw = f.End();
+    const std::array layout{Descriptor{{ResourceKind::Uniform, 0, 2}, 0, 2}};
+    const Inputs inputs{.graphics = Pipeline{kGraphics.program, layout}};
+    CHECK_FALSE(f.replay.Submit(kB, f.recorder, std::array{draw}, inputs));
+    const auto next = f.Send(kA, {draw}, inputs);
+    CHECK(next.id == SubmissionId{2});
+    CHECK(f.replay.Pump() == 2);
+    REQUIRE(f.renderer.bindings.size() == 1);
+    REQUIRE(f.renderer.bindings.front().size() == 1);
+    CHECK(std::get<BufferRange>(f.renderer.bindings[0][0].resource).offset == 0);
+    CHECK(f.resources.writes.empty());
+    CHECK(f.replay.Complete(bound));
+    CHECK(f.replay.Complete(next));
+}
+
+TEST_CASE(
+    "Replay rejects malformed recordings, invalid arguments and missing resources before issuing work") {
+    Fixture f;
+    const auto reject = [&](ReplayError error) {
+        const auto result = f.replay.Submit(kA, f.recorder, std::array{f.End()}, {.graphics = kGraphics});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == error);
+    };
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 4, 1, 3);
+    REQUIRE(f.memory.Write(f.kCommands, ~u64{}));
+    reject(ReplayError::InvalidMemory);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawArrays", 15, 0, 2);
+    reject(ReplayError::InvalidCommand);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawElementsBaseVertex", 4, 3, 1, kGpu, 0);
+    reject(ReplayError::InvalidCommand);
+    f.Cmd("BeginRecording");
+    f.Cmd("DrawElementsBaseVertex", 4, 2, 3, ~u64{} - 1, 0);
+    reject(ReplayError::InvalidMemory);
+    f.Cmd("BeginRecording");
+    f.Cmd("BindTexture", 1, 3, 999);
+    reject(ReplayError::MissingResource);
+    f.Cmd("BeginRecording");
+    f.Cmd("DispatchCompute", 1, 2, 3);
+    reject(ReplayError::MissingResource);
+    f.Cmd("BeginRecording");
+    f.Cmd("Barrier", 256);
+    reject(ReplayError::InvalidCommand);
+    CHECK(f.replay.Pump() == 0);
+    CHECK(f.renderer.events.empty());
+}
+
+TEST_CASE("An exponential call tree fails within the replay work budget") {
+    Fixture f;
+    f.Cmd("BeginRecording");
+    auto root = f.End();
+    for (int i = 0; i < 20; ++i) {
+        f.Cmd("BeginRecording");
+        f.Include(root);
+        f.Include(root);
+        root = f.End();
+    }
+    const auto result = f.replay.Submit(kA, f.recorder, std::array{root});
+    REQUIRE_FALSE(result);
+    CHECK(result.error() == ReplayError::LimitExceeded);
+    CHECK(f.replay.Pump() == 0);
+}
+
+TEST_CASE("Queues reject invalid identities, unachievable local waits and stale completions") {
+    Fixture f;
+    CHECK_FALSE(f.replay.Open(kA, SyncpointId{99}));
+    CHECK_FALSE(f.replay.Open(QueueId{99}, kPointB));
+    CHECK_FALSE(f.replay.Submit(QueueId{99}, f.recorder, {}));
+    CHECK_FALSE(f.replay.Finished({kA, SubmissionId{}}));
+    CHECK_FALSE(f.replay.Complete({QueueId{99}, SubmissionId{1}}));
+    CHECK(f.replay.Close(kB));
+    CHECK_FALSE(f.replay.Submit(kB, f.recorder, {}));
+    for (auto wait : {Submission{kB, SubmissionId{1}}, Submission{kA, SubmissionId{1}},
+                      Submission{kA, SubmissionId{}}, Submission{QueueId{99}, SubmissionId{1}}}) {
+        const auto result = f.replay.Submit(kA, f.recorder, {}, {.waits = std::span{&wait, 1}});
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == ReplayError::InvalidWait);
+    }
+    CHECK(f.replay.Pump() == 0);
+}
+
+} // namespace
+} // namespace lichii::gpu::nvn

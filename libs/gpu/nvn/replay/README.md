@@ -1,0 +1,91 @@
+# NVN queue replay
+
+`Replay` takes closed G2 recordings and emits calls to `gpu::Renderer`. It has no guest ABI,
+GPU thread or Vulkan dependency. Serialize calls for one address space, including recorder access.
+The renderer and resource provider must outlive replay. Neither may call back into it.
+
+## Submit and retire
+
+1. `Open` each queue with a distinct queue ID and syncpoint. IDs stay reserved until teardown.
+2. `Submit` takes handles in order and returns a fence (`Submission`). The first value on each
+   queue is 1. Empty submissions can carry waits and signal a fence without drawing.
+3. `Pump` issues ready work in FIFO order per queue. A wait can name a future submission on
+   another open queue. Only that stream stalls. For example, submit A:1 waiting for B:1,
+   then submit B:1. The first pump emits B:1. After `Complete(B:1)`, the next pump emits
+   A:1, including its renderer wait. A cycle or a missing producer stays pending. `Pump`
+   returns the number issued, not a promise that all queues drained.
+4. The renderer owner calls `Complete` for each fence in queue order **after GPU completion**.
+   `Renderer::Submit` alone does not release resources or advance `Finished`. The neutral
+   renderer has no completion callback. Feed notifications back between pumps.
+5. `Close` releases persistent bindings on an idle queue. It refuses to strand a wait for a
+   future signal. Completed fences remain queryable. Drain issued work before destruction,
+   or stop the device before discarding replay on failure.
+
+Submission snapshots each reachable recording once. An explicit stack expands calls in place,
+including calls preserved by `CopyCommands`. The owned renderer commands, shader hashes, waits,
+upload bytes and backing leases survive until retirement. Replay never looks up a command or
+texture handle after submission. Rejected batches publish no bindings, fence or renderer calls.
+Each batch allows 262,144 root, command and descriptor visits combined and 64 MiB of inline
+updates. These are host work limits, not NVN memory charges.
+
+## Supply resources
+
+- `Resources::Buffer` and `Texture` resolve live GPU addresses and texture handles at submission.
+  `Upload` copies bytes to an immutable, renderer-readable staging range. These calls may reserve
+  storage but must not mutate guest destinations. Return no pin on failure. Each `owner` keeps
+  the mapping, allocation and any sampler alive. Reuse of a guest address needs a new identity.
+- `Inputs` supplies the resolved programs, descriptor layouts and optional depth view for this
+  submission. A descriptor maps one NVN kind, stage and slot to a renderer set, binding and array
+  element. Mark storage descriptors that shaders can write. Queue bindings persist until replaced
+  or closed. Zero-sized buffer binds remove a slot. A missing required binding fails submission.
+- `Generation` queries the pinned range by pool identity, not by guest address. `Written` records
+  a copy, clear or shader storage write in replay order. Advance generations for overlapping
+  ranges only. This is not a notice of GPU completion. Mapping, CPU coherence and landing GPU
+  writes remain the memory tracker's responsibility.
+
+## Coverage
+
+The replay tests use the real recorder with synthetic memory, a resource fixture and a tracing
+renderer. They exercise direct arrays, indexed base-vertex draws, compute dispatch, depth/stencil
+clear, barriers, combined textures, uniform and storage buffers, inline uniform updates and
+nested lists. Ordering bits use `Order`. Invalidation bits conservatively use `All`.
+
+No guest queue, sync, event or window API is wired here. There is no guest CPU wait, event
+polling, present, texture copy, program switch, vertex layout, color target or general graphics
+state recording. Task and mesh stages are unsupported. The CPU/OS bridge must still build checked
+frames, route guest calls, supply mappings and return ABI results. See the
+[recorder notes](../recorder/README.md) and [GPU contracts](../../../../docs/adr/gpu-contracts.md).
+
+## References
+
+Queue behavior follows ScarletNX
+[nvn_replay.c](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_replay.c)
+and [nvn_draw.c](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_draw.c),
+Copyright 2026 the ScarletNX contributors. ScarletNX credits nxnative for the driver buffer
+layout ([MIT, Copyright (c) 2026 seedds](../recorder/README.md#references)). Replay takes
+descriptor locations from its caller instead of building those driver tables. Enum values come from
+[nvn.h](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn.h).
+
+```
+MIT License
+
+Copyright (c) 2020 h1k421
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

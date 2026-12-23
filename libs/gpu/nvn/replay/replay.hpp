@@ -1,0 +1,83 @@
+#pragma once
+
+#include <memory>
+
+#include "gpu/nvn/recorder/recorder.hpp"
+#include "gpu/renderer.hpp"
+
+namespace lichii::gpu::nvn {
+
+template <class T>
+struct Pinned {
+    T value;
+    std::shared_ptr<const void> owner;
+};
+
+class Resources {
+public:
+    virtual ~Resources() = default;
+    virtual std::optional<Pinned<BufferRange>> Buffer(u64 address, u64 size) = 0;
+    virtual std::optional<Pinned<SampledImage>> Texture(u64 handle) = 0;
+    virtual std::optional<Pinned<BufferRange>> Upload(std::span<const std::byte> bytes) = 0;
+    virtual u64 Generation(BufferRange range) = 0;
+    virtual void Written(BufferRange range) = 0;
+};
+
+enum class ResourceKind { Uniform, Storage, Texture };
+
+struct Slot {
+    ResourceKind kind;
+    i32 stage, index;
+    auto operator<=>(const Slot&) const = default;
+};
+
+struct Descriptor {
+    Slot slot;
+    u32 set, binding, element{};
+    bool written{};
+};
+
+struct Pipeline {
+    Program program;
+    std::span<const Descriptor> descriptors{};
+};
+
+struct Inputs {
+    std::span<const Submission> waits{};
+    std::optional<Pipeline> graphics{}, compute{};
+    std::optional<Pinned<ImageView>> depth{};
+};
+
+enum class ReplayError {
+    InvalidQueue,
+    InvalidWait,
+    InvalidHandle,
+    InvalidMemory,
+    InvalidCommand,
+    MissingResource,
+    LimitExceeded
+};
+
+class Replay {
+public:
+    Replay(Renderer& renderer, Resources& resources);
+    ~Replay();
+    Replay(const Replay&) = delete;
+    Replay& operator=(const Replay&) = delete;
+
+    [[nodiscard]] bool Open(QueueId queue, SyncpointId point);
+    [[nodiscard]] bool Close(QueueId queue);
+    [[nodiscard]] std::expected<Submission, ReplayError>
+    Submit(QueueId queue, const Recorder& recorder, std::span<const Handle> handles, Inputs inputs = {});
+    std::size_t Pump();
+    [[nodiscard]] bool Complete(Submission submission);
+    [[nodiscard]] bool Finished(Submission submission) const;
+
+private:
+    struct Queue;
+    Renderer& renderer_;
+    Resources& resources_;
+    std::map<QueueId, Queue> queues_;
+};
+
+} // namespace lichii::gpu::nvn
