@@ -10,7 +10,8 @@ Action DispatchSignal(Frame& frame, int signal, const siginfo_t* info, const uco
     if (!info || !context || info->si_signo != signal)
         return Action::Forward;
     const bool segv = signal == SIGSEGV && (info->si_code == SEGV_ACCERR || info->si_code == SEGV_MAPERR);
-    const bool bus = kProtectionUsesBus && signal == SIGBUS && info->si_code == BUS_ADRERR;
+    // XNU bsd/dev/arm/unix_signal.c labels every SIGBUS BUS_ADRALN. ESR distinguishes page faults.
+    const bool bus = kProtectionUsesBus && signal == SIGBUS && info->si_code == BUS_ADRALN;
     if (!segv && !bus)
         return Action::Forward;
     return Dispatch(frame, reinterpret_cast<std::uintptr_t>(info->si_addr), Decode(*context));
