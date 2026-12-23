@@ -156,9 +156,13 @@ std::string Profile::Serialize() const {
                               swap_sticks_);
 }
 
-void Profile::Apply(State& state) const {
+void Profile::Apply(State& state, Kind source) const {
     for (size_t i = 0; i < 2; ++i) {
         auto& hand = state.hands[i];
+        if (source == (i == 0 ? Kind::Right : Kind::Left)) {
+            hand.stick = {};
+            continue;
+        }
         hand.stick = sticks_[i].Apply(hand.stick);
         if (hand.trigger >= threshold_) {
             state.buttons |= Mask(i ? Button::ZR : Button::ZL);

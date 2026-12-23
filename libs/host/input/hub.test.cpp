@@ -9,7 +9,7 @@ using namespace std::chrono_literals;
 TEST_CASE("Profiles round trip, calibrate asymmetrically and reject bad data at the line") {
     const auto profile = Profile::Parse("left 0.1 0 0.8 1 0.6 1 0.2\nbutton b a\ntrigger 0.25\n");
     REQUIRE(profile);
-    CHECK(Profile::Parse(profile->Serialize()) == profile);
+    CHECK(Profile::Parse(profile->Serialize()).value() == *profile);
     State sample{};
     sample.hands[0].trigger = 0.25f;
     sample.hands[0].stick = {0.46f, 0};
@@ -48,7 +48,7 @@ TEST_CASE("Desktop controls share bindings, release on focus loss and recenter w
     CHECK(hub.Read(Id::Desktop, at + 30ms)->hands[1].stick == Stick{});
     auto profile = Profile::Parse("mouse 1 a\nkey 26 a\n");
     REQUIRE(profile);
-    CHECK(Profile::Parse(profile->Serialize()) == profile);
+    CHECK(Profile::Parse(profile->Serialize()).value() == *profile);
     REQUIRE(hub.Configure(Id::Desktop, *profile));
     hub.Key(26, false, at + 31ms);
     CHECK(hub.Read(Id::Desktop)->buttons == Mask(Button::A));
@@ -96,4 +96,32 @@ TEST_CASE("Pairing follows physical bindings, routes output by hand and forgets 
     CHECK(replacement != r);
     CHECK_FALSE(hub.SetOutput(r, out));
     CHECK(hub.Read(replacement)->buttons == 0);
+}
+
+TEST_CASE("Joining Joy-Con preserves mapped stick destinations without swapping the sensors") {
+    Hub hub;
+    const auto l = hub.Attach(Kind::Left, "Left", "l");
+    const auto r = hub.Attach(Kind::Right, "Right", "r");
+    State left{.at = Clock::now()};
+    left.hands[0].stick.x = 1;
+    left.hands[0].battery.percent = 74;
+    State right{.at = Clock::now()};
+    right.hands[1].stick.y = -1;
+    right.hands[1].battery.percent = 31;
+    hub.Publish(l, left);
+    hub.Publish(r, right);
+    const auto swap = Profile::Parse("swap_sticks 1").value();
+    REQUIRE(hub.Configure(l, swap));
+    REQUIRE(hub.Configure(r, swap));
+    const auto pair = hub.Pair(l, r).value();
+    const auto state = hub.Read(pair).value();
+    CHECK(state.hands[0].stick == right.hands[1].stick);
+    CHECK(state.hands[1].stick == left.hands[0].stick);
+    CHECK(state.hands[0].battery.percent == 74);
+    CHECK(state.hands[1].battery.percent == 31);
+    REQUIRE(hub.Configure(r, Profile{}));
+    right.hands[1].stick = {};
+    hub.Publish(r, right);
+    CHECK(hub.Read(pair)->hands[1].stick == left.hands[0].stick);
+    CHECK(hub.Read(pair)->hands[0].stick == Stick{});
 }

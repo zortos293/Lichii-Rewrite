@@ -147,7 +147,7 @@ std::optional<State> Hub::Read(Id id, Time now) const {
         if (pad.device.id == Id::Desktop) {
             pad.profile.ApplyDesktop(state, desktop_, now);
         } else {
-            pad.profile.Apply(state);
+            pad.profile.Apply(state, pad.device.kind);
         }
         return state;
     };
@@ -156,7 +156,13 @@ std::optional<State> Hub::Read(Id id, Time now) const {
         const State right = mapped(pads_.at(pair->second[1]));
         left.at = std::max(left.at, right.at);
         left.buttons |= right.buttons;
+        const auto stronger = [](Stick a, Stick b) {
+            return a.x * a.x + a.y * a.y >= b.x * b.x + b.y * b.y ? a : b;
+        };
+        left.hands[0].stick = stronger(left.hands[0].stick, right.hands[0].stick);
+        const auto right_stick = stronger(right.hands[1].stick, left.hands[1].stick);
         left.hands[1] = right.hands[1];
+        left.hands[1].stick = right_stick;
         left.output.rumble[1] = right.output.rumble[1];
         return left;
     }

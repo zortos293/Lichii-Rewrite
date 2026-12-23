@@ -30,7 +30,7 @@ public:
     static std::expected<Profile, size_t> Parse(std::string_view text);
     std::string Serialize() const;
     bool operator==(const Profile&) const = default;
-    void Apply(State& state) const;
+    void Apply(State& state, Kind source = Kind::Gamepad) const;
     void ApplyDesktop(State& state, const DesktopState& desktop, Time now) const;
 
 private:

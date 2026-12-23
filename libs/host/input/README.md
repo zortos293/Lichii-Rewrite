@@ -20,7 +20,8 @@ from the last `ReadMouse` back as the cursor; start each reader at zero. The fir
 a baseline. Lift, landing and direction changes are separate samples.
 
 `Pair(left, right)` hides both IDs and returns a new ID. `Split` or removal of a hand invalidates the
-pair and restores the remaining physical IDs. Bindings stay on the physical devices. Output holds
+pair and restores the remaining physical IDs. Bindings stay on the physical devices. If both sticks
+map to the same destination, the larger deflection wins. Output holds
 the requested levels, not a hardware acknowledgement. SDL maps frequencies to heavy and light motors;
 BLE sends two HD bands per actuator. Send zero amplitudes to stop.
 
