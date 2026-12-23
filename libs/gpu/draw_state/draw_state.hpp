@@ -146,6 +146,7 @@ struct DrawState {
     DepthStencil depth_stencil{};
     std::array<f32, 4> blend_constant{};
     std::optional<FeedbackTarget> feedback{};
+    u32 patch_control_points{};
 };
 
 struct Direct {

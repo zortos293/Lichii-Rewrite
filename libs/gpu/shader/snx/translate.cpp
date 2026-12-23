@@ -92,6 +92,9 @@ std::optional<Refusal> Validate(const TranslateRequest& request) {
             }
         }
     }
+    if (request.facts.tessellation || !request.facts.last_pre_raster) {
+        return Refusal{"tessellation", 0, "patch shader variants unavailable"};
+    }
     const bool ampere = request.isa == GuestIsa::Ampere;
     const auto bytes = request.code.size();
     const auto header = request.stage == Stage::Compute ? 0u : ampere ? 32u : 20u;

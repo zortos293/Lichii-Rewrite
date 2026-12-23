@@ -71,3 +71,20 @@ the original position. They can repeat. The default is `+X, +Y, +Z, +W`.
 The last stage before rasterization applies this mapping before clipping.
 It is independent of the enabled clip distances in `clip_mask`. Translators
 that cannot apply a requested mapping must refuse it.
+
+# Tessellation
+
+`PipelineFacts::tessellation` specifies the evaluation shader's domain,
+spacing and output. Points work in every domain. Lines require isolines.
+Clockwise and counterclockwise winding describe triangles generated from
+triangles or quads. No other stage takes these facts.
+
+`PipelineFacts::last_pre_raster` defaults to true. A vertex shader followed
+by tessellation sets it to false. Only the last pre-raster stage applies the
+depth conversion, clip distances and viewport swizzle.
+
+`Renderer::RegisterPatches` takes the vertex, evaluation and fragment modules
+in that order, matching `Program::shaders`. The renderer supplies a pass-through
+control stage or refuses registration. `DrawState::patch_control_points` is
+the number of input vertices per patch (1–32). Zero means unset, not a
+default patch size. Non-patch draws ignore this field.
