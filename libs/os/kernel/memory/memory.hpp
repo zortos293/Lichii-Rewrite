@@ -57,6 +57,7 @@ struct Options {
     Ref<ResourceLimit> limits{};
     Observer* observer = nullptr;
     u64 minimum_host_page = kPage;
+    bool direct_cpu = false;
 };
 
 [[nodiscard]] u64 FitBudget(u64 available, u64 footprint);
@@ -73,6 +74,7 @@ public:
     Ref<ResourceLimit> Limits() const;
     Usage Accounting() const;
     u64 HostPage() const;
+    [[nodiscard]] std::byte* CpuBase() const;
     MemoryInfo Query(u64 address) const override;
 
     Result Map(u64 address, u64 size, MemoryType type, MemoryPermission permission,

@@ -116,6 +116,13 @@ u64 Arena::HostPage() const {
     return tables_->host_page;
 }
 
+std::byte* Arena::CpuBase() const {
+    if (HostPage() > kPage && !tables_->options.direct_cpu) {
+        return nullptr;
+    }
+    return reinterpret_cast<std::byte*>(Base());
+}
+
 Usage Arena::Accounting() const {
     const auto& t = *tables_;
     const std::scoped_lock lock{t.mutex};
@@ -146,6 +153,9 @@ Result Tables::Check(Region r) const {
     }
     if (r.address >= vm.size || r.size > vm.size - r.address) {
         return kInvalidCurrentMemory;
+    }
+    if (options.direct_cpu && (r.address % host_page || r.size % host_page)) {
+        return kInvalidMemoryRegion;
     }
     return kSuccess;
 }

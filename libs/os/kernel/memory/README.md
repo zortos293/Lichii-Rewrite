@@ -51,6 +51,25 @@ Unpinned U0 `Read` and `Write` require external exclusion of mapping changes.
 
 ## Integrate CPU and GPU tracking
 
+For a raw CPU backend set `Options::direct_cpu = true` **before mapping any images**.
+Build `cpu::Arena` from `arena->CpuBase()` and the same address width used at creation.
+Refuse launch if that pointer is null or if any required mapping fails. Do not pass U0's
+`Base()` directly, widen a failed range or retry with checked-only settings.
+
+The native page size comes from the host. `minimum_host_page` can group native pages for
+tests. Direct CPU mode accepts only whole host-page ranges, including both ends of a
+view, and rejects partial mappings or permission changes with `InvalidMemoryRegion`.
+This conservatively rejects even some edits that would leave equal permissions. A loader
+can combine adjacent same-permission segments into whole native pages, but must reject
+a layout that requires mixed permissions or holes within one page. Runtime callers must
+propagate refusals. Quiesce guest execution during mapping transactions: the arena mutex
+protects checked lookups, not instructions accessing the raw pointer during an edit.
+
+Without direct CPU mode, checked code can use independent 4 KiB pages on larger hosts.
+Neighbors then share the union of their host permissions. `CpuBase()` returns null on
+these hosts even before any pages have been mapped. A fault handler cannot distinguish
+a guest access that the host silently allowed.
+
 Supply a non-owning `Options::observer` that outlives the arena. `Begin` gives the guest ranges
 before a change, including both sides of an exclusive view. Drain GPU writes and release any
 tracking protections there. Copy the ranges before returning. `End(true)` publishes the
@@ -58,11 +77,6 @@ change; `End(false)` means the old mappings remain. Reapply tracking for the res
 host pages. `Invalidate` reports code ranges to evict from CPU dispatch. Callbacks run under
 the arena mutex: do not reenter the address space or wait for work that needs it. Stop tracking
 before destroying the arena. No host fault handler is installed here.
-
-The native page size comes from the host. `minimum_host_page` can group native pages for
-tests. Neighbors sharing a host page retain the union of their host permissions; only checked
-access enforces each 4 KiB permission independently. A direct CPU load on a larger host page
-does not necessarily fault on a protected subpage. CPU integration must account for that.
 
 `MapMemory` and `MapProcessCode` lock the source and copy the exclusive view back on unmap,
 including partial unmaps. `CodeMemory` and `CreateShared` instead use coherent shared sections:

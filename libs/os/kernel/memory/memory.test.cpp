@@ -143,6 +143,46 @@ TEST_CASE("One host page can hold free, writable and protected guest pages") {
     }
 }
 
+TEST_CASE("The direct CPU handoff rejects mixed host pages before changing mappings") {
+    for (u64 page : {4 * kPage, 16 * kPage}) {
+        auto checked = Arena::Create(32, {.minimum_host_page = page});
+        REQUIRE(checked);
+        REQUIRE(checked->Map(0, kPage, T::Normal, P::ReadWrite).Ok());
+        REQUIRE(checked->Map(kPage, kPage, T::Normal, P::Read).Ok());
+        CHECK(checked->CpuBase() == nullptr);
+
+        auto arena =
+            Arena::Create(32, {.system_resource = kPage, .minimum_host_page = page, .direct_cpu = true});
+        REQUIRE(arena);
+        page = arena->HostPage();
+        REQUIRE(arena->CpuBase() == reinterpret_cast<std::byte*>(arena->Base()));
+        const auto regions = arena->Regions();
+        const u64 alias = regions.alias.address;
+        const u64 stack = regions.stack.address;
+        CHECK(arena->Map(0, kPage, T::Normal, P::ReadWrite) == kInvalidMemoryRegion);
+        CHECK(arena->Map(kPage, page, T::Normal, P::ReadWrite) == kInvalidMemoryRegion);
+        REQUIRE(arena->Map(0, page, T::Normal, P::ReadWrite).Ok());
+        REQUIRE(arena->Write<u32>(0, 42));
+        CHECK(arena->Protect(0, kPage, P::None) == kInvalidMemoryRegion);
+        CHECK(arena->Unmap(kPage, kPage) == kInvalidMemoryRegion);
+        CHECK(arena->MapPhysical(alias, kPage) == kInvalidMemoryRegion);
+        CHECK(arena->MapMemory(stack, kPage, kPage) == kInvalidMemoryRegion);
+        CHECK(arena->MapProcessCode(stack, 0, kPage) == kInvalidMemoryRegion);
+        CHECK(arena->Query(0).size == page);
+        CHECK(arena->Read<u32>(0) == 42);
+        CHECK(arena->Accounting().used == page + kPage);
+        REQUIRE(arena->MapProcessCode(stack, 0, page).Ok());
+        CHECK(arena->ProtectCode(stack, kPage, P::ReadExecute) == kInvalidMemoryRegion);
+        CHECK(arena->UnmapProcessCode(stack, 0, kPage) == kInvalidMemoryRegion);
+        CHECK(arena->Query(stack).permission == P::None);
+        REQUIRE(arena->ProtectCode(stack, page, P::ReadExecute).Ok());
+        CHECK(arena->Read<u32>(stack) == 42);
+        REQUIRE(arena->UnmapProcessCode(stack, 0, page).Ok());
+        REQUIRE(arena->Unmap(0, page).Ok());
+        CHECK(arena->Query(0).size == arena->Size());
+    }
+}
+
 struct Page {
     T type = T::Free;
     P permission = P::None;
