@@ -74,8 +74,10 @@ next_open:
     mov w0, w20
     mov x1, x23
     bl send
-    ldr x24, expected_size
-    cbnz x24, present
+    ldr w27, expected_size
+    cbnz w27, present
+    ldr x27, directory_size
+    cbnz x27, present
     cmp w0, w22
     b.ne fault
     b next_command
@@ -87,7 +89,7 @@ present:
     bl send
     cbnz w0, fault
     ldr x2, [x19, #32]
-    cmp x2, x24
+    cmp x2, x27
     b.ne fault
     mov w0, w21
     adr x1, resize
@@ -96,9 +98,15 @@ present:
     cmp w0, w2
     b.ne fault
     str xzr, [sp]
+    ldr w24, expected_size
+    adr x26, probes
+    cbz w24, probe
+    mov x25, #0
     adr x26, expected
+    b read_one
 probe:
     ldp x25, x24, [x26], #16
+read_one:
     bl read
     cbnz w0, fault
     mov x4, #0
@@ -110,17 +118,19 @@ compare:
     add x4, x4, #1
     cmp x4, x24
     b.ne compare
+    ldr w2, expected_size
+    cbnz w2, check_write
     add x26, x26, x24
     ldr x2, [x26, #8]
     cbnz x2, probe
+check_write:
     mov w0, w21
     adr x1, write_request
     bl send
     ldr w2, denied
     cmp w0, w2
     b.ne fault
-    ldr x25, expected_size
-    sub x25, x25, x24
+    sub x25, x27, x24
     add x25, x25, #1
     bl read
     ldr w2, out_of_range
@@ -169,6 +179,10 @@ write_request:
 
 .org 0x18000
 expected_size:
-    .quad 0
+    .word 0
 expected:
+.org 0x18800
+directory_size:
+    .quad 0
+probes:
 .org 0x20000

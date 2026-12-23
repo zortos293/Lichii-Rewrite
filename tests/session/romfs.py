@@ -28,13 +28,15 @@ def probes(size, ranges):
         assert 0 < len(part) <= 1024
         data += struct.pack("<QQ", offset, len(part)) + part
     data += bytes(16)
-    assert len(data) <= 0x8000
-    code[0x18000:0x18000 + len(data)] = data
+    assert len(data) <= 0x7800
+    code[0x18800:0x18800 + len(data)] = data
     (app / "main").write_bytes(module(code, 1))
 
 
 def expect(data):
-    probes(len(data), [(0, data)] if data else [])
+    struct.pack_into("<I", code, 0x18000, len(data))
+    code[0x18004:0x18004 + len(data)] = data
+    (app / "main").write_bytes(module(code, 1))
 
 
 def run(status, *args, error=None):
