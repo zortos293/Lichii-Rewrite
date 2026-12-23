@@ -591,6 +591,12 @@ TEST_CASE_METHOD(GraphicsFixture<Trace>, "A64 feedback rejects unsupported bindi
     SECTION("pause without begin") {
         m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, control});
     }
+    SECTION("temporary pause without begin") {
+        m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, 0});
+    }
+    SECTION("temporary resume without pause") {
+        m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, 0});
+    }
     SECTION("resume without pause") {
         m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, control});
     }

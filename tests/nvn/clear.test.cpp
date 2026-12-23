@@ -1190,8 +1190,13 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>,
     m.Call("nvnCommandBufferBindVertexStreamState", {kCommand, 2, kBuilder + 16});
     m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, kGpu + 0x3000, 3 * sizeof(quad)});
     m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 1, kGpu + 0x4000, 4});
+    u64 pause_control = control;
     SECTION("single binding") {
         m.Call("nvnCommandBufferBindTransformFeedbackBuffer", {kCommand, 0, output, 256});
+    }
+    SECTION("temporary pause retains private counters without publishing or importing them") {
+        m.Call("nvnCommandBufferBindTransformFeedbackBuffer", {kCommand, 0, output, 256});
+        pause_control = 0;
     }
     SECTION("plural binding copies the guest range at record time") {
         REQUIRE(m.arena->Write(kBuilder, std::array<u64, 2>{output, 256}));
@@ -1201,10 +1206,10 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>,
     m.Call("nvnCommandBufferBeginTransformFeedback", {kCommand, control});
     m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, control, control + 64, 20});
     m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 0, 6, 0, 1});
-    m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, control});
+    m.Call("nvnCommandBufferPauseTransformFeedback", {kCommand, pause_control});
     m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 6, 6, 0, 1});
     m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, control, control + 128, 20});
-    m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, control});
+    m.Call("nvnCommandBufferResumeTransformFeedback", {kCommand, pause_control});
     m.Call("nvnCommandBufferDrawArraysInstanced", {kCommand, 4, 12, 6, 0, 1});
     m.Call("nvnCommandBufferEndTransformFeedback", {kCommand, control});
     m.Call("nvnCommandBufferBindVertexBuffer", {kCommand, 0, output, 96});
@@ -1217,7 +1222,8 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>,
     m.Call("nvnQueueFinish", {kQueue});
     using Control = std::array<u32, 5>;
     CHECK(m.arena->Read<Control>(kStorage + 0x6040) == Control{8, 16, 24, 32, 40});
-    CHECK(m.arena->Read<Control>(kStorage + 0x6080) == Control{8, 48});
+    const Control paused = pause_control ? Control{8, 48} : Control{8, 16, 24, 32, 40};
+    CHECK(m.arena->Read<Control>(kStorage + 0x6080) == paused);
     CHECK(m.arena->Read<Control>(kStorage + 0x6000) == Control{8, 96});
     CHECK(m.arena->Read<u32>(kStorage + 0x5000 + 96) == 0xdeadbeef);
     for (u32 i = 0; i < 24; ++i) {

@@ -126,8 +126,9 @@ registration occurs for a bind alone. The owner registers a new pair through
 
 Transform feedback uses one output range, bound singly or as a one-element list.
 Begin writes the vertex stride to the [control block](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/vk/xfb.c#L29-L63)
-and resets four private byte counters. Pause and end publish those counters;
-resume reloads them. Only active direct draws get a capture target. Paused draws
+and resets four private byte counters. With a control address, pause and end
+publish the counters and resume reloads them. A temporary pause and resume
+with address zero keep the private counters. Only active direct draws get a capture target. Paused draws
 still rasterize. The queue retains the live counters across submissions and each
 batch pins the ranges it uses. `DrawTransformFeedback` reads the stride and first
 byte count after earlier writes land, then draws that many complete vertices

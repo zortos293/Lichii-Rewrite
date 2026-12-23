@@ -464,17 +464,16 @@ struct Builder {
     Status Record(const FeedbackControl& control) {
         using enum FeedbackStep;
         auto& session = queue.feedback;
-        if (control.address % 4 || !control.address) {
+        if (control.address % 4 || (control.step == Begin && !control.address)) {
             return std::unexpected(InvalidMemory);
         }
-        auto target = Buffer(control.address, 20);
-        if (!target) {
-            return std::unexpected(target.error());
-        }
-        auto guest = target->value;
         if (control.step == Begin) {
             if (session || !queue.feedback_stride) {
                 return std::unexpected(InvalidCommand);
+            }
+            const auto target = Buffer(control.address, 4);
+            if (!target) {
+                return std::unexpected(target.error());
             }
             const std::array<u32, 5> initial{queue.feedback_stride};
             auto live = resources.Upload(std::as_bytes(std::span{initial}));
@@ -483,8 +482,8 @@ struct Builder {
             }
             batch.leases.push_back(live->owner);
             auto stride = live->value;
-            stride.size = guest.size = 4;
-            batch.commands.emplace_back(CopyCall{batch.submission, stride, guest});
+            stride.size = 4;
+            batch.commands.emplace_back(CopyCall{batch.submission, stride, target->value});
             live->value.offset += 4;
             live->value.size = 16;
             session.emplace(std::move(*live), queue.feedback_stride);
@@ -494,20 +493,26 @@ struct Builder {
             (control.step == Pause && session->paused)) {
             return std::unexpected(InvalidCommand);
         }
-        batch.leases.push_back(session->counters.owner);
-        guest.offset += 4;
-        guest.size = 16;
-        const auto live = session->counters.value;
-        if (control.step == Resume) {
-            batch.commands.emplace_back(CopyCall{batch.submission, guest, live});
-            session->paused = false;
-        } else {
-            batch.commands.emplace_back(CopyCall{batch.submission, live, guest});
-            if (control.step == End) {
-                session.reset();
-            } else {
-                session->paused = true;
+        if (control.address) {
+            auto target = Buffer(control.address, 20);
+            if (!target) {
+                return std::unexpected(target.error());
             }
+            auto guest = target->value;
+            guest.offset += 4;
+            guest.size = 16;
+            batch.leases.push_back(session->counters.owner);
+            const auto live = session->counters.value;
+            if (control.step == Resume) {
+                batch.commands.emplace_back(CopyCall{batch.submission, guest, live});
+            } else {
+                batch.commands.emplace_back(CopyCall{batch.submission, live, guest});
+            }
+        }
+        if (control.step == End) {
+            session.reset();
+        } else {
+            session->paused = control.step == Pause;
         }
         return {};
     }
