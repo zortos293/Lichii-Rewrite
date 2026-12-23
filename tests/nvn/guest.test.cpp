@@ -62,7 +62,13 @@ struct Trace final : Renderer, Mappings {
     }
     void Map(PoolId, GuestRange) override { FAIL(); }
     void LandWrites(GuestRange) override { FAIL(); }
-    void WillRead(GuestRange) override { FAIL(); }
+    std::optional<GuestRange> expected_read;
+    void WillRead(GuestRange range) override {
+        REQUIRE(expected_read);
+        CHECK(range.address == expected_read->address);
+        CHECK(range.size == expected_read->size);
+        expected_read.reset();
+    }
     void Unmap(GuestRange) override { FAIL(); }
     std::vector<std::pair<BufferRange, Viewport>> draws;
     std::vector<BufferRange> draw_buffers;
@@ -614,8 +620,10 @@ TEST_CASE_METHOD(GraphicsFixture<Trace>, "Feedback draw reads whole vertex count
         control = {8, 0};
     }
     REQUIRE(m.arena->Write(kStorage + 0x5000, control));
+    m.trace.expected_read = GuestRange{kStorage + 0x5000, 8};
     m.pins.emplace(*m.arena);
     const auto result = m.guest.Pump();
+    CHECK_FALSE(m.trace.expected_read);
     if (control[1]) {
         REQUIRE_FALSE(result);
         CHECK(result.error() == Error::InvalidMemory);
