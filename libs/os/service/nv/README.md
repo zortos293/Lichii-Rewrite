@@ -7,6 +7,11 @@ The service keeps the transfer object after the client closes its handle. Clear 
 process handle table during teardown. `SetAruid` binds the client ID. The graphics
 firmware margin setting is recorded only: there is no firmware allocator.
 
+Each registry assigns non-reused nvmap IDs across its drivers. A driver can only
+operate on its own handles. VI resolves IDs for the same process object, never by
+the PID in a parcel. The last `Free` or teardown of the driver invalidates the ID.
+Opening a new driver at the same guest address cannot revive a stale slot.
+
 Three virtual devices open. Nothing opens a host device or forwards a host ioctl.
 
 | Device | Supported requests |

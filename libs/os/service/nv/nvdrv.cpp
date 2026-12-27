@@ -47,14 +47,33 @@ struct Allocation {
     bool uncached;
 };
 
+struct Driver;
+
 struct Mapping {
+    const Driver* owner;
+    const Process* client;
     u32 size;
     u32 refs = 1;
     std::optional<Allocation> allocation{};
 };
 
+} // namespace
+
+struct Directory {
+    std::mutex mutex;
+    std::map<u32, Mapping> mappings;
+    u32 next_handle = 1;
+};
+
+namespace {
+
 struct Driver final : INvDrvServices {
-    explicit Driver(Process& owner) : client(owner) {}
+    Driver(Process& owner, std::shared_ptr<Directory> directory)
+        : client(owner), maps(std::move(directory)) {}
+    ~Driver() override {
+        const std::scoped_lock lock{maps->mutex};
+        std::erase_if(maps->mappings, [this](const auto& entry) { return entry.second.owner == this; });
+    }
 
     Result Initialize(u32 size, Ref<Process> process, Ref<TransferMemory> memory, u32& error) override {
         const std::scoped_lock lock{mutex};
@@ -300,15 +319,18 @@ private:
         constexpr u32 kFree = 0xc0180105;
         constexpr u32 kParam = 0xc00c0109;
         constexpr u32 kGetId = 0xc008010e;
+        const std::scoped_lock lock{maps->mutex};
+        auto& mappings = maps->mappings;
         if (request == kCreate) {
             if (!args[0]) {
                 return kBadParameter;
             }
-            if (mappings.size() >= 8191 || !next_handle) {
+            if (mapping_count >= 8191 || !maps->next_handle) {
                 return kInsufficientMemory;
             }
-            args[1] = next_handle++;
-            mappings.emplace(args[1], Mapping{args[0]});
+            args[1] = maps->next_handle++;
+            mappings.emplace(args[1], Mapping{this, &client, args[0]});
+            ++mapping_count;
             return kOk;
         }
         if (request != kFromId && request != kAlloc && request != kFree && request != kParam &&
@@ -317,7 +339,7 @@ private:
             return kNotImplemented;
         }
         const auto it = mappings.find(request == kGetId ? args[1] : args[0]);
-        if (it == mappings.end()) {
+        if (it == mappings.end() || it->second.owner != this) {
             return kBadValue;
         }
         auto& map = it->second;
@@ -366,6 +388,7 @@ private:
                     args[5] = allocation.uncached;
                 }
                 mappings.erase(it);
+                --mapping_count;
             }
             break;
         }
@@ -378,15 +401,40 @@ private:
     std::optional<ipc::AppletResourceUserId> aruid;
     bool firmware_margin = false;
     std::array<std::optional<File>, 256> files;
-    std::map<u32, Mapping> mappings;
-    u32 next_handle = 1;
+    std::shared_ptr<Directory> maps;
+    u32 mapping_count = 0;
 };
 
 } // namespace
 
+std::shared_ptr<Directory> Maps(ServiceRegistry& registry) {
+    if (!registry.nvmap) {
+        registry.nvmap = std::make_shared<Directory>();
+    }
+    return registry.nvmap;
+}
+
+std::optional<u64> Resolve(Directory& maps, Process& client, u32 id, u32 offset, u32 size) {
+    const std::scoped_lock lock{maps.mutex};
+    const auto it = maps.mappings.find(id);
+    if (it == maps.mappings.end()) {
+        return std::nullopt;
+    }
+    const auto& map = it->second;
+    if (map.client != &client || !map.allocation || !size || offset > map.size || size > map.size - offset) {
+        return std::nullopt;
+    }
+    const u64 address = map.allocation->address + offset;
+    if (!client.Memory().Access(address, size, MemoryPermission::ReadWrite)) {
+        return std::nullopt;
+    }
+    return address;
+}
+
 void Register(ServiceRegistry& registry) {
-    registry.Register(INvDrvServices::kInfo,
-                      [](Process& client) { return std::make_shared<Driver>(client); });
+    registry.Register(INvDrvServices::kInfo, [maps = Maps(registry)](Process& client) {
+        return std::make_shared<Driver>(client, maps);
+    });
 }
 
 } // namespace lichii::os::service::nv

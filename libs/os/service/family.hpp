@@ -7,6 +7,10 @@
 
 namespace lichii::os::service {
 
+namespace nv {
+struct Directory;
+}
+
 std::span<const ipc::InterfaceInfo* const> DeclaredServices();
 
 // Populate once before starting guest threads. The registry outlives all the sessions it opens.
@@ -21,6 +25,8 @@ public:
     void Register(const ipc::InterfaceInfo& info, Factory factory);
     bool Contains(std::string_view name) const;
     ipc::ObjectRef Open(std::string_view name, Process& client) const;
+
+    std::shared_ptr<nv::Directory> nvmap;
 
 private:
     std::map<std::string_view, Factory> factories_;
