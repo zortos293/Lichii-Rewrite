@@ -278,7 +278,24 @@ single-sample 2D D32F surface, including its padded storage, and retains its lea
 until completion. An image barrier lands pending writes at that point, even if a
 previous submission bound the target. [Depth decompression](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1871-L1873)
 is unnecessary for these uncompressed surfaces. This is not a multisample resolve.
-`SaveZCullData` and `RestoreZCullData` remain unsupported.
+
+`SaveZCullData` and `RestoreZCullData` transfer **software depth bounds**, not depth
+pixels. They require the same D32F surface, a 32-byte aligned GPU address and a
+resident, non-overlapping range covering at least `TextureGetZCullStorageSize`.
+Replay pins both mappings through completion and lands earlier writes before each
+transfer. The [region size](https://github.com/devkitPro/deko3d/blob/373bfd43d8b2d805fa2eb7d406dbb823032df958/source/maxwell/gpu_3d_zcull.cpp#L7-L26)
+is capacity, not a measured write count. A short range rejects the whole submission
+before execution. We do not know how a console handles that input.
+
+The queue caches the minimum and maximum D32F values of each 32×32 tile, including
+partial edge tiles. A NaN makes that tile unbounded. A save writes just those float
+pairs in tile row order, leaving the rest of the allocation alone. This opaque
+representation is local to Lichii, not an NVIDIA encoding. A restore accepts bounds
+only if they enclose the current ones. Otherwise the queue drops the cache. Changes
+of surface or storage generation and full invalidation barriers also force a rebuild
+from the image before reuse. Later saves reuse valid bounds without rescanning depth.
+Vulkan still tests every draw against the actual attachment. Restoring older bounds
+cannot undo a depth write or suppress a draw.
 
 Replay applies recorded row and image strides in queue order, including nested lists.
 Image stride is the spacing between slices. Only single-slice copies are supported.

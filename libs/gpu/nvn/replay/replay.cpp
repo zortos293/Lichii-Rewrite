@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
+#include <cstring>
 #include <deque>
 #include <limits>
 
 #include "base/unimplemented.hpp"
+#include "gpu/image/layout.hpp"
 
 namespace lichii::gpu::nvn {
 namespace {
@@ -60,8 +63,87 @@ bool Write(const detail::WriteReport& report, Renderer& renderer, QueueId queue,
     return memory.Write(address, CounterData{count, GraphicsTicks(*ns)});
 }
 
+struct ZCullCache {
+    struct Bounds {
+        f32 low = std::numeric_limits<f32>::infinity();
+        f32 high = -std::numeric_limits<f32>::infinity();
+
+        void Include(f32 value) {
+            if (std::isnan(value)) {
+                low = -std::numeric_limits<f32>::infinity();
+                high = std::numeric_limits<f32>::infinity();
+            } else {
+                low = std::min(low, value);
+                high = std::max(high, value);
+            }
+        }
+    };
+    static_assert(sizeof(Bounds) == 2 * sizeof(f32));
+    std::optional<ImageView> source;
+    std::vector<Bounds> tiles;
+
+    bool Rebuild(const ImageView& depth, const ReportTarget& target) {
+        const auto layout = image::DescribeMip(depth);
+        const auto pixels = target.memory.ReadBytes({target.address, layout->guest_bytes});
+        if (pixels.empty()) {
+            return false;
+        }
+        const auto width = depth.extent.width;
+        const auto height = depth.extent.height;
+        const auto columns = ZCullTransfer::Tiles(width);
+        constexpr auto tile = ZCullTransfer::kTile;
+        tiles.assign(columns * ZCullTransfer::Tiles(height), {});
+        for (u32 y = 0; y < height; ++y) {
+            for (u32 x = 0; x < width; ++x) {
+                f32 value;
+                std::memcpy(&value, pixels.data() + layout->ByteOffset(x * sizeof(value), y, 0),
+                            sizeof(value));
+                tiles[y / tile * columns + x / tile].Include(value);
+            }
+        }
+        source = depth;
+        return true;
+    }
+
+    bool Transfer(const detail::ZCull& command, Resources& resources) {
+        auto depth = command.depth;
+        depth.storage.generation = resources.Generation(depth.storage);
+        if (source != depth && !Rebuild(depth, command.pixels)) {
+            return false;
+        }
+        const auto& [memory, address] = command.bounds;
+        auto range = command.buffer;
+        range.size = tiles.size() * sizeof(Bounds);
+        range.generation = resources.Generation(range);
+        const GuestRange payload{address, range.size};
+        if (command.operation == ZCullTransfer::Save) {
+            const auto target = memory.View(payload);
+            if (target.empty()) {
+                return false;
+            }
+            std::memcpy(target.data(), tiles.data(), range.size);
+            resources.Written(range);
+        } else {
+            const auto saved = memory.ReadBytes(payload);
+            if (saved.empty()) {
+                return false;
+            }
+            for (std::size_t i = 0; i < tiles.size(); ++i) {
+                Bounds candidate;
+                std::memcpy(&candidate, saved.data() + i * sizeof(Bounds), sizeof(Bounds));
+                if (!(candidate.low <= tiles[i].low && candidate.high >= tiles[i].high)) {
+                    source.reset();
+                    return true;
+                }
+                tiles[i] = candidate;
+            }
+        }
+        return true;
+    }
+};
+
 bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64& baseline,
-             bool& render_enabled) {
+             bool& render_enabled, ZCullCache& zcull) {
     const auto submission = batch.submission;
     const auto& programs = *batch.programs;
     const auto refresh = [&](BufferRange& range) { range.generation = resources.Generation(range); };
@@ -226,8 +308,17 @@ bool Execute(detail::Batch& batch, Renderer& renderer, Resources& resources, u64
                 return false;
             }
             resources.Written(report->range);
+        } else if (const auto* data = std::get_if<detail::ZCull>(&command)) {
+            renderer.Barrier(submission, BarrierKind::All);
+            if (!zcull.Transfer(*data, resources)) {
+                return false;
+            }
         } else {
-            renderer.Barrier(submission, std::get<BarrierKind>(command));
+            const auto kind = std::get<BarrierKind>(command);
+            if (kind == BarrierKind::All) {
+                zcull.source.reset();
+            }
+            renderer.Barrier(submission, kind);
         }
     }
     return true;
@@ -241,6 +332,7 @@ struct Replay::Queue {
     u64 sample_baseline{};
     bool render_enabled{true};
     bool closed{};
+    ZCullCache zcull;
     detail::QueueState state;
     std::deque<detail::Batch> pending, issued;
 };
@@ -274,6 +366,7 @@ bool Replay::Close(QueueId queue) {
         }
     }
     it->second.state = {};
+    it->second.zcull = {};
     it->second.closed = true;
     return true;
 }
@@ -349,7 +442,8 @@ std::size_t Replay::Pump() {
             for (auto wait : batch.waits) {
                 renderer_.Wait(submission, queues_.at(wait.queue).point, static_cast<u64>(wait.id));
             }
-            if (!Execute(batch, renderer_, resources_, stream.sample_baseline, stream.render_enabled)) {
+            if (!Execute(batch, renderer_, resources_, stream.sample_baseline, stream.render_enabled,
+                         stream.zcull)) {
                 failed_ = true;
                 return count;
             }
