@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2014 The Android Open Source Project
+// History layout and buffer states: Lichii 13f11ebf49fdf239, nvnflinger.
 #pragma once
 
 #include "os/service/nv/register.hpp"
@@ -32,23 +37,38 @@ class Producer {
 public:
     Result Transact(Process& client, nv::Directory& maps, u32 code, std::span<const u8> input,
                     std::span<u8> output, i32 binder, std::optional<FrameQueue>& queue);
-    bool Release(Process& client, nv::Directory& maps, const Framebuffer& frame);
+    void Acquire(const Framebuffer& frame);
+    bool Release(Process& client, nv::Directory& maps, const Framebuffer& frame, bool presented);
     bool HasBuffers() const { return !slots_.empty(); }
     Ref<Event> available = MakeRef<Event>();
 
 private:
+    enum class State : u32 { Free = 0, Queued = 2, Acquired = 3 };
+    struct Entry {
+        u64 number;
+        i64 queued, presented;
+        State state;
+        u32 padding = 0;
+    };
+    static_assert(sizeof(Entry) == 32);
+
     struct Slot {
         GraphicBuffer buffer;
         u64 address;
         bool dequeued = false;
         bool requested = false;
         std::shared_ptr<const Framebuffer> frame{};
+        u64 number = 0;
         bool Busy() const { return dequeued || frame; }
     };
     bool Configure(Process& client, nv::Directory& maps, std::span<const u32> args);
     Result Dequeue(Process& client, nv::Directory& maps, std::span<const u32> args, std::span<u8> output);
+    Result History(i32 request, std::span<u8> output) const;
     void UpdateAvailability(Process& client, nv::Directory& maps);
     std::map<u32, Slot> slots_;
+    static constexpr u32 kHistorySize = 8;
+    std::array<Entry, kHistorySize> history_{};
+    u64 sequence_ = 0;
     u32 api_ = 0;
 };
 

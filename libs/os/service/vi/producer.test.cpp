@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: Copyright 2026 Amberlith contributors
+// History cases: Amberlith 21c75b5ff574a4b7, source/tests/t_binder.c and source/binderref.c.
 #include "os/service/vi/client.test.hpp"
 
 #include "os/service/vi/producer.hpp"
@@ -102,6 +105,143 @@ struct FrameClient : ProducerClient {
         Parcel(1, std::array{0u});
     }
 };
+
+TEST_CASE_METHOD(FrameClient, "VI history returns the newest eight accepted queues on one producer") {
+    REQUIRE(Parcel(17, std::array{0u}) == Reply{12, 16, 0, 28, 0xffffffea, 0, 0});
+    REQUIRE(Parcel(17, std::array{8u}) == Reply{12, 16, 0, 28, 0, 0, 0});
+    Prepare();
+    Parcel(7, kQueue, kOperationFailed, 35);
+    Parcel(8, std::array<u32, 12>{0, 36});
+    for (u32 n = 1; n <= 10; ++n) {
+        REQUIRE(Parcel(3, kDequeue)[4] == 0);
+        Parcel(7, kQueue);
+        if (n == 3 || n == 10) {
+            const auto count = std::min(n, 8u);
+            const auto size = 28 + count * 32;
+            Parcel(17, std::array{8u}, kOperationFailed, size - 1);
+            const auto reply = Parcel(17, std::array{8u}, kSuccess, size);
+            REQUIRE(reply[0] == size - 16);
+            REQUIRE(reply[4] == 0);
+            REQUIRE(reply[5] == count);
+            for (u32 i = 0; i < count; ++i) {
+                REQUIRE(reply[6 + 8 * i] == n - i);
+                REQUIRE(reply[7 + 8 * i] == 0);
+                REQUIRE(reply[13 + 8 * i] == 0);
+            }
+            REQUIRE(reply[6 + 8 * count] == 0);
+            REQUIRE(Parcel(17, std::array{0x7fffffffu}) == reply);
+            const auto one = Parcel(17, std::array{1u});
+            REQUIRE(one[0] == 44);
+            REQUIRE(one[5] == 1);
+            REQUIRE(one[6] == n);
+            REQUIRE(one[14] == 0);
+        }
+        const auto frame = display->Acquire();
+        REQUIRE(frame);
+        REQUIRE(display->Complete(*frame, true));
+    }
+}
+
+TEST_CASE_METHOD(FrameClient, "VI history distinguishes queue, acquire, presentation and failed release") {
+    Prepare();
+    const auto now = [] {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    };
+    const auto time = [](const Reply& reply, u32 index) {
+        i64 ns;
+        std::memcpy(&ns, &reply[index], sizeof(ns));
+        return ns;
+    };
+    const auto before = now();
+    Parcel(7, kQueue);
+    const auto queued = Parcel(17, std::array{8u});
+    REQUIRE(time(queued, 8) >= before);
+    REQUIRE(time(queued, 8) <= now());
+    REQUIRE(time(queued, 10) == 0);
+    REQUIRE(queued[12] == 2);
+    const auto frame = display->Acquire();
+    REQUIRE(frame);
+    REQUIRE(display->Presented(binder));
+    auto acquired = queued;
+    acquired[12] = 3;
+    REQUIRE(Parcel(17, std::array{8u}) == acquired);
+    const auto start = now();
+    REQUIRE(display->Complete(*frame, true));
+    const auto completed = Parcel(17, std::array{8u});
+    REQUIRE(completed[12] == 0);
+    REQUIRE(time(completed, 8) == time(queued, 8));
+    REQUIRE(time(completed, 10) >= start);
+    REQUIRE(time(completed, 10) <= now());
+    Parcel(3, kDequeue);
+    Parcel(7, kQueue);
+    const auto second = display->Acquire();
+    REQUIRE(second);
+    REQUIRE_FALSE(display->Complete(*second, false));
+    const auto failed = Parcel(17, std::array{8u});
+    REQUIRE(failed[12] == 0);
+    REQUIRE(time(failed, 10) == 0);
+    REQUIRE(std::equal(completed.begin() + 6, completed.begin() + 14, failed.begin() + 14));
+}
+
+TEST_CASE_METHOD(FrameClient, "VI history ignores a completion after its record has been evicted") {
+    const auto id = Allocate();
+    Parcel(14, Buffer(id));
+    Parcel(14, Buffer(id, 1, 8192));
+    Parcel(3, kDequeue);
+    Parcel(1, std::array{0u});
+    Parcel(7, kQueue);
+    const auto old = display->Acquire();
+    REQUIRE(old);
+    auto queue = kQueue;
+    queue[0] = 1;
+    for (u32 n = 0; n < 8; ++n) {
+        REQUIRE(Parcel(3, kDequeue)[4] == 1);
+        Parcel(1, std::array{1u});
+        Parcel(7, queue);
+        const auto frame = display->Acquire();
+        REQUIRE(frame);
+        REQUIRE_FALSE(display->Complete(*frame, false));
+    }
+    const auto recent = Parcel(17, std::array{8u});
+    REQUIRE(recent[6] == 9);
+    REQUIRE(display->Complete(*old, true));
+    REQUIRE(Parcel(17, std::array{8u}) == recent);
+}
+
+TEST_CASE_METHOD(FrameClient, "VI history rejects malformed requests and stale or foreign binders") {
+    Parcel(17, {}, kOperationFailed);
+    Parcel(17, std::array{8u, 0u}, kOperationFailed);
+    Parcel(17, std::array{0u}, kOperationFailed, 27);
+    REQUIRE(Parcel(17, std::array{0xffffffffu}) == Reply{12, 16, 0, 28, 0xffffffea, 0, 0});
+    Prepare();
+    Parcel(7, kQueue);
+    const auto frame = display->Acquire();
+    REQUIRE(frame);
+    const auto prior = Parcel(17, std::array{8u});
+    const auto other = Object(Service("vi:u"), Request(0, 1));
+    const auto foreign = Object(other, Request(100));
+    Send(foreign, Request(0, 3).Map(kIn, 100, true).Map(kOut, 400).Arg(0, binder).Arg(1, 17u),
+         result::vi::kNotFound);
+    const auto first = binder;
+    Send(app, Request(2030, 4).Map(kOut, 0x3c));
+    binder = process->Memory().Read<i32>(kOut + 24).value();
+    Connect();
+    REQUIRE(Parcel(17, std::array{8u})[5] == 0);
+    binder = first;
+    REQUIRE(Parcel(17, std::array{8u}) == prior);
+    Parcel(11, std::array{2u});
+    Parcel(17, std::array{8u}, kOperationFailed);
+    Connect();
+    REQUIRE(Parcel(17, std::array{8u})[5] == 0);
+    Prepare();
+    Parcel(7, kQueue);
+    const auto fresh = Parcel(17, std::array{8u});
+    REQUIRE(fresh[6] == 1);
+    REQUIRE_FALSE(display->Complete(*frame, true));
+    REQUIRE(Parcel(17, std::array{8u}) == fresh);
+    Send(app, Request(2031, 2).Arg(0, 0x10000ULL));
+    Parcel(17, std::array{8u}, result::vi::kNotFound);
+}
 
 TEST_CASE("VI bounds the padded storage grid, not just the visible rectangle") {
     const auto registration = Buffer(1);

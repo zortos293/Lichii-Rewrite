@@ -59,13 +59,25 @@ struct Screen final : Display {
         return std::nullopt;
     }
 
+    Layer* Binder(i32 binder) {
+        for (auto& [id, layer] : layers) {
+            if (binder > 0 && layer.binder == binder) {
+                return &layer;
+            }
+        }
+        return nullptr;
+    }
+
     std::shared_ptr<const Framebuffer> Acquire() override {
         const std::scoped_lock lock{mutex};
         while (queue && !queue->empty()) {
             auto frame = queue->front().lock();
             queue->pop_front();
             if (frame) {
-                return frame;
+                if (auto* layer = Binder(frame->binder)) {
+                    layer->producer.Acquire(*frame);
+                    return frame;
+                }
             }
         }
         return {};
@@ -113,12 +125,8 @@ struct Connection {
     }
 
     Layer* Binder(i32 binder) {
-        for (auto& [id, layer] : screen->layers) {
-            if (binder > 0 && layer.owner == this && layer.binder == binder) {
-                return &layer;
-            }
-        }
-        return nullptr;
+        auto* layer = screen->Binder(binder);
+        return layer && layer->owner == this ? layer : nullptr;
     }
 
     Result Open(u64& id, u64 aruid, Output output, i64& size, bool stray) {
@@ -181,23 +189,18 @@ struct Connection {
 
 bool Screen::Finish(i32 binder, const Framebuffer* frame, bool presented) {
     const std::scoped_lock lock{mutex};
-    for (auto& [id, layer] : layers) {
-        if (binder <= 0 || layer.binder != binder) {
-            continue;
-        }
-        if (frame && !layer.producer.Release(layer.owner->client, *maps, *frame)) {
-            return false;
-        }
-        if (!presented) {
-            return false;
-        }
-        layer.presenting->Signal();
-        if (!layer.producer.HasBuffers()) {
-            layer.producer.available->Signal();
-        }
-        return true;
+    auto* layer = Binder(binder);
+    if (!layer || (frame && !layer->producer.Release(layer->owner->client, *maps, *frame, presented))) {
+        return false;
     }
-    return false;
+    if (!presented) {
+        return false;
+    }
+    layer->presenting->Signal();
+    if (!layer->producer.HasBuffers()) {
+        layer->producer.available->Signal();
+    }
+    return true;
 }
 
 class Relay final : public IHOSBinderDriver {

@@ -46,6 +46,22 @@ wait for the graphics owner. The slot remains busy while queued or acquired.
 does not signal presentation. Disconnect and layer close discard pending frames;
 a late completion cannot release a replacement slot or signal the new opening.
 
+`GetBufferHistory` (17) takes one signed 32-bit count on a connected CPU producer.
+It returns the last eight accepted queues at most, newest first, limited to the
+requested count. Each connection to a layer starts at frame 1. Disconnect or
+layer close clears the history. A rejected queue or cancellation adds no entry.
+
+The reply payload is a status, a count, the entries and a final zero status.
+A nonpositive request returns `BadValue` (-22), zero count and zero status.
+A malformed request or short output fails the transaction without writing a reply.
+Each 32-byte entry contains a 64-bit frame number, two signed 64-bit times, a
+32-bit state and four zero bytes. Times are monotonic nanoseconds at queue
+acceptance and successful `Complete`, not an estimate of scanout. The second
+time stays zero until success. State changes from queued (2) to acquired (3)
+to free (0), including release after a failed present.
+
+This is Amberlith's emulator layout B. The console layout is unknown.
+
 No compositor, hotplug source, mode changes, service permission model,
 NVN window ABI, texture acquisition or renderer is provided here.
 Command 2103 has no verified semantics and remains undeclared. `@stub` declarations
@@ -59,8 +75,15 @@ bad buffers, stale IDs and teardown. It does not boot an NRO or draw a frame.
 ## Sources
 
 - [ScarletNX vi.c](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/hle/services/vi.c):
-  display geometry, parcels, scaling and indirect memory. We reject invalid dimensions
+  display geometry, parcels, scaling and indirect memory. Transaction 17 there
+  returns status alone. We reject invalid dimensions
   and short native window buffers rather than wrapping sizes or opening unusable layers.
+- [MaranBr's Eden history implementation in Lichii](https://github.com/zortos293/lichii/commit/13f11ebf49fdf2394784d046950a368805260382)
+  (GPL-3.0-or-later): reply layout, state values, numbering, limit and order.
+  We track actual consumer events instead of setting both times when queuing.
+- [Amberlith Display](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/docs/families/Display.md)
+  and [binder judge](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/binderref.c)
+  (GPL-3.0-or-later): parcel framing and cases after zero, three and ten frames.
 - [Amberlith RunVi](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/tests/t_service.c#L3084)
   and [judges](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/serviceref.c#L1940).
 - [libnx display startup](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/display/default_window.c)
