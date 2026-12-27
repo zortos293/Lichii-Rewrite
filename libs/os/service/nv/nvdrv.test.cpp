@@ -230,6 +230,25 @@ TEST_CASE_METHOD(Nv, "control GPU refuses malformed characteristics without modi
     REQUIRE(mem.Read<decltype(guard)>(kOut).value() == guard);
 }
 
+TEST_CASE_METHOD(Nv, "control GPU reports Zcull geometry in the output-only Switch 1 layout") {
+    Initialize();
+    const auto fd = Open("/dev/nvhost-ctrl-gpu");
+    auto& mem = process->Memory();
+    auto query = [fd](u32 out) {
+        return Request(1, 2).Pointer().Map(0, 0, true).Map(kOut, out).Arg(0, fd).Arg(1, 0x80284702u);
+    };
+    using Buffer = std::array<u32, 11>;
+    Buffer guard;
+    guard.fill(0xcdcdcdcd);
+    REQUIRE(mem.Write(kOut, guard));
+    REQUIRE(Send(driver, query(39))[8] == 4);
+    REQUIRE(Send(driver, Ioctl(fd, 0xc0284702, 40))[8] == 1);
+    REQUIRE(mem.Read<Buffer>(kOut).value() == guard);
+    REQUIRE(Send(driver, query(40))[8] == 0);
+    REQUIRE(mem.Read<Buffer>(kOut).value() ==
+            Buffer{32, 32, 1024, 2048, 32, 32, 192, 32, 64, 16, 0xcdcdcdcd});
+}
+
 constexpr u32 kRegister = 0xc004001f;
 constexpr u32 kUnregister = 0xc0040020;
 

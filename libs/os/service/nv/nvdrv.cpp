@@ -338,13 +338,20 @@ private:
             std::memcpy(output.Bytes().data() + sizeof(header), &kCharacteristics, sizeof(kCharacteristics));
             return kOk;
         }
-        if (request == 0x80044701) {
-            constexpr u32 kZcullContextSize = 1;
-            if (output.Count() < sizeof(u32)) {
+        auto write = [output](const auto& value) {
+            if (output.Count() < sizeof(value)) {
                 return kBadParameter;
             }
-            std::memcpy(output.Bytes().data(), &kZcullContextSize, sizeof(u32));
+            std::memcpy(output.Bytes().data(), &value, sizeof(value));
             return kOk;
+        };
+        if (request == 0x80044701) {
+            constexpr u32 kZcullContextSize = 1;
+            return write(kZcullContextSize);
+        }
+        if (request == 0x80284702) {
+            constexpr std::array<u32, 10> kZcullInfo{32, 32, 1024, 2048, 32, 32, 192, 32, 64, 16};
+            return write(kZcullInfo);
         }
         if (request != kTpcMasks) {
             Unimplemented("nns::nvdrv::INvDrvServices::Ioctl::ControlGpu");
