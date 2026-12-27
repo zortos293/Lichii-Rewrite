@@ -3,11 +3,45 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <semaphore>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "session/core/romfs_snapshot.hpp"
+
 namespace lichii::session::headless {
 namespace {
+
+TEST_CASE("A pending RomFS flush keeps the loading thread responsive without publishing early") {
+    struct Disk {
+        std::binary_semaphore resume{0};
+        bool success = true;
+
+        bool Flush() { return resume.try_acquire_for(std::chrono::seconds{5}) && success; }
+    } disk;
+    const auto loader = std::this_thread::get_id();
+    int pulses = 0;
+    bool cancel = false;
+    auto progress = [&] {
+        if (++pulses == 2) {
+            disk.resume.release();
+        }
+        return std::this_thread::get_id() == loader && (!cancel || pulses < 2);
+    };
+    SECTION("Success") {
+        CHECK(FlushSnapshot(disk, progress));
+    }
+    SECTION("Disk error") {
+        disk.success = false;
+        CHECK_FALSE(FlushSnapshot(disk, progress));
+    }
+    SECTION("Cancelled while flushing") {
+        cancel = true;
+        CHECK_FALSE(FlushSnapshot(disk, progress));
+    }
+    CHECK(pulses >= 2);
+}
 
 TEST_CASE("RomFS directory mounts own their bytes, not host names or live file handles") {
     namespace fs = std::filesystem;
