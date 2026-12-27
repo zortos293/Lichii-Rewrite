@@ -36,6 +36,39 @@ constexpr u32 kFileOperationFailed = 0x30003;
 
 enum class Device { Nvmap, ControlGpu, HostControl };
 
+struct Gm20bCharacteristics {
+    u32 arch = 0x120;
+    u32 impl = 0xb;
+    u32 revision = 0xa1;
+    u32 gpc_count = 1;
+    u64 l2_bytes = 0x40000;
+    u64 dedicated_video_bytes = 0;
+    u32 tpcs_per_gpc = 2;
+    u32 bus_type = 0x20;
+    u32 big_page_size = 0x20000;
+    u32 compression_page_size = 0x20000;
+    u32 pde_coverage_bits = 27;
+    u32 available_big_page_sizes = 0;
+    u32 gpc_mask = 1;
+    u32 sm_version = 0x503;
+    u32 spa_version = 0x503;
+    u32 warp_count = 0x80;
+    u32 gpu_va_bits = 40;
+    u32 reserved = 0;
+    u64 driver_flags = 0;
+    std::array<u32, 6> engine_classes{};
+    u32 max_fbps = 1;
+    u32 fbp_mask = 0;
+    u32 max_ltc_per_fbp = 2;
+    u32 max_lts_per_ltc = 1;
+    u32 max_tex_per_tpc = 0;
+    u32 max_gpcs = 1;
+    std::array<u32, 2> rop_l2_masks{0x21d70, 0};
+    char chip_name[8] = "gm20b";
+    u64 compbit_store_base = 0;
+};
+static_assert(sizeof(Gm20bCharacteristics) == 0xa0);
+
 struct File {
     Device device;
     std::vector<Ref<Event>> events;
@@ -289,6 +322,22 @@ private:
     }
 
     static u32 ControlGpu(u32 request, In input, Out output) {
+        if (request == 0xc0b04705) {
+            constexpr Gm20bCharacteristics kCharacteristics{};
+            std::array<u64, 2> header;
+            constexpr auto kSize = sizeof(header) + sizeof(kCharacteristics);
+            if (input.Count() < kSize || output.Count() < kSize) {
+                return kBadParameter;
+            }
+            std::memcpy(header.data(), input.Bytes().data(), sizeof(header));
+            if (header[0] < sizeof(kCharacteristics) || !header[1]) {
+                return kBadParameter;
+            }
+            header[0] = sizeof(kCharacteristics);
+            std::memcpy(output.Bytes().data(), header.data(), sizeof(header));
+            std::memcpy(output.Bytes().data() + sizeof(header), &kCharacteristics, sizeof(kCharacteristics));
+            return kOk;
+        }
         if (request == 0x80044701) {
             constexpr u32 kZcullContextSize = 1;
             if (output.Count() < sizeof(u32)) {

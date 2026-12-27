@@ -175,6 +175,61 @@ TEST_CASE_METHOD(Nv, "control GPU: pointer input, mapped Ioctl3 outputs and even
     REQUIRE(GetEvent(driver, query) != event);
 }
 
+constexpr u32 kGetCharacteristics = 0xc0b04705;
+
+TEST_CASE_METHOD(Nv, "control GPU returns Switch 1 characteristics inline without enabling channels") {
+    Initialize();
+    const auto fd = Open("/dev/nvhost-ctrl-gpu");
+    auto& mem = process->Memory();
+    constexpr u32 kSize = 0xb0;
+    using Buffer = std::array<u32, kSize / 4 + 1>;
+    Buffer input{0xa0, 0, 1};
+    input.back() = 0xfeedface;
+    REQUIRE(mem.Write(kIn, input));
+    REQUIRE(Send(driver, Ioctl(fd, kGetCharacteristics, kSize, kIn))[8] == 0);
+    const auto result = mem.Read<Buffer>(kIn).value();
+    REQUIRE(result == Buffer{0xa0, 0,     1,       0,    0x120,      0xb,     0xa1,    1,  0x40000,
+                             0,    0,     0,       2,    0x20,       0x20000, 0x20000, 27, 0,
+                             1,    0x503, 0x503,   0x80, 40,         0,       0,       0,  0,
+                             0,    0,     0,       0,    0,          1,       0,       2,  1,
+                             0,    1,     0x21d70, 0,    0x30326d67, 0x62,    0,       0,  0xfeedface});
+    REQUIRE(mem.Write(kIn, std::array<u64, 2>{0x100, 0x123456789abcdef0}));
+    REQUIRE(mem.Write(kOut, input));
+    REQUIRE(Send(driver, Ioctl(fd, kGetCharacteristics, kSize + 4))[8] == 0);
+    REQUIRE(mem.Read<u64>(kOut) == 0xa0);
+    REQUIRE(mem.Read<u64>(kOut + 8) == 0x123456789abcdef0);
+    REQUIRE(mem.Read<u32>(kOut + kSize) == input.back());
+    REQUIRE(Open("/dev/nvhost-as-gpu", 0x30003) == 0xffffffff);
+    REQUIRE(Open("/dev/nvhost-gpu", 0x30003) == 0xffffffff);
+}
+
+TEST_CASE_METHOD(Nv, "control GPU refuses malformed characteristics without modifying output") {
+    Initialize();
+    const auto fd = Open("/dev/nvhost-ctrl-gpu");
+    auto& mem = process->Memory();
+    std::array<u8, 176> guard;
+    guard.fill(0xcd);
+    REQUIRE(mem.Write(kOut, guard));
+    REQUIRE(mem.Write(kIn, Args{160, 0, 1}));
+    auto query = [fd](u32 in, u32 out) {
+        return Request(1, 2)
+            .Pointer(kIn, in)
+            .Map(0, 0, true)
+            .Map(kOut, out)
+            .Arg(0, fd)
+            .Arg(1, kGetCharacteristics);
+    };
+    REQUIRE(Send(driver, query(175, 176))[8] == 4);
+    REQUIRE(Send(driver, query(176, 175))[8] == 4);
+    REQUIRE(Send(driver, Ioctl(fd, 0x80b04705, 176))[8] == 1);
+    REQUIRE(Send(driver, Ioctl(fd, 0xc0e04705, 224))[8] == 1);
+    for (const auto& header : {Args{159, 0, 1}, Args{160}, Args{0, 0, 1}}) {
+        REQUIRE(mem.Write(kIn, header));
+        REQUIRE(Send(driver, Ioctl(fd, kGetCharacteristics, 176))[8] == 4);
+    }
+    REQUIRE(mem.Read<decltype(guard)>(kOut).value() == guard);
+}
+
 constexpr u32 kRegister = 0xc004001f;
 constexpr u32 kUnregister = 0xc0040020;
 
