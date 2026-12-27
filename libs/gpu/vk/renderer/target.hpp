@@ -42,6 +42,8 @@ public:
     void Create(Buffers& buffers, const ImageView& image, VkImageUsageFlags usage,
                 std::optional<std::array<f32, 2>> stencil_bounds = {});
     void CreateNullSample(VkCommandBuffer commands);
+    void UploadFramebuffer(VkCommandBuffer commands, const ImageView& image,
+                           std::span<const std::byte> bytes);
     void Upload(Buffers& buffers, VkCommandBuffer commands, Rect region = {},
                 std::optional<BufferRows> source = {});
     void Transition(VkCommandBuffer commands, VkImageLayout layout);
@@ -60,6 +62,7 @@ public:
 
 private:
     void CreateImage(Format format, Extent extent, VkImageUsageFlags usage);
+    void CopyToImage(VkCommandBuffer commands);
     VkRenderingAttachmentInfo Attachment(VkCommandBuffer commands, VkImageLayout layout);
 
     Device& device_;

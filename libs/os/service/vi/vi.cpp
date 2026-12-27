@@ -44,7 +44,11 @@ struct Layer {
 };
 
 struct Screen final : Display {
-    explicit Screen(std::shared_ptr<nv::Directory> directory) : maps(std::move(directory)) {}
+    Screen(std::shared_ptr<nv::Directory> directory, bool consume_frames) : maps(std::move(directory)) {
+        if (consume_frames) {
+            queue.emplace();
+        }
+    }
     std::optional<Window> FindWindow(i32 binder) const override {
         const std::scoped_lock lock{mutex};
         for (const auto& [id, layer] : layers) {
@@ -55,23 +59,28 @@ struct Screen final : Display {
         return std::nullopt;
     }
 
-    bool Presented(i32 binder) override {
+    std::shared_ptr<const Framebuffer> Acquire() override {
         const std::scoped_lock lock{mutex};
-        for (auto& [id, layer] : layers) {
-            if (binder > 0 && layer.binder == binder) {
-                layer.presenting->Signal();
-                if (!layer.producer.HasBuffers()) {
-                    layer.producer.available->Signal();
-                }
-                return true;
+        while (queue && !queue->empty()) {
+            auto frame = queue->front().lock();
+            queue->pop_front();
+            if (frame) {
+                return frame;
             }
         }
-        return false;
+        return {};
     }
+
+    bool Presented(i32 binder) override { return Finish(binder, nullptr, true); }
+    bool Complete(const Framebuffer& frame, bool presented) override {
+        return Finish(frame.binder, &frame, presented);
+    }
+    bool Finish(i32 binder, const Framebuffer* frame, bool presented);
 
     void Vsync() override { vsync->Signal(); }
 
     mutable std::mutex mutex;
+    std::optional<FrameQueue> queue;
     std::shared_ptr<nv::Directory> maps;
     std::map<u64, Layer> layers;
     u64 next_id = kFirstViLayer;
@@ -170,6 +179,27 @@ struct Connection {
     u32 opens = 0;
 };
 
+bool Screen::Finish(i32 binder, const Framebuffer* frame, bool presented) {
+    const std::scoped_lock lock{mutex};
+    for (auto& [id, layer] : layers) {
+        if (binder <= 0 || layer.binder != binder) {
+            continue;
+        }
+        if (frame && !layer.producer.Release(layer.owner->client, *maps, *frame)) {
+            return false;
+        }
+        if (!presented) {
+            return false;
+        }
+        layer.presenting->Signal();
+        if (!layer.producer.HasBuffers()) {
+            layer.producer.available->Signal();
+        }
+        return true;
+    }
+    return false;
+}
+
 class Relay final : public IHOSBinderDriver {
 public:
     explicit Relay(std::shared_ptr<Connection> session) : session_(std::move(session)) {}
@@ -206,7 +236,7 @@ public:
             return kNotFound;
         }
         return layer->producer.Transact(session_->client, *session_->screen->maps, code, input.Bytes(),
-                                        output.Bytes());
+                                        output.Bytes(), binder, session_->screen->queue);
     }
 
     Result TransactParcelAuto(i32 binder, u32 code, ipc::InBuffer<u8> input, Output output,
@@ -419,8 +449,8 @@ public:
 
 } // namespace
 
-std::shared_ptr<Display> Register(ServiceRegistry& registry) {
-    auto screen = std::make_shared<Screen>(nv::Maps(registry));
+std::shared_ptr<Display> Register(ServiceRegistry& registry, bool consume_frames) {
+    auto screen = std::make_shared<Screen>(nv::Maps(registry), consume_frames);
     using SystemRoot = ProxyRoot<sf::ISystemRootService>;
     using ManagerRoot = ProxyRoot<sf::IManagerRootService>;
     registry.Register(UserRoot::kInfo,

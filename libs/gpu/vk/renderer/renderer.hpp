@@ -54,6 +54,8 @@ public:
     [[nodiscard]] std::expected<void, Error>
     RegisterCompute(Program program, const shader::Translated& compute, u32 push_bytes);
     void Resize(VkExtent2D pixels);
+    void PresentFramebuffer(std::span<const std::byte> bytes, Extent storage, u8 block_height_log2,
+                            Rect crop);
     void BeginChange(GuestRange range) override;
     void EndChange(bool committed) override;
     [[nodiscard]] bool BeginCpu();
@@ -96,6 +98,7 @@ private:
     void Begin();
     void BeginTarget(const ImageView& view, VkImageUsageFlags usage);
     void Send(VkCommandBuffer commands);
+    void PresentTarget(Rect crop, u32 interval);
     void CreateQueries();
     u64 QueryResult(VkQueryPool pool);
     struct Stages {

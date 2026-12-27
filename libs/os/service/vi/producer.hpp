@@ -1,6 +1,9 @@
 #pragma once
 
 #include "os/service/nv/register.hpp"
+#include "os/service/vi/register.hpp"
+
+#include <deque>
 
 namespace lichii::os::service::vi {
 
@@ -23,10 +26,13 @@ struct GraphicBuffer {
 };
 static_assert(sizeof(GraphicBuffer) == 364);
 
+using FrameQueue = std::deque<std::weak_ptr<const Framebuffer>>;
+
 class Producer {
 public:
     Result Transact(Process& client, nv::Directory& maps, u32 code, std::span<const u8> input,
-                    std::span<u8> output);
+                    std::span<u8> output, i32 binder, std::optional<FrameQueue>& queue);
+    bool Release(Process& client, nv::Directory& maps, const Framebuffer& frame);
     bool HasBuffers() const { return !slots_.empty(); }
     Ref<Event> available = MakeRef<Event>();
 
@@ -36,6 +42,8 @@ private:
         u64 address;
         bool dequeued = false;
         bool requested = false;
+        std::shared_ptr<const Framebuffer> frame{};
+        bool Busy() const { return dequeued || frame; }
     };
     bool Configure(Process& client, nv::Directory& maps, std::span<const u32> args);
     Result Dequeue(Process& client, nv::Directory& maps, std::span<const u32> args, std::span<u8> output);

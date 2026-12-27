@@ -1,5 +1,6 @@
 #include "os/service/vi/client.test.hpp"
 
+#include "os/service/vi/producer.hpp"
 #include "os/service/vi/vi.results.hpp"
 
 namespace lichii::os::service::vi {
@@ -19,13 +20,14 @@ Registration Buffer(u32 id, u32 slot = 0, u32 offset = 0) {
 }
 
 struct ProducerClient : Client {
+    std::shared_ptr<Display> display;
     Handle app = Object(Service("vi:u"), Request(0, 1));
     Handle relay = Object(app, Request(100));
     Handle driver;
     u32 fd{};
     i32 binder{};
 
-    ProducerClient() {
+    explicit ProducerClient(bool windowed = false) : display(Register(registry, windowed)) {
         OpenDriver();
         Send(app, Request(1011));
         Send(app, Request(2030, 4).Map(kOut, 0x3c));
@@ -89,6 +91,159 @@ struct ProducerClient : Client {
 
     void Connect() { REQUIRE(Parcel(10, std::array{0u, 2u, 0u})[8] == 0); }
 };
+
+constexpr std::array<u32, 24> kQueue{0, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+
+struct FrameClient : ProducerClient {
+    FrameClient() : ProducerClient(true) {}
+    void Prepare() {
+        Parcel(14, Buffer(Allocate(), 0, 8192));
+        REQUIRE(Parcel(3, kDequeue)[4] == 0);
+        Parcel(1, std::array{0u});
+    }
+};
+
+TEST_CASE("VI bounds the padded storage grid, not just the visible rectangle") {
+    const auto registration = Buffer(1);
+    GraphicBuffer buffer;
+    std::memcpy(&buffer, &registration[4], sizeof(buffer));
+    buffer.stride = buffer.native_stride = 4096;
+    buffer.height = buffer.plane_height = 2304;
+    buffer.pitch = buffer.stride * 4;
+    buffer.size = buffer.size_low = buffer.pitch * 2304;
+    REQUIRE(buffer.Valid());
+    SECTION("An extra block row") {
+        buffer.height = buffer.plane_height = 2305;
+        buffer.size = buffer.size_low = buffer.pitch * 2432;
+    }
+    SECTION("An extra GOB column") {
+        buffer.stride = buffer.native_stride = 4112;
+        buffer.pitch = buffer.stride * 4;
+        buffer.size = buffer.size_low = buffer.pitch * 2304;
+    }
+    REQUIRE_FALSE(buffer.Valid());
+}
+
+TEST_CASE_METHOD(ProducerClient, "VI without a consumer refuses a valid queue without releasing the slot") {
+    Parcel(14, Buffer(Allocate()));
+    Parcel(3, kDequeue);
+    Parcel(1, std::array{0u});
+    Parcel(7, kQueue, kOperationFailed);
+    REQUIRE_FALSE(display->Acquire());
+    REQUIRE(Parcel(3, kDequeue)[6] == static_cast<u32>(-11));
+    Parcel(8, std::array<u32, 12>{0, 36});
+}
+
+TEST_CASE_METHOD(FrameClient, "VI bounds pending snapshots and preserves FIFO order under backpressure") {
+    const auto id = Allocate(32768);
+    auto queue = kQueue;
+    for (u32 index = 0; index < 4; ++index) {
+        Parcel(14, Buffer(id, index, index * 8192));
+        REQUIRE(Parcel(3, kDequeue)[4] == index);
+        Parcel(1, std::array{index});
+        queue[0] = index;
+        if (index < 3) {
+            REQUIRE(Parcel(7, queue)[7] == index + 1);
+        }
+    }
+    Parcel(7, queue, kOperationFailed);
+    auto first = display->Acquire();
+    REQUIRE(first);
+    REQUIRE(first->slot == 0);
+    REQUIRE(Parcel(7, queue)[7] == 3);
+    REQUIRE(display->Complete(*first, true));
+    for (u32 index = 1; index < 4; ++index) {
+        auto next = display->Acquire();
+        REQUIRE(next);
+        REQUIRE(next->slot == index);
+        REQUIRE(display->Complete(*next, true));
+    }
+    REQUIRE_FALSE(display->Acquire());
+}
+
+TEST_CASE_METHOD(FrameClient, "VI only accepts the complete untransformed unfenced CPU queue") {
+    Prepare();
+    for (u32 i = 0; i < 24; ++i) {
+        CAPTURE(i);
+        auto bad = kQueue;
+        ++bad[i];
+        Parcel(7, bad, kOperationFailed);
+    }
+    Parcel(7, std::span{kQueue}.first(23), kOperationFailed);
+    Parcel(7, kQueue, kOperationFailed, 35);
+    REQUIRE_FALSE(display->Acquire());
+    auto& arena = dynamic_cast<memory::Arena&>(process->Memory());
+    REQUIRE(arena.Protect(kAddress + 8192, 4096, MemoryPermission::Read).Ok());
+    Parcel(7, kQueue, kOperationFailed);
+    REQUIRE(arena.Protect(kAddress + 8192, 4096, MemoryPermission::ReadWrite).Ok());
+    REQUIRE(process->Handles().Close(driver));
+    Parcel(7, kQueue, kOperationFailed);
+    REQUIRE_FALSE(display->Acquire());
+}
+
+TEST_CASE_METHOD(FrameClient, "VI keeps a snapshot and the slot until the consumer finishes") {
+    auto available = GetEvent(relay, Request(2, 2).Arg(0, binder).Arg(1, 15u));
+    auto manager = Object(app, Request(102));
+    auto presenting = GetEvent(manager, Request(2300, 2).Arg(0, 0x10000ULL));
+    Prepare();
+    auto& mem = process->Memory();
+    REQUIRE(mem.Write(kAddress + 8192, 0x10203040u));
+    REQUIRE(mem.Write(kAddress + 16380, 0x55667788u));
+    REQUIRE(Parcel(7, kQueue) == Reply{20, 16, 0, 36, 1280, 720, 0, 1, 0});
+    REQUIRE(mem.Write(kAddress + 8192, 0u));
+    const auto frame = display->Acquire();
+    REQUIRE(frame);
+    REQUIRE_FALSE(display->Acquire());
+    REQUIRE(frame->binder == binder);
+    REQUIRE(frame->width == 13);
+    REQUIRE(frame->height == 9);
+    REQUIRE(frame->stride == 16);
+    REQUIRE(frame->rows == 128);
+    REQUIRE(frame->block_height_log2 == 4);
+    REQUIRE(frame->bytes.size() == 8192);
+    REQUIRE(frame->bytes.front() == std::byte{0x40});
+    REQUIRE(frame->bytes.back() == std::byte{0x55});
+    Parcel(7, kQueue, kOperationFailed);
+    Parcel(8, std::array<u32, 12>{0, 36}, kOperationFailed);
+    Parcel(14, std::array{0u, 0u}, kOperationFailed);
+    REQUIRE(Parcel(3, kDequeue)[6] == static_cast<u32>(-11));
+    REQUIRE_FALSE(available->IsSignaled());
+    REQUIRE_FALSE(presenting->IsSignaled());
+    REQUIRE_FALSE(display->Complete(*frame, false));
+    REQUIRE_FALSE(presenting->IsSignaled());
+    REQUIRE(available->Reset());
+    REQUIRE(Parcel(3, kDequeue)[4] == 0);
+    Parcel(7, kQueue);
+    const auto next = display->Acquire();
+    REQUIRE(next);
+    REQUIRE_FALSE(display->Complete(*frame, true));
+    REQUIRE_FALSE(presenting->IsSignaled());
+    REQUIRE(display->Complete(*next, true));
+    REQUIRE(presenting->Reset());
+    REQUIRE(available->Reset());
+    REQUIRE_FALSE(display->Complete(*next, true));
+    REQUIRE_FALSE(presenting->IsSignaled());
+}
+
+TEST_CASE_METHOD(FrameClient, "VI drops disconnected frames and rejects stale completion after reconnect") {
+    Prepare();
+    Parcel(7, kQueue);
+    Parcel(11, std::array{2u});
+    REQUIRE_FALSE(display->Acquire());
+    Connect();
+    Prepare();
+    Parcel(7, kQueue);
+    auto frame = display->Acquire();
+    REQUIRE(frame);
+    Parcel(11, std::array{2u});
+    Connect();
+    Prepare();
+    Parcel(7, kQueue);
+    REQUIRE_FALSE(display->Complete(*frame, true));
+    REQUIRE(Parcel(3, kDequeue)[6] == static_cast<u32>(-11));
+    Send(app, Request(2031, 2).Arg(0, 0x10000ULL));
+    REQUIRE_FALSE(display->Acquire());
+}
 
 TEST_CASE_METHOD(ProducerClient, "VI registers two nvmap slots and returns the dequeued graphic buffer") {
     const auto id = Allocate();

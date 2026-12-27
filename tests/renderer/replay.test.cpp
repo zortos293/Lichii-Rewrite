@@ -417,6 +417,47 @@ bool OnScreen(Fixture& f) {
     return true;
 }
 
+TEST_CASE("CPU framebuffer presentation crops the padded block grid without issuing a guest submission") {
+    Fixture f;
+    PresentProbe probe{*f.device};
+    f.gpu->Resize({kWidth, kHeight});
+    constexpr Extent storage{32, 128};
+    constexpr Rect crop{0, 0, kWidth, kHeight};
+    std::array<std::byte, storage.width * storage.height * 4> bytes{};
+    const auto plan =
+        vk::ImageTransfer::Plan({{{}, 0, bytes.size(), 0}, Format::Rgba8Unorm, storage, BlockLinear{4, 0}});
+    REQUIRE(plan);
+    std::array<u32, storage.width * storage.height> colors{};
+    for (u32 y = 0; y < kHeight; ++y) {
+        for (u32 x = 0; x < kWidth; ++x) {
+            colors[y * storage.width + x] = Red(x, y) ? 0xff0000ffu : 0xffff0000u;
+        }
+    }
+    REQUIRE(plan->Download(std::as_bytes(std::span{colors}), bytes));
+    f.gpu->PresentFramebuffer(bytes, storage, 4, crop);
+    REQUIRE_FALSE(f.gpu->Failure());
+    REQUIRE(f.gpu->LastPresent() == vk::Presentation::Presented);
+    REQUIRE_FALSE(f.gpu->NextCompletion().value());
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!OnScreen(f)) {
+        REQUIRE(std::chrono::steady_clock::now() < end);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    SECTION("Truncated upload never reaches the swapchain") {
+        f.gpu->PresentFramebuffer(std::span{bytes}.first(bytes.size() - 1), storage, 4, crop);
+        REQUIRE(f.gpu->Failure());
+        CHECK_FALSE(f.gpu->LastPresent());
+        CHECK(probe.presents == 1);
+    }
+    SECTION("Rejected present is not reported as the previous success") {
+        probe.out_of_date = 2;
+        f.gpu->PresentFramebuffer(bytes, storage, 4, crop);
+        REQUIRE_FALSE(f.gpu->Failure());
+        CHECK(f.gpu->LastPresent() == vk::Presentation::Retry);
+        CHECK(probe.presents == 2);
+    }
+}
+
 TEST_CASE("The renderer exposes the enabled capabilities of each importable stage") {
     Fixture f;
     const Renderer& renderer = *f.gpu;

@@ -285,11 +285,15 @@ void Guest::Stop() {
 std::optional<Fatal> Guest::Join() {
     if (run_) {
         run_->guest.Join();
+        run_->graphics.Join();
         presented_frames_ += run_->graphics.PresentedFrames();
         const auto elapsed = Clock::now() - run_->started;
         snapshot_.played_ms +=
             static_cast<u64>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
-        if (require_window_ && run_->graphics.Closed()) {
+        if (!run_->graphics.FrameError().empty()) {
+            failure_ = Fatal{FatalKind::EmulatorError, "Framebuffer presentation failed",
+                             run_->graphics.FrameError()};
+        } else if (require_window_ && run_->graphics.Closed()) {
             failure_ = Fatal{FatalKind::EmulatorError, "Presentation window closed before guest exit", {}};
         } else if (auto error = run_->guest.HostError(); !error.empty()) {
             failure_ = Fatal{FatalKind::EmulatorError, "Guest host call failed", std::move(error)};
