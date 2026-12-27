@@ -35,9 +35,15 @@ public:
     std::shared_mutex active_ipc;
     std::array<u64, 4> entropy{};
     i32 default_core = 0;
+    u64 entry_pc = 0;
     std::mutex edits;
     std::mutex mutex;
     std::condition_variable done;
+    struct UserException {
+        u64 thread_id;
+        cpu::Exception original;
+    };
+    std::optional<UserException> handling;
     std::optional<cpu::Exception> fault;
     std::string host_error;
     bool stopped = false;
@@ -64,13 +70,16 @@ private:
     GuestThread& self_;
     const std::shared_ptr<cpu::Registers> entry_;
     bool exiting_ = false;
+    std::optional<Result> exception_result_;
 
     Ref<GuestThread> FindThread(Handle handle);
+    void FinishException(cpu::Registers& registers, Result result);
     Result Send(Handle session, std::optional<ipc::UserBuffer> buffer);
     Result Edit(const std::function<Result(memory::Arena&)>& change);
 
     void ExitProcess(Thread&) override;
     void ExitThread(Thread&) override;
+    void ReturnFromException(Thread&, Result result) override;
     void Break(Thread&, u32 reason, u64 argument, u64 size) override;
     Result CreateThread(Thread&, Handle&, u64 entry, u64 arg, u64 stack, i32 priority, i32 core) override;
     Result StartThread(Thread&, Handle) override;
