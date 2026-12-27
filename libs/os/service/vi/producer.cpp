@@ -21,6 +21,25 @@ constexpr u32 kCancelBuffer = 8;
 constexpr u32 kConnect = 10;
 constexpr u32 kDisconnect = 11;
 constexpr u32 kSetPreallocatedBuffer = 14;
+constexpr u32 kMaxStride = 4096;
+constexpr u32 kMaxRows = 2304;
+constexpr u32 kQueueDepth = 3;
+
+bool SupportedQueue(std::span<const u32> args) {
+    if (args.size() != 24 || args[1] != 84 || args[2]) {
+        return false;
+    }
+    if (args[15]) {
+        Unimplemented("android::IGraphicBufferProducer::QueueBuffer::Fence");
+        return false;
+    }
+    if (args[14] != 1 || std::ranges::any_of(args.subspan(3, 11), [](u32 word) { return word != 0; }) ||
+        std::ranges::any_of(args.subspan(16), [](u32 word) { return word != 0; })) {
+        Unimplemented("android::IGraphicBufferProducer::QueueBuffer::Options");
+        return false;
+    }
+    return true;
+}
 
 struct Parcel {
     u32 payload, start, objects, end, policy, length;
@@ -72,7 +91,7 @@ bool GraphicBuffer::Valid() const {
     }
     const u64 rows = 8ULL << block_height_log2;
     const u64 padded = (height + rows - 1) & ~(rows - 1);
-    return padded * pitch == size;
+    return stride <= kMaxStride && padded <= kMaxRows && padded * pitch == size;
 }
 
 bool Producer::Configure(Process& client, nv::Directory& maps, std::span<const u32> args) {
@@ -80,7 +99,7 @@ bool Producer::Configure(Process& client, nv::Directory& maps, std::span<const u
         return false;
     }
     const auto found = slots_.find(args[0]);
-    if (found != slots_.end() && found->second.dequeued) {
+    if (found != slots_.end() && found->second.Busy()) {
         return false;
     }
     if (!args[1]) {
@@ -110,7 +129,7 @@ bool Producer::Configure(Process& client, nv::Directory& maps, std::span<const u
 
 void Producer::UpdateAvailability(Process& client, nv::Directory& maps) {
     for (const auto& [index, slot] : slots_) {
-        if (!slot.dequeued && slot.buffer.Address(maps, client)) {
+        if (!slot.Busy() && slot.buffer.Address(maps, client)) {
             available->Signal();
             return;
         }
@@ -130,7 +149,7 @@ Result Producer::Dequeue(Process& client, nv::Directory& maps, std::span<const u
             (buffer.usage & args[4]) != args[4] || !buffer.Address(maps, client)) {
             continue;
         }
-        if (slot.dequeued) {
+        if (slot.Busy()) {
             busy = true;
             continue;
         }
@@ -148,8 +167,18 @@ Result Producer::Dequeue(Process& client, nv::Directory& maps, std::span<const u
     return kOperationFailed;
 }
 
+bool Producer::Release(Process& client, nv::Directory& maps, const Framebuffer& frame) {
+    const auto found = slots_.find(frame.slot);
+    if (found == slots_.end() || found->second.frame.get() != &frame) {
+        return false;
+    }
+    found->second.frame.reset();
+    UpdateAvailability(client, maps);
+    return true;
+}
+
 Result Producer::Transact(Process& client, nv::Directory& maps, u32 code, std::span<const u8> input,
-                          std::span<u8> output) {
+                          std::span<u8> output, i32 binder, std::optional<FrameQueue>& queue) {
     Parcel parcel;
     const auto arguments = parcel.Read(input);
     if (!arguments || output.size() < 16) {
@@ -210,16 +239,34 @@ Result Producer::Transact(Process& client, nv::Directory& maps, u32 code, std::s
             UpdateAvailability(client, maps);
             return Reply(output, std::array<u32, 0>{});
         }
-        if (!slot.buffer.Address(maps, client)) {
-            return kOperationFailed;
-        }
         if (code == kQueueBuffer) {
-            if (slot.requested && args.size() == 24 && args[1] == 84 && !args[2]) {
-                Unimplemented("android::IGraphicBufferProducer::QueueBuffer");
+            if (!slot.requested || output.size() < 36 || !SupportedQueue(args)) {
+                return kOperationFailed;
             }
-            return kOperationFailed;
+            if (!queue) {
+                Unimplemented("android::IGraphicBufferProducer::QueueBuffer");
+                return kOperationFailed;
+            }
+            std::erase_if(*queue, [](const auto& frame) { return frame.expired(); });
+            if (queue->size() >= kQueueDepth) {
+                return kOperationFailed;
+            }
+            const auto& b = slot.buffer;
+            auto bytes = nv::Snapshot(maps, client, b.id, b.offset, b.size);
+            if (bytes.empty()) {
+                return kOperationFailed;
+            }
+            auto frame =
+                std::make_shared<Framebuffer>(binder, args[0], b.width, b.height, b.stride, b.size / b.pitch,
+                                              static_cast<u8>(b.block_height_log2), std::move(bytes));
+            queue->push_back(frame);
+            slot.frame = std::move(frame);
+            slot.dequeued = false;
+            const auto pending = std::ranges::count_if(
+                *queue, [binder](const auto& entry) { return entry.lock()->binder == binder; });
+            return Reply(output, std::array{kWidth, kHeight, 0u, static_cast<u32>(pending), 0u});
         }
-        if (args.size() != 1) {
+        if (args.size() != 1 || !slot.buffer.Address(maps, client)) {
             return kOperationFailed;
         }
         std::array<u32, 4 + kBufferWords> reply{1, sizeof(GraphicBuffer), 0};

@@ -17,8 +17,8 @@ routes need no stack arguments. Only a successful call updates X0.
 
 Register the G6 tracker **before** entering the CPU, even with lazy Vulkan creation.
 C2 holds the registration for the duration of a guest run, including during SVCs.
-The first matching call opens Vulkan on one owner thread. A program that never
-calls NVN needs no Vulkan driver. By default `session::Guest` uses a surface-free
+The first matching call or queued CPU framebuffer opens Vulkan on one owner thread.
+By default `session::Guest` uses a surface-free
 device and no window resolver. Headless sessions cannot initialize an NVN window
 and never call `Present` or signal `Presented`.
 
@@ -48,6 +48,14 @@ On an ordered queue completion, the session checks the opening again and calls
 `vkQueuePresentKHR` and a completed source blit fence signals `Presented`. That is
 source completion, not proof of scanout. A stale opening, suspended surface,
 retry or Vulkan failure stops this path without that signal.
+
+The same owner polls the [VI CPU queue](../../../os/service/vi/README.md) when
+windowed. This does not bypass the bootstrap requirement. The renderer stages
+the full padded Maxwell block grid, crops to the visible dimensions and uses
+the same swapchain blit and fences. There is no guest GPU submission for a CPU
+frame. No IPC or display lock crosses the upload or presentation. Only an
+accepted present and a still-live VI completion increment the frame count.
+The session joins the owner before reading that count.
 
 ## Memory and completion
 

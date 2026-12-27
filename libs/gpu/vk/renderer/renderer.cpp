@@ -454,27 +454,49 @@ void VulkanRenderer::Present(const PresentCall& call) {
             u64(x) + width > call.image.extent.width || u64(y) + height > call.image.extent.height) {
             throw Error{"SDR RGBA8 present crop", VK_ERROR_FEATURE_NOT_PRESENT};
         }
-        VkFormatProperties support{};
-        device_->Loader().vkGetPhysicalDeviceFormatProperties(device_->Physical(), VK_FORMAT_R8G8B8A8_UNORM,
-                                                              &support);
-        if (!(support.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) {
-            throw Error{"blit source", VK_ERROR_FORMAT_NOT_SUPPORTED};
-        }
         BeginTarget(call.image, 0);
         target_->Upload(*buffers_, commands_);
-        target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        Send(commands_);
-        const PresentImageSource source{target_->Image(), {{x, y}, {width, height}}};
-        auto result = device_->PresentImage(pixels_, source);
-        if (call.interval == 2 && result == Presentation::Presented) {
-            result = device_->PresentImage(pixels_, source);
-        }
-        if (!result) {
-            throw result.error();
+        PresentTarget(call.crop, call.interval);
+    });
+}
+
+void VulkanRenderer::PresentFramebuffer(std::span<const std::byte> bytes, Extent storage,
+                                        u8 block_height_log2, Rect crop) {
+    Run([&] {
+        presented_.reset();
+        if (storage.depth != 1 || crop.x < 0 || crop.y < 0 || !crop.width || !crop.height ||
+            u64(crop.x) + crop.width > storage.width || u64(crop.y) + crop.height > storage.height) {
+            throw Error{"framebuffer crop", VK_ERROR_FORMAT_NOT_SUPPORTED};
         }
         Drain();
-        presented_ = *result;
+        target_ = std::make_unique<Target>(*device_);
+        Begin();
+        const ImageView image{
+            {{}, 0, bytes.size(), 0}, Format::Rgba8Unorm, storage, BlockLinear{block_height_log2, 0}};
+        target_->UploadFramebuffer(commands_, image, bytes);
+        PresentTarget(crop, 1);
     });
+}
+
+void VulkanRenderer::PresentTarget(Rect crop, u32 interval) {
+    VkFormatProperties support{};
+    device_->Loader().vkGetPhysicalDeviceFormatProperties(device_->Physical(), VK_FORMAT_R8G8B8A8_UNORM,
+                                                          &support);
+    if (!(support.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT)) {
+        throw Error{"blit source", VK_ERROR_FORMAT_NOT_SUPPORTED};
+    }
+    target_->Transition(commands_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    Send(commands_);
+    const PresentImageSource source{target_->Image(), {{crop.x, crop.y}, {crop.width, crop.height}}};
+    auto result = device_->PresentImage(pixels_, source);
+    if (interval == 2 && result == Presentation::Presented) {
+        result = device_->PresentImage(pixels_, source);
+    }
+    if (!result) {
+        throw result.error();
+    }
+    Drain();
+    presented_ = *result;
 }
 
 std::expected<Capture, std::string> VulkanRenderer::CaptureFrame(CaptureKind) {

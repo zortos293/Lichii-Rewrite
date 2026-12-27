@@ -27,19 +27,27 @@ The relay accepts libnx `IGraphicBufferProducer` parcels over mapped and auto-se
 buffers. A CPU connection can register up to 64 preallocated slots (14), dequeue a
 matching slot (3), request its flattened graphic buffer (1) and cancel it (8).
 Registration supports one uncompressed block-linear RGBA8 plane, generic 16Bx2,
-with 64-byte pitch alignment. The plane must fit a live nvmap allocation in the
+with 64-byte pitch alignment. The supported storage grid is at most 4096 × 2304
+pixels including padding. The plane must fit a live nvmap allocation in the
 opening process. Slots on one producer cannot overlap. Only a free slot can be
 replaced or removed. Disconnect (11) drops the whole set.
 
 The availability event is a wakeup, not a lease. Dequeue checks the backing again.
 New or canceled slots have no outstanding work and return a zero-count multi-fence.
-Cancel with a nonempty fence fails. `QueueBuffer` (7) reports unimplemented and
-leaves the slot dequeued: there is no CPU frame consumer yet. No queue, read,
-release or presentation occurs. A consumer must revalidate and pin the live range
-for the duration of its read.
+Cancel with a nonempty fence fails. `QueueBuffer` (7) requires a requested slot,
+the 84-byte libnx input, interval one and otherwise zero fields, including crop,
+transform and fence. Without a consumer or on rejection the slot stays dequeued.
+
+`Register(registry, true)` enables a CPU consumer. Each accepted queue copies the
+plane while the nvmap ID is live and its pages are pinned. At most three snapshots
+wait for the graphics owner. The slot remains busy while queued or acquired.
+`Acquire()` hands the owner immutable bytes, not a guest mapping. Call
+`Complete(frame, presented)` once after the read. Failure releases the slot but
+does not signal presentation. Disconnect and layer close discard pending frames;
+a late completion cannot release a replacement slot or signal the new opening.
 
 No compositor, hotplug source, mode changes, service permission model,
-NVN window ABI, texture acquisition, present queue or renderer is provided here.
+NVN window ABI, texture acquisition or renderer is provided here.
 Command 2103 has no verified semantics and remains undeclared. `@stub` declarations
 are counted placeholders, not supported behavior.
 

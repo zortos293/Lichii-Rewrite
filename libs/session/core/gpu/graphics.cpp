@@ -80,6 +80,15 @@ public:
 
     ~Owner() override { renderer_->LandWrites({}); }
 
+    bool PresentFramebuffer(const os::service::vi::Framebuffer& frame) {
+        const auto& state = window_->State();
+        renderer_->Resize({state.width, state.height});
+        renderer_->PresentFramebuffer(frame.bytes, {frame.stride, frame.rows}, frame.block_height_log2,
+                                      {0, 0, frame.width, frame.height});
+        Check();
+        return renderer_->LastPresent() == vk::Presentation::Presented;
+    }
+
     std::shared_ptr<os::svc::ThunkWait> Call(cpu::Registers& regs) {
         const bool returning = regs.pc == driver_->CallbackReturn() + sizeof(u32);
         if (returning) {
@@ -343,7 +352,7 @@ Graphics::Graphics(const os::loader::Loaded& image, os::Ref<os::Process> process
         if (!tracker_) {
             throw std::runtime_error{"cannot register GPU memory tracker"};
         }
-        display_ = os::service::vi::Register(services);
+        display_ = os::service::vi::Register(services, surface_.kind != LX_SURFACE_NONE);
         if (surface_.kind != LX_SURFACE_NONE) {
             refresh_ = std::jthread{[this](std::stop_token stop) {
                 using Clock = std::chrono::steady_clock;
@@ -369,6 +378,10 @@ Graphics::Graphics(const os::loader::Loaded& image, os::Ref<os::Process> process
 }
 
 Graphics::~Graphics() {
+    Join();
+}
+
+void Graphics::Join() {
     if (owner_.joinable()) {
         request_ = nullptr;
         ready_.release();
@@ -418,12 +431,38 @@ void Graphics::Serve() {
             return;
         }
     }
+    const auto open = [&]() -> Owner& {
+        if (!owner) {
+            if (closed_) {
+                throw std::runtime_error{"NVN window unavailable"};
+            }
+            owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_),
+                          *display_, windowed ? &window : nullptr, presented_frames_);
+        }
+        return *owner;
+    };
     auto poll = std::chrono::steady_clock::now();
     for (;;) {
         if (windowed && !closed_) {
             if (std::chrono::steady_clock::now() >= poll) {
                 window.Poll();
                 poll = std::chrono::steady_clock::now() + std::chrono::milliseconds{8};
+                if (!closed_ && failure_.empty()) {
+                    if (auto frame = display_->Acquire()) {
+                        bool presented = false;
+                        try {
+                            presented = open().PresentFramebuffer(*frame);
+                        } catch (const std::exception& error) {
+                            frame_error_ = error.what();
+                            Log(LogLevel::Error, "VI", "{}", frame_error_);
+                            owner.reset();
+                            closed_ = true;
+                        }
+                        if (display_->Complete(*frame, presented)) {
+                            ++presented_frames_;
+                        }
+                    }
+                }
             }
             if (!ready_.try_acquire_until(poll)) {
                 continue;
@@ -433,19 +472,11 @@ void Graphics::Serve() {
         }
         if (!request_) {
             owner.reset();
-            window.LoseSurface();
             return;
         }
         if (failure_.empty()) {
             try {
-                if (!owner) {
-                    if (closed_) {
-                        throw std::runtime_error{"NVN window unavailable"};
-                    }
-                    owner.emplace(dynamic_cast<Arena&>(process_->Memory()), bits_, base_, std::move(tracker_),
-                                  *display_, windowed ? &window : nullptr, presented_frames_);
-                }
-                deferred_ = owner->Call(*request_);
+                deferred_ = open().Call(*request_);
             } catch (const std::exception& error) {
                 failure_ = error.what();
                 Log(LogLevel::Error, "NVN", "{}", failure_);

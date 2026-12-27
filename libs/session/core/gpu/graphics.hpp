@@ -20,7 +20,9 @@ public:
     ~Graphics();
 
     os::svc::Thunks Calls();
+    void Join();
     bool Closed() const { return closed_; }
+    const std::string& FrameError() const { return frame_error_; }
     u64 PresentedFrames() const { return presented_frames_; }
 
 private:
@@ -35,6 +37,7 @@ private:
     u64 presented_frames_{};
     std::jthread refresh_;
     std::string failure_;
+    std::string frame_error_;
     std::binary_semaphore ready_{0}, done_{0};
     cpu::Registers* request_{};
     std::shared_ptr<os::svc::ThunkWait> deferred_;

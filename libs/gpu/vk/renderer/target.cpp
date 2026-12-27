@@ -206,6 +206,25 @@ void Target::Upload(Buffers& buffers, VkCommandBuffer commands, Rect region,
             mask[i] = std::byte{low <= stored && stored <= high};
         }
     }
+    CopyToImage(commands);
+}
+
+void Target::UploadFramebuffer(VkCommandBuffer commands, const ImageView& image,
+                               std::span<const std::byte> bytes) {
+    const auto plan = ImageTransfer::Plan(image);
+    if (!plan || plan->GuestBytes() != bytes.size()) {
+        throw Error{"block-linear framebuffer", VK_ERROR_FORMAT_NOT_SUPPORTED};
+    }
+    CreateImage(image.format, image.extent,
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    staging_.Create(plan->StagingBytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if (!plan->Upload(bytes, staging_.Bytes())) {
+        throw Error{"stage framebuffer", VK_ERROR_UNKNOWN};
+    }
+    CopyToImage(commands);
+}
+
+void Target::CopyToImage(VkCommandBuffer commands) {
     staging_.Flush();
     Transition(commands, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     device_.Api().vkCmdCopyBufferToImage(commands, staging_.Handle(), image_, layout_, copy_count_,

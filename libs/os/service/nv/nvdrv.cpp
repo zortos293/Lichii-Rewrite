@@ -15,6 +15,7 @@
 
 #include "base/unimplemented.hpp"
 #include "os/kernel/kernel.results.hpp"
+#include "os/kernel/memory/memory.hpp"
 #include "os/service/nv/nvdrv.swipc.hpp"
 
 namespace lichii::os::service::nv {
@@ -60,6 +61,19 @@ struct Mapping {
 } // namespace
 
 struct Directory {
+    std::optional<u64> Address(Process& client, u32 id, u32 offset, u32 size) const {
+        const auto it = mappings.find(id);
+        if (it == mappings.end()) {
+            return std::nullopt;
+        }
+        const auto& map = it->second;
+        if (map.client != &client || !map.allocation || !size || offset > map.size ||
+            size > map.size - offset) {
+            return std::nullopt;
+        }
+        return map.allocation->address + offset;
+    }
+
     std::mutex mutex;
     std::map<u32, Mapping> mappings;
     u32 next_handle = 1;
@@ -416,19 +430,23 @@ std::shared_ptr<Directory> Maps(ServiceRegistry& registry) {
 
 std::optional<u64> Resolve(Directory& maps, Process& client, u32 id, u32 offset, u32 size) {
     const std::scoped_lock lock{maps.mutex};
-    const auto it = maps.mappings.find(id);
-    if (it == maps.mappings.end()) {
-        return std::nullopt;
-    }
-    const auto& map = it->second;
-    if (map.client != &client || !map.allocation || !size || offset > map.size || size > map.size - offset) {
-        return std::nullopt;
-    }
-    const u64 address = map.allocation->address + offset;
-    if (!client.Memory().Access(address, size, MemoryPermission::ReadWrite)) {
+    const auto address = maps.Address(client, id, offset, size);
+    if (!address || !client.Memory().Access(*address, size, MemoryPermission::ReadWrite)) {
         return std::nullopt;
     }
     return address;
+}
+
+std::vector<std::byte> Snapshot(Directory& maps, Process& client, u32 id, u32 offset, u32 size) {
+    const std::scoped_lock lock{maps.mutex};
+    const auto address = maps.Address(client, id, offset, size);
+    memory::Pins pins{client.Memory()};
+    const auto* data = address ? pins.Access(*address, size, MemoryPermission::ReadWrite) : nullptr;
+    if (!data) {
+        return {};
+    }
+    const auto bytes = std::as_bytes(std::span{data, size});
+    return {bytes.begin(), bytes.end()};
 }
 
 void Register(ServiceRegistry& registry) {
