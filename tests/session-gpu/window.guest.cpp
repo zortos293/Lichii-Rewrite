@@ -2,6 +2,7 @@ namespace lichii {
 
 using u32 = unsigned;
 using u64 = unsigned long long;
+constexpr u64 kHidAddress = 0x20000;
 extern "C" u64 Bootstrap(const char*);
 extern "C" const u32 mode;
 extern "C" u32 pixels[];
@@ -25,15 +26,14 @@ u64 Svc(u64 a, u64 b = 0, u64 c = 0, u64 d = 0) {
 
 struct Vi {
     volatile u32* tls;
-    u32 app, manager;
+    u32 sm, app, manager;
     alignas(8) u32 parcel[64];
     alignas(8) u32 native[4];
 
-    u32 Send(u32 handle, u32 id, u32 count = 0, u32 argument = 0) {
+    u32 Send(u32 handle, u32 id, u32 count = 0, u32 argument = 0, bool pid = false) {
         for (unsigned i = 0; i < 64; ++i) {
             tls[i] = 0;
         }
-        const bool pid = id == 0 || id == 2020;
         tls[0] = id == 2020 ? 0x1000004 : 4;
         tls[1] = (pid ? 0x80000000 : 0) | (8 + count);
         tls[2] = pid ? 1 : 0;
@@ -58,8 +58,8 @@ struct Vi {
 
     void Start() {
         asm volatile("mrs %0, tpidrro_el0" : "=r"(tls));
-        const auto sm = static_cast<u32>(Svc<0x1f>(0, reinterpret_cast<u64>("sm:")));
-        Send(sm, 0, 2);
+        sm = static_cast<u32>(Svc<0x1f>(0, reinterpret_cast<u64>("sm:")));
+        Send(sm, 0, 2, 0, true);
         const auto root = Send(sm, 1, 2, 0x6d3a6976);
         app = Send(root, 2, 1, 1);
         manager = Send(app, 102);
@@ -71,8 +71,16 @@ struct Vi {
         }
     }
 
+    void StartPad() {
+        const auto hid = Send(sm, 1, 2, 0x646968);
+        const auto resource = Send(hid, 0, 2, 7, true);
+        const auto memory = Send(resource, 0);
+        Svc<0x13>(memory, kHidAddress, 0x40000, 1);
+        Send(hid, 103, 2, 7, true);
+    }
+
     u32 Open() {
-        Send(app, 2020, 20);
+        Send(app, 2020, 20, 0, true);
         native[0] = 0x6e69574e;
         native[1] = 0;
         native[2] = 0x101;
@@ -88,6 +96,31 @@ struct Vi {
         }
     }
 };
+
+u32 WaitForButtons(u32 previous, u32 vsync) {
+    struct History {
+        u64 unused, capacity, tail, count;
+        struct {
+            u64 stamp, number, buttons, left, right, attributes;
+        } entries[17];
+    };
+    const auto* full_key = reinterpret_cast<const History*>(kHidAddress + 0x9a28);
+    for (;;) {
+        Svc<0x18>(0, reinterpret_cast<u64>(&vsync), 1, 2'000'000'000);
+        Svc<0x17>(vsync);
+        const auto tail = __atomic_load_n(&full_key->tail, __ATOMIC_ACQUIRE);
+        const auto& entry = full_key->entries[tail];
+        const auto stamp = __atomic_load_n(&entry.stamp, __ATOMIC_ACQUIRE);
+        const auto number = __atomic_load_n(&entry.number, __ATOMIC_RELAXED);
+        const auto buttons = static_cast<u32>(__atomic_load_n(&entry.buttons, __ATOMIC_RELAXED) & 3);
+        const auto connected = __atomic_load_n(&entry.attributes, __ATOMIC_RELAXED) & 1;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (stamp == number * 2 && stamp == __atomic_load_n(&entry.stamp, __ATOMIC_RELAXED) && connected &&
+            buttons != previous) {
+            return buttons;
+        }
+    }
+}
 
 struct alignas(8) Object {
     u64 words[64];
@@ -152,20 +185,35 @@ extern "C" void Boot() {
     }
     Call("nvnWindowFinalize", &window);
     Check(Call("nvnWindowInitialize", &window, &builder));
-    Check(!Call("nvnQueueAcquireTexture", &queue, &window, &index) && index == 0);
     Object command;
     Check(Call("nvnCommandBufferInitialize", &command, &device));
     Call("nvnCommandBufferAddCommandMemory", &command, &pool, 0xc000, 4096);
-    Call("nvnCommandBufferBeginRecording", &command);
-    Call("nvnCommandBufferSetRenderTargets", &command, 1, list, 0, 0, 0);
-    Call("nvnCommandBufferSetViewport", &command, 0, 0, 32, 16);
-    Call("nvnCommandBufferSetScissor", &command, 0, 0, 32, 16);
-    const float color[]{1, 0, 0, 1};
-    Call("nvnCommandBufferClearColor", &command, 0, color, 15);
-    const auto handle = Call("nvnCommandBufferEndRecording", &command);
-    Call("nvnQueueSubmitCommands", &queue, 1, &handle);
-    Call("nvnQueuePresentTexture", &queue, &window, index);
-    Svc<0x17>(reopened);
+    const auto present = [&](const float* color) {
+        Call("nvnCommandBufferBeginRecording", &command);
+        Call("nvnCommandBufferSetRenderTargets", &command, 1, &list[index], 0, 0, 0);
+        Call("nvnCommandBufferSetViewport", &command, 0, 0, 32, 16);
+        Call("nvnCommandBufferSetScissor", &command, 0, 0, 32, 16);
+        Call("nvnCommandBufferClearColor", &command, 0, color, 15);
+        const auto handle = Call("nvnCommandBufferEndRecording", &command);
+        Call("nvnQueueSubmitCommands", &queue, 1, &handle);
+        Call("nvnQueuePresentTexture", &queue, &window, index);
+        Svc<0x17>(reopened);
+        Call("nvnDeviceFinalizeCommandHandle", &device, handle);
+    };
+    if (mode == 6) {
+        vi.StartPad();
+        const auto vsync = vi.Send(vi.app, 5202, 2);
+        u32 buttons = ~0u;
+        for (;;) {
+            buttons = WaitForButtons(buttons, vsync);
+            Check(!Call("nvnQueueAcquireTexture", &queue, &window, &index) && index < 2);
+            const float color[]{1, buttons & 1 ? 1.f : 0.f, buttons & 2 ? 0.f : 1.f, 1};
+            present(color);
+        }
+    }
+    Check(!Call("nvnQueueAcquireTexture", &queue, &window, &index) && index == 0);
+    const float red[]{1, 0, 0, 1};
+    present(red);
     Call("nvnWindowFinalize", &window);
     if (mode == 4) {
         vi.Hold();
