@@ -110,8 +110,19 @@ The Linux surface test uses Xvfb and lavapipe to check the blank display, red fr
 relaunch behavior of the synthetic [NVN window fixture](../../tests/session-gpu/window.guest.cpp).
 It also runs the window code as `subsdk3` after the ExeFS storage checks succeed.
 
+`apps/desktop/pad` runs the same QML module and worker server with an SDL virtual gamepad.
+SDL virtual devices are process-local, so the test builds a separate `lichii-run` next to
+the test executable under `tests/session-input/desktop`. Its entry point attaches the pad.
+Two files in a fresh temporary directory control only the pad's east and south buttons.
+
+Mode 6 of the A64 window fixture maps HID shared memory and waits for changes in the first
+connected FullKey history. The guest sets green for A (east) and clears blue for B (south)
+in its NVN clear color. The test compares every pixel of the visible X11 display against
+magenta → white → magenta for A, then red → yellow → red with B held, then magenta after
+release. B alone must not turn on green. No physical controller or hardware GPU is required.
+
 ```sh
 cmake --build --preset linux --target test-apps-desktop-window test-apps-desktop-contracts \
-    test-apps-desktop-surface lichii-desktop-ui_qmllint
+    test-apps-desktop-surface test-apps-desktop-pad lichii-desktop-ui_qmllint
 ctest --preset linux -R apps/desktop
 ```

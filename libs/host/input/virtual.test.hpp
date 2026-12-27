@@ -23,6 +23,9 @@ public:
             auto& pad = *static_cast<VirtualPad*>(self);
             pad.main_thread &= SDL_IsMainThread();
             ++pad.updates;
+            if (pad.on_update) {
+                pad.on_update(pad);
+            }
         };
         instance_ = SDL_AttachVirtualJoystick(&desc);
         joystick_ = SDL_OpenJoystick(instance_);
@@ -38,8 +41,13 @@ public:
         }
     }
 
+    bool Buttons(bool east, bool south) {
+        return joystick_ && SDL_SetJoystickVirtualButton(joystick_, SDL_GAMEPAD_BUTTON_EAST, east) &&
+               SDL_SetJoystickVirtualButton(joystick_, SDL_GAMEPAD_BUTTON_SOUTH, south);
+    }
+
     bool Hold(bool down) {
-        return joystick_ && SDL_SetJoystickVirtualButton(joystick_, SDL_GAMEPAD_BUTTON_EAST, down) &&
+        return Buttons(down, false) &&
                SDL_SetJoystickVirtualAxis(joystick_, SDL_GAMEPAD_AXIS_LEFTY, down ? -32768 : 0) &&
                SDL_SetJoystickVirtualAxis(joystick_, SDL_GAMEPAD_AXIS_RIGHTX, down ? -32768 : 0) &&
                SDL_SetJoystickVirtualAxis(joystick_, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, down ? 32767 : -32768);
@@ -61,6 +69,7 @@ public:
 
     bool main_thread = true;
     unsigned updates{};
+    void (*on_update)(VirtualPad&){};
 
 private:
     bool initialized_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);

@@ -12,4 +12,11 @@ if(BUILD_TESTING AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
   set_tests_properties(tests/session-input/controllers PROPERTIES
     ENVIRONMENT "SDL_AUDIO_DRIVER=dummy;SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT=0x1234/0x4321"
     TIMEOUT 60)
+
+  if(LICHII_DESKTOP AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    lichii_program(test-pad-worker SOURCES pad-worker.cpp "${PROJECT_SOURCE_DIR}/apps/run/server.cpp"
+      DEPS session/core session/transport host/input LINK SDL3::SDL3-static)
+    set_target_properties(test-pad-worker PROPERTIES OUTPUT_NAME lichii-run
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/desktop")
+  endif()
 endif()
