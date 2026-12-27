@@ -33,6 +33,14 @@ Words Argument(u32 command, u32 argument) {
     return {4, 0x8000000c, 1, 0, 0, 0, 0, 0, kIn, 0, command, 0, argument, 0, 7};
 }
 
+Words SetHold(u64 hold) {
+    auto request = Command(120);
+    request[1] += 2;
+    request[14] = static_cast<u32>(hold);
+    request[15] = static_cast<u32>(hold >> 32);
+    return request;
+}
+
 struct Cores final : CoreSet {
     void Release(Thread&) override {}
     void Acquire(Thread&) override { FAIL(); }
@@ -253,6 +261,104 @@ TEST_CASE_METHOD(Fixture, "the live applet limit counts unique 64-bit IDs and re
     CHECK(Send(server, next, result::hid::kAppletResourceOverflow)[1] == 8);
     REQUIRE(process->Handles().Close(duplicate));
     CHECK(Send(server, next)[2] == 32);
+}
+
+TEST_CASE_METHOD(Fixture, "Joy-Con hold type belongs to the live applet resource across HID sessions") {
+    const auto feed = RegisterFeed(registry);
+    const auto server = Open();
+    Send(server, SetHold(1), result::hid::kAppletResourceNotInitialized);
+    const auto resource = Create(server);
+    Map(Copy(resource));
+    const auto second = Open();
+    Create(second, 8);
+    const auto read_hold = [&](u32 id) {
+        const auto reply = Send(second, Command(121, id));
+        REQUIRE(reply[1] == 10);
+        return u64{reply[8]} | (u64{reply[9]} << 32);
+    };
+    CHECK(read_hold(7) == 0);
+    constexpr u64 kCondition = kView + 0x3e200;
+    CHECK(arena->Read<u32>(kCondition + 4) == 1);
+    CHECK(arena->Read<u32>(kCondition + 8) == 0);
+    CHECK(arena->Read<u32>(kCondition + 12) == 1);
+    Send(server, SetHold(1));
+    CHECK(read_hold(7) == 1);
+    CHECK(read_hold(8) == 0);
+    const auto sample = SamplingNumber(Last(kFull));
+    Send(server, {4, 12, 0, 0, kIn, 0, 120, 0, 7}, result::sf_hipc::kInvalidCmifRequest);
+    for (const u64 invalid : {2ULL, 1ULL << 32, ~0ULL}) {
+        Send(server, SetHold(invalid), result::svc::kInvalidEnumValue);
+        CHECK(read_hold(7) == 1);
+    }
+    CHECK(SamplingNumber(Last(kFull)) == sample);
+    CHECK(arena->Read<u32>(kCondition + 8) == 1);
+    Send(second, SetHold(0));
+    CHECK(read_hold(7) == 0);
+    CHECK(arena->Read<u32>(kCondition + 8) == 0);
+    Send(server, SetHold(1));
+    REQUIRE(process->Handles().Close(resource));
+    Send(second, Command(121), result::hid::kAppletResourceNotInitialized);
+    Create(second);
+    CHECK(read_hold(7) == 0);
+}
+
+TEST_CASE_METHOD(Fixture, "horizontal hold rotates only single Joy-Con SystemExt samples") {
+    const auto feed = RegisterFeed(registry);
+    const auto server = Open();
+    Map(Copy(Create(server)));
+    Send(server, Command(103));
+    using enum input::Style;
+    input::Frame frame{};
+    frame.players[0] = {JoyLeft, 0x01008140, {20000, -32768}};
+    frame.players[1] = {JoyRight, 0x08000284, {}, {-32768, 1200}};
+    frame.players[2] = {FullKey, 0x203, {20000, 1200}};
+    frame.players[3] = {JoyDual, 0x203, {20000, 1200}};
+    frame.handheld = {Handheld, 0x203, {20000, 1200}};
+    feed(frame);
+    constexpr u64 kRight = kNpad + 0x5000;
+    constexpr u64 kSystemExt = 0x1408;
+    const auto check = [&](u64 ring, u64 buttons, i32 lx, i32 ly, i32 rx, i32 ry) {
+        const auto entry = Last(ring);
+        CHECK(Load(entry + 16) == buttons);
+        CHECK(arena->Read<i32>(entry + 24) == lx);
+        CHECK(arena->Read<i32>(entry + 28) == ly);
+        CHECK(arena->Read<i32>(entry + 32) == rx);
+        CHECK(arena->Read<i32>(entry + 36) == ry);
+    };
+    check(kNpad + kSystemExt, 0x010c8140, 20000, -32768, 0, 0);
+    auto request = Argument(106, 0);
+    request[1] += 2;
+    const auto event = process->Handles().Find<Event>(Handle{Send(server, request)[3]});
+    REQUIRE(event);
+    REQUIRE(event->Reset());
+    Send(server, SetHold(1));
+    CHECK_FALSE(event->Reset());
+    CHECK(arena->Read<u32>(kNpad) == 8);
+    CHECK(arena->Read<u32>(kRight) == 16);
+    CHECK(Load(kNpad + 0x4190) == 0x5000);
+    CHECK(Load(kRight + 0x4190) == 0x3000);
+    CHECK(arena->Read<u8>(kNpad + 0x41ac) == 8);
+    CHECK(arena->Read<u8>(kRight + 0x41ac) == 10);
+    check(kNpad + kSystemExt, 0x60041, 32767, 20000, 0, 0);
+    check(kRight + kSystemExt, 0x200081, 0, 0, 1200, 32767);
+    check(kNpad + 0xa18, 0x010c8140, 20000, -32768, 0, 0);
+    check(kRight + 0xd68, 0x08100284, 0, 0, -32768, 1200);
+    for (const u64 slot : {2u, 3u, 8u}) {
+        check(kNpad + 0x5000 * slot + kSystemExt, 0x40203, 20000, 1200, 0, 0);
+    }
+    frame.players[0] = {JoyLeft, 0x02001000, {-30000, 50}};
+    feed(frame);
+    check(kNpad + kSystemExt, 0x80082, -50, -30000, 0, 0);
+    Send(server, SetHold(0));
+    CHECK(Load(kNpad + 0x4190) == 0x4800);
+    CHECK(Load(kRight + 0x4190) == 0x2800);
+    CHECK(arena->Read<u8>(kNpad + 0x41ac) == 9);
+    CHECK(arena->Read<u8>(kRight + 0x41ac) == 11);
+    check(kNpad + kSystemExt, 0x02011000, -30000, 50, 0, 0);
+    feed({});
+    CHECK(Load(kNpad + 0x4190) == 0);
+    CHECK(arena->Read<u8>(kNpad + 0x41ac) == 0);
+    CheckRings();
 }
 
 TEST_CASE_METHOD(Fixture,

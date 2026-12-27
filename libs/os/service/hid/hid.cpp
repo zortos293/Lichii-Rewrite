@@ -182,6 +182,19 @@ public:
         return kSuccess;
     }
 
+    Result SetNpadJoyHoldType(AppletResourceUserId id, i64 hold) override {
+        if (hold != 0 && hold != 1) {
+            return result::svc::kInvalidEnumValue;
+        }
+        return Configure(id, [hold](auto& sampler) { sampler.hold = static_cast<input::JoyHold>(hold); });
+    }
+
+    Result GetNpadJoyHoldType(AppletResourceUserId id, i64& hold) override {
+        return resources_->With({client_, id.value}, [&](const auto& sampler, const auto&) {
+            hold = std::to_underlying(sampler.hold);
+        });
+    }
+
 private:
     Result Configure(AppletResourceUserId id, auto change) {
         return resources_->With({client_, id.value}, [&](auto& sampler, const auto& frame) {

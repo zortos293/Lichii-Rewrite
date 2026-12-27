@@ -9,6 +9,8 @@ namespace lichii::os::input {
 
 struct Layout;
 
+enum class JoyHold : u32 { Vertical = 0, Horizontal = 1 };
+
 class Sampler {
 public:
     static constexpr u64 kSize = 0x40000;
@@ -19,6 +21,7 @@ public:
 
     bool active = false;
     bool touch_active = false;
+    JoyHold hold = JoyHold::Vertical;
     u32 styles = 0x1f;
     std::bitset<kSlots> ids = std::bitset<kSlots>{}.set();
     std::array<Ref<Event>, kSlots> changes;

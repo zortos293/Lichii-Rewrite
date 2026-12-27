@@ -88,8 +88,8 @@ interface nn::hid::IHidServer is hid {
     @stub [107] DisconnectNpad(nn::hid::NpadIdType id, aruid aruid);
     [108] GetPlayerLedPattern(nn::hid::NpadIdType id) -> u64 pattern;
     [109] ActivateNpadWithRevision(i32 revision, aruid aruid);
-    @todo [120] SetNpadJoyHoldType(aruid aruid, nn::hid::NpadJoyHoldType hold_type);
-    @todo [121] GetNpadJoyHoldType(aruid aruid) -> nn::hid::NpadJoyHoldType hold_type;
+    [120] SetNpadJoyHoldType(aruid aruid, nn::hid::NpadJoyHoldType hold_type);
+    [121] GetNpadJoyHoldType(aruid aruid) -> nn::hid::NpadJoyHoldType hold_type;
     @todo [122] SetNpadJoyAssignmentModeSingleByDefault(nn::hid::NpadIdType id, aruid aruid);
     @todo [123] SetNpadJoyAssignmentModeSingle(nn::hid::NpadIdType id, aruid aruid, nn::hid::NpadJoyDeviceType type);
     @todo [124] SetNpadJoyAssignmentModeDual(nn::hid::NpadIdType id, aruid aruid);
