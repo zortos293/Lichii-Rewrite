@@ -13,6 +13,7 @@
 #include "os/loader/loader.hpp"
 #include "os/svc/guest.hpp"
 #include "session/core/gpu/graphics.hpp"
+#include "session/core/romfs.hpp"
 
 namespace lichii::session {
 namespace {
@@ -130,6 +131,8 @@ std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service:
         return Fatal{FatalKind::EmulatorError, "Guest already running", {}};
     }
     failure_.reset();
+    source_.reset();
+    sd_.reset();
     amberlith_ = false;
     snapshot_ = {};
     presented_frames_ = 0;
@@ -165,16 +168,18 @@ std::optional<Fatal> Guest::Start(const Boot& boot, std::shared_ptr<os::service:
     if (size <= 0 || size > 512 * 1024 * 1024) {
         return Fatal{FatalKind::CannotLoad, "Expected a readable NRO of at most 512 MiB", {}};
     }
-    source_.resize(static_cast<size_t>(size));
-    if (!file.seekg(0).read(reinterpret_cast<char*>(source_.data()), size)) {
+    std::vector<u8> source(static_cast<size_t>(size));
+    if (!file.seekg(0).read(reinterpret_cast<char*>(source.data()), size)) {
         return Fatal{FatalKind::CannotLoad, "Cannot read NRO", {}};
     }
-    amberlith_ = size == 3950232 && picosha2::hash256_hex_string(source_) ==
+    amberlith_ = size == 3950232 && picosha2::hash256_hex_string(source) ==
                                         "ffc37a1fc0d219eafcfe3fc857f356e3364307360f660b2c55ad01c314687b52";
     if (options.input == GuestInput::Amberlith && !amberlith_) {
         return Fatal{FatalKind::CannotLoad, "Expected the pinned Amberlith NRO (21c75b5)", {}};
     }
     memory_gb_ = options.memory_gb;
+    source_ = std::make_shared<const std::vector<u8>>(std::move(source));
+    sd_ = std::move(options.sd);
     return StartNro(std::move(services));
 } catch (const std::filesystem::filesystem_error& error) {
     return Fatal{FatalKind::CannotLoad, "Cannot read guest path", error.code().message()};
@@ -195,10 +200,18 @@ std::optional<Fatal> Guest::Restart(std::shared_ptr<os::service::ServiceRegistry
 }
 
 std::optional<Fatal> Guest::StartNro(std::shared_ptr<os::service::ServiceRegistry> services) try {
+    auto source = amberlith_ ? source_ : std::move(source_);
     auto loaded =
-        os::loader::LoadNro(source_, {.memory = {.memory_gb = memory_gb_}, .redirect = Graphics::Redirect()});
+        os::loader::LoadNro(*source, {.memory = {.memory_gb = memory_gb_}, .redirect = Graphics::Redirect()});
     if (!loaded) {
         return Fatal{FatalKind::CannotLoad, LoadError(loaded.error(), "NRO"), {}};
+    }
+    auto romfs = headless::MountNroRomFs(std::move(source));
+    if (!romfs) {
+        return romfs.error();
+    }
+    if (services) {
+        os::service::fs::Register(*services, {.sd = sd_, .romfs = std::move(*romfs)});
     }
     return StartImage(std::move(*loaded), std::move(services));
 } catch (const std::bad_alloc&) {

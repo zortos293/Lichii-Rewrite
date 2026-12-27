@@ -31,6 +31,12 @@ itself, so it cannot write a result. The fake hang is interruptible on destructi
 It cannot be combined with `--frames`. The deadline and the child heartbeat still apply. The
 NRO path rejects `--set`. A malformed NRO or guest CPU fault returns code 1, with `core`
 set to `real`. The launcher does not retry on the fake backend.
+
+If an NRO includes a plain RomFS in its ASET section, the guest can read it through
+`OpenDataStorageByCurrentProcess`. The session uses the original NRO snapshot, not a host
+directory. An absent RomFS returns `TargetNotFound`. Invalid asset ranges or a malformed
+RomFS layout fail the load.
+
 `--until-exit --fake-exit` simulates a normal exit before the first frame. It never writes a guest
 report. `--fake-hang` and `--fake-crash` also select the fake backend and act after the first
 synthetic frame.
