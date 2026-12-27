@@ -1275,6 +1275,8 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 ZCull round trips preserve depth 
     REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
     const auto size = m.Call("nvnTextureGetZCullStorageSize", {kSecond});
     REQUIRE(size == 256);
+    constexpr u64 payload = 2 * sizeof(f32);
+    REQUIRE(m.arena->Write(kStorage + saved + payload, 0xa55aa55au));
     m.Call("nvnCommandBufferBeginRecording", {kCommand});
     m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
     REQUIRE(m.arena->Write(kBuilder, kFirst));
@@ -1283,8 +1285,8 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 ZCull round trips preserve depth 
     REQUIRE(m.arena->Write(kBuilder, std::array<f32, 4>{0, 0, 1, 1}));
     m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
     m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 1.f);
-    m.Call("nvnCommandBufferSaveZCullData", {kCommand, kGpu + saved, size});
-    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + saved, kGpu + copy, size, 0});
+    m.Call("nvnCommandBufferSaveZCullData", {kCommand, kGpu + saved, payload});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + saved, kGpu + copy, payload, 0});
     m.Call("nvnCommandBufferBarrier", {kCommand, 0x81});
     bool changed = false;
     SECTION("Unchanged depth passes LESS") {}
@@ -1292,7 +1294,7 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 ZCull round trips preserve depth 
         changed = true;
         m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 0.f);
     }
-    m.Call("nvnCommandBufferRestoreZCullData", {kCommand, kGpu + copy, size});
+    m.Call("nvnCommandBufferRestoreZCullData", {kCommand, kGpu + copy, payload});
     m.Call("nvnDepthStencilStateSetDefaults", {kBuilder});
     m.Call("nvnDepthStencilStateSetDepthTestEnable", {kBuilder, 1});
     m.Call("nvnCommandBufferBindDepthStencilState", {kCommand, kBuilder});
@@ -1308,6 +1310,7 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 ZCull round trips preserve depth 
         REQUIRE(m.trace.completions == pass);
         using Bounds = std::array<f32, 2>;
         REQUIRE(m.arena->Read<Bounds>(kStorage + saved) == Bounds{1, 1});
+        REQUIRE(m.arena->Read<u32>(kStorage + saved + payload) == 0xa55aa55au);
         REQUIRE(m.arena->Read<Bounds>(kStorage + copy) == Bounds{1, 1});
         REQUIRE(m.arena->Read<Bounds>(kStorage + after) == Bounds{0, changed ? 0.f : 1.f});
         for (u32 y = 0; y < 6; ++y) {

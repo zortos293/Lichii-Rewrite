@@ -78,7 +78,7 @@ struct ZCullCache {
             }
         }
     };
-    static_assert(sizeof(Bounds) == 2 * sizeof(f32));
+    static_assert(sizeof(Bounds) == detail::ZCull::kPairBytes);
     std::optional<ImageView> source;
     std::vector<Bounds> tiles;
 
@@ -90,9 +90,9 @@ struct ZCullCache {
         }
         const auto width = depth.extent.width;
         const auto height = depth.extent.height;
-        const auto columns = ZCullTransfer::Tiles(width);
-        constexpr auto tile = ZCullTransfer::kTile;
-        tiles.assign(columns * ZCullTransfer::Tiles(height), {});
+        const auto columns = detail::ZCull::Tiles(width);
+        constexpr auto tile = detail::ZCull::kTile;
+        tiles.assign(detail::ZCull::Payload(depth.extent) / sizeof(Bounds), {});
         for (u32 y = 0; y < height; ++y) {
             for (u32 x = 0; x < width; ++x) {
                 f32 value;
@@ -113,7 +113,6 @@ struct ZCullCache {
         }
         const auto& [memory, address] = command.bounds;
         auto range = command.buffer;
-        range.size = tiles.size() * sizeof(Bounds);
         range.generation = resources.Generation(range);
         const GuestRange payload{address, range.size};
         if (command.operation == ZCullTransfer::Save) {

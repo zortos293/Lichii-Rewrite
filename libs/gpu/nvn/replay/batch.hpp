@@ -148,6 +148,13 @@ struct WriteReport {
 };
 
 struct ZCull {
+    static constexpr u32 kTile = 32;
+    static constexpr u64 kPairBytes = 2 * sizeof(f32);
+    static constexpr u64 Tiles(u32 extent) { return (u64{extent} + kTile - 1) / kTile; }
+    static constexpr u64 Payload(Extent extent) {
+        return kPairBytes * Tiles(extent.width) * Tiles(extent.height);
+    }
+
     ZCullTransfer::Operation operation;
     ImageView depth;
     BufferRange buffer;

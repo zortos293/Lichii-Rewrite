@@ -169,7 +169,8 @@ std::expected<TextureStorage, Error> DescribeTexture(const TextureBuilder& b) {
         return std::unexpected(Error::LimitExceeded);
     }
     view.storage.size = bytes & ~(alignment - 1);
-    const auto zcull = Depth(format) ? ZCullTransfer::Capacity(width, height, depth) : 0;
+    const auto tiles = u64{(width + 31) / 32} * ((height + 31) / 32) * depth;
+    const auto zcull = Depth(format) ? 0xe0 + 0x20 * tiles : 0;
     return TextureStorage{view, alignment, kind, zcull};
 }
 

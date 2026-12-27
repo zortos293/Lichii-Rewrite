@@ -1195,7 +1195,8 @@ struct Builder {
         if (width > 16384 || height > 16384 || transfer.address % 32) {
             return std::unexpected(InvalidMemory);
         }
-        if (transfer.size < ZCullTransfer::Capacity(width, height)) {
+        const auto payload = ZCull::Payload(depth.extent);
+        if (transfer.size < payload) {
             Unimplemented(transfer.operation == ZCullTransfer::Save
                               ? "nvnCommandBufferSaveZCullData (short range)"
                               : "nvnCommandBufferRestoreZCullData (short range)");
@@ -1213,6 +1214,7 @@ struct Builder {
              bounds->address < pixels->address + depth.storage.size)) {
             return std::unexpected(InvalidMemory);
         }
+        buffer->value.size = payload;
         batch.commands.emplace_back(ZCull{transfer.operation, depth, buffer->value, *pixels, *bounds});
         return {};
     }
