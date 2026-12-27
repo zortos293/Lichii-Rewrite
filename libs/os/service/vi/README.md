@@ -23,9 +23,22 @@ auto display = os::service::vi::Register(registry);
   This unit has no clock thread. A copied event stays signaled until reset.
 
 The default screen advertises 1920 × 1080 and uses a 1280 × 720 handheld mode.
-The relay accepts the libnx `IGraphicBufferProducer` connect and disconnect parcels
-over mapped and auto-selected buffers. It does not queue CPU frames or execute GPU
-commands. No compositor, hotplug source, mode changes, service permission model,
+The relay accepts libnx `IGraphicBufferProducer` parcels over mapped and auto-selected
+buffers. A CPU connection can register up to 64 preallocated slots (14), dequeue a
+matching slot (3), request its flattened graphic buffer (1) and cancel it (8).
+Registration supports one uncompressed block-linear RGBA8 plane, generic 16Bx2,
+with 64-byte pitch alignment. The plane must fit a live nvmap allocation in the
+opening process. Slots on one producer cannot overlap. Only a free slot can be
+replaced or removed. Disconnect (11) drops the whole set.
+
+The availability event is a wakeup, not a lease. Dequeue checks the backing again.
+New or canceled slots have no outstanding work and return a zero-count multi-fence.
+Cancel with a nonempty fence fails. `QueueBuffer` (7) reports unimplemented and
+leaves the slot dequeued: there is no CPU frame consumer yet. No queue, read,
+release or presentation occurs. A consumer must revalidate and pin the live range
+for the duration of its read.
+
+No compositor, hotplug source, mode changes, service permission model,
 NVN window ABI, texture acquisition, present queue or renderer is provided here.
 Command 2103 has no verified semantics and remains undeclared. `@stub` declarations
 are counted placeholders, not supported behavior.
@@ -44,6 +57,10 @@ bad buffers, stale IDs and teardown. It does not boot an NRO or draw a frame.
   and [judges](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/serviceref.c#L1940).
 - [libnx display startup](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/display/default_window.c)
   and [VI commands](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/services/vi.c).
+- [libnx producer parcels](https://github.com/switchbrew/libnx/blob/dbcc1beafc6b47b5ffbeb8ba82463a7d45da40bb/nx/source/display/buffer_producer.c),
+  [native window](https://github.com/switchbrew/libnx/blob/dbcc1beafc6b47b5ffbeb8ba82463a7d45da40bb/nx/source/display/native_window.c),
+  [graphic buffer](https://github.com/switchbrew/libnx/blob/dbcc1beafc6b47b5ffbeb8ba82463a7d45da40bb/nx/include/switch/nvidia/graphic_buffer.h)
+  and [framebuffer layout](https://github.com/switchbrew/libnx/blob/dbcc1beafc6b47b5ffbeb8ba82463a7d45da40bb/nx/source/display/framebuffer.c).
   The libnx notice also covers the ioctl reference in `../nv`:
 
 > Copyright 2017-2018 libnx Authors

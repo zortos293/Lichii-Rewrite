@@ -9,7 +9,7 @@
 
 #include <limits>
 
-#include "base/unimplemented.hpp"
+#include "os/service/vi/producer.hpp"
 #include "os/service/vi/vi.results.hpp"
 #include "os/service/vi/vi.swipc.hpp"
 
@@ -23,8 +23,6 @@ using result::vi::kOperationFailed;
 using Output = ipc::OutBuffer<u8>;
 
 constexpr u64 kFirstViLayer = 0x10000;
-constexpr u32 kWidth = 1280;
-constexpr u32 kHeight = 720;
 constexpr std::array<u64, 5> kScalingModes{3, 0, 1, 2, 4};
 
 bool Default(const nn::vi::DisplayName& name) {
@@ -41,12 +39,12 @@ struct Layer {
     i32 binder = 0;
     u32 scaling = 0;
     std::array<i32, 2> refs{};
-    u32 api = 0;
-    Ref<Event> available = MakeRef<Event>();
+    Producer producer{};
     Ref<Event> presenting = MakeRef<Event>();
 };
 
 struct Screen final : Display {
+    explicit Screen(std::shared_ptr<nv::Directory> directory) : maps(std::move(directory)) {}
     std::optional<Window> FindWindow(i32 binder) const override {
         const std::scoped_lock lock{mutex};
         for (const auto& [id, layer] : layers) {
@@ -62,7 +60,9 @@ struct Screen final : Display {
         for (auto& [id, layer] : layers) {
             if (binder > 0 && layer.binder == binder) {
                 layer.presenting->Signal();
-                layer.available->Signal();
+                if (!layer.producer.HasBuffers()) {
+                    layer.producer.available->Signal();
+                }
                 return true;
             }
         }
@@ -72,6 +72,7 @@ struct Screen final : Display {
     void Vsync() override { vsync->Signal(); }
 
     mutable std::mutex mutex;
+    std::shared_ptr<nv::Directory> maps;
     std::map<u64, Layer> layers;
     u64 next_id = kFirstViLayer;
     i32 next_binder = 1;
@@ -81,7 +82,7 @@ struct Screen final : Display {
 };
 
 struct Connection {
-    explicit Connection(std::shared_ptr<Screen> display) : screen(std::move(display)) {}
+    Connection(std::shared_ptr<Screen> display, Process& owner) : screen(std::move(display)), client(owner) {}
     ~Connection() {
         const std::scoped_lock lock{screen->mutex};
         Release();
@@ -92,7 +93,7 @@ struct Connection {
             if (entry.second.owner != this) {
                 return false;
             }
-            entry.second.available->Signal();
+            entry.second.producer.available->Signal();
             return true;
         });
     }
@@ -134,7 +135,7 @@ struct Connection {
         }
         if (!layer->binder) {
             layer->binder = screen->next_binder++;
-            layer->available->Signal();
+            layer->producer.available->Signal();
         }
         std::array<u32, kParcelSize / 4> parcel{0x28, 0x10, 4, 0x38, 2, 1, static_cast<u32>(layer->binder)};
         std::memcpy(&parcel[10], "dispdrv", 8);
@@ -150,22 +151,22 @@ struct Connection {
             return kNotFound;
         }
         if (source == Source::Applet && layer->source == Source::Manager && layer->binder) {
-            layer->available->Signal();
+            layer->producer.available->Signal();
             layer->binder = 0;
             layer->refs = {};
-            layer->api = 0;
-            layer->available = MakeRef<Event>();
+            layer->producer = {};
             return kSuccess;
         }
         if (layer->source != source) {
             return kNotFound;
         }
-        layer->available->Signal();
+        layer->producer.available->Signal();
         screen->layers.erase(id);
         return kSuccess;
     }
 
     std::shared_ptr<Screen> screen;
+    Process& client;
     u32 opens = 0;
 };
 
@@ -194,55 +195,18 @@ public:
         if (!layer || type != 0xf) {
             return kNotFound;
         }
-        event = layer->available;
+        event = layer->producer.available;
         return kSuccess;
     }
 
     Result TransactParcel(i32 binder, u32 code, ipc::InBuffer<u8> input, Output output, u32) override {
-        constexpr char16_t kToken[] = u"android.gui.IGraphicBufferProducer";
-        constexpr u32 kTokenBytes = (sizeof(kToken) + 3) & ~3u;
-        constexpr u32 kArgs = 8 + kTokenBytes;
-        constexpr u32 kConnect = 10;
-        constexpr u32 kDisconnect = 11;
-        if (code != kConnect && code != kDisconnect) {
-            Unimplemented("nns::hosbinder::IHOSBinderDriver::TransactParcel");
-            return kOperationFailed;
-        }
-        const bool connect = code == kConnect;
-        const u32 payload = kArgs + (connect ? 12 : 4);
-        const u32 reply = connect ? 20 : 4;
-        if (input.Count() < 16 + payload || output.Count() < 16 + reply) {
-            return kOperationFailed;
-        }
-        std::array<u32, (16 + kArgs + 12) / 4> request{};
-        std::memcpy(request.data(), input.Bytes().data(), 16 + payload);
-        if (request[0] != payload || request[1] != 16 || request[2] || request[5] != std::size(kToken) - 1 ||
-            std::memcmp(&request[6], kToken, sizeof(kToken)) != 0) {
-            return kOperationFailed;
-        }
-        const auto* args = &request[4 + kArgs / 4];
         const std::scoped_lock lock{session_->screen->mutex};
         auto* layer = session_->Binder(binder);
         if (!layer) {
             return kNotFound;
         }
-        constexpr u32 kBadValue = static_cast<u32>(-22);
-        std::array<u32, 9> response{reply, 16, 0, 16 + reply};
-        if (connect) {
-            response[4] = kWidth;
-            response[5] = kHeight;
-            if (args[0] || !args[1] || args[1] > 4 || layer->api) {
-                response[8] = kBadValue;
-            } else {
-                layer->api = args[1];
-            }
-        } else if (!layer->api || layer->api != args[0]) {
-            response[4] = kBadValue;
-        } else {
-            layer->api = 0;
-        }
-        std::memcpy(output.Bytes().data(), response.data(), 16 + reply);
-        return kSuccess;
+        return layer->producer.Transact(session_->client, *session_->screen->maps, code, input.Bytes(),
+                                        output.Bytes());
     }
 
     Result TransactParcelAuto(i32 binder, u32 code, ipc::InBuffer<u8> input, Output output,
@@ -317,8 +281,8 @@ private:
 
 class Application final : public sf::IApplicationDisplayService {
 public:
-    explicit Application(std::shared_ptr<Screen> screen)
-        : session_(std::make_shared<Connection>(std::move(screen))) {}
+    Application(std::shared_ptr<Screen> screen, Process& client)
+        : session_(std::make_shared<Connection>(std::move(screen), client)) {}
 
     Result GetRelayService(std::shared_ptr<IHOSBinderDriver>& service) override {
         service = std::make_shared<Relay>(session_);
@@ -424,14 +388,15 @@ using App = std::shared_ptr<sf::IApplicationDisplayService>;
 template <typename Interface>
 class Root : public Interface {
 public:
-    explicit Root(std::shared_ptr<Screen> screen) : screen_(std::move(screen)) {}
+    Root(std::shared_ptr<Screen> screen, Process& client) : screen_(std::move(screen)), client_(client) {}
     Result GetDisplayService(u32, App& service) override {
-        service = std::make_shared<Application>(screen_);
+        service = std::make_shared<Application>(screen_, client_);
         return kSuccess;
     }
 
 private:
     std::shared_ptr<Screen> screen_;
+    Process& client_;
 };
 
 class UserRoot final : public Root<sf::IApplicationRootService> {
@@ -455,13 +420,15 @@ public:
 } // namespace
 
 std::shared_ptr<Display> Register(ServiceRegistry& registry) {
-    auto screen = std::make_shared<Screen>();
+    auto screen = std::make_shared<Screen>(nv::Maps(registry));
     using SystemRoot = ProxyRoot<sf::ISystemRootService>;
     using ManagerRoot = ProxyRoot<sf::IManagerRootService>;
-    registry.Register(UserRoot::kInfo, [screen](Process&) { return std::make_shared<UserRoot>(screen); });
-    registry.Register(SystemRoot::kInfo, [screen](Process&) { return std::make_shared<SystemRoot>(screen); });
+    registry.Register(UserRoot::kInfo,
+                      [screen](Process& client) { return std::make_shared<UserRoot>(screen, client); });
+    registry.Register(SystemRoot::kInfo,
+                      [screen](Process& client) { return std::make_shared<SystemRoot>(screen, client); });
     registry.Register(ManagerRoot::kInfo,
-                      [screen](Process&) { return std::make_shared<ManagerRoot>(screen); });
+                      [screen](Process& client) { return std::make_shared<ManagerRoot>(screen, client); });
     return screen;
 }
 
