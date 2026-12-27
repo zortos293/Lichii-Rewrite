@@ -1,12 +1,16 @@
 set(src "${scarletnx_SOURCE_DIR}/src")
 set(shader "${src}/nx/gpu/shader")
-set(sources shader decode spirv_translate spirv_compute structure shared_reach registers forms dataflow
+set(sources shader decode spirv_compute structure shared_reach registers forms dataflow
   direct_eval emit_int emit_float emit_memory emit_texture emit_io emit_flow fuse vertex_fetch
   warp_idioms sm86_lone sm86_decode sm86_translate sm86_eval advanced_blend_spirv
   coverage_spirv capture_tiles_spirv depth_stencil_spirv write_log minmax_spirv sm53_sail)
 list(TRANSFORM sources PREPEND "${shader}/")
 list(TRANSFORM sources APPEND ".c")
-add_library(snx-gpu STATIC ${sources} "${src}/common/utilities/spirv_emit.c")
+set(flow_patch "${CMAKE_CURRENT_SOURCE_DIR}/fragment-flow.patch")
+add_custom_command(OUTPUT spirv_translate.c
+  COMMAND "${PATCH_EXECUTABLE}" -s -o spirv_translate.c "${shader}/spirv_translate.c" "${flow_patch}"
+  DEPENDS "${shader}/spirv_translate.c" "${flow_patch}" VERBATIM)
+add_library(snx-gpu STATIC ${sources} spirv_translate.c "${src}/common/utilities/spirv_emit.c")
 set_target_properties(snx-gpu PROPERTIES C_STANDARD 23 C_EXTENSIONS ON)
 target_compile_options(snx-gpu PRIVATE -O2)
 target_include_directories(snx-gpu SYSTEM PUBLIC "${src}")
@@ -25,7 +29,8 @@ endblock()
 file(READ "${LICHII_CPMFILE}" pins)
 string(JSON shader_revision GET "${pins}" scarletnx version)
 set(adapter "${shader_revision}")
-foreach(file ../translator.hpp translate.cpp module.cpp module.hpp cache.cpp cache.hpp persistence.cpp)
+foreach(file ../translator.hpp translate.cpp module.cpp module.hpp cache.cpp cache.hpp persistence.cpp
+    fragment-flow.patch)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
   file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/${file}" hash)
   string(APPEND adapter "${hash}")

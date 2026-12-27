@@ -40,7 +40,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/depth-write.frag"
       --vn kDepthWrite -o depth-write.inc
     DEPENDS depth-write.frag VERBATIM)
-  lichii_test(conservative SOURCES conservative.test.cpp span.vert.inc span.frag.inc stream.frag.inc depth-write.inc
+  add_custom_command(OUTPUT helper.inc
+    COMMAND "${glslang}" -V "${CMAKE_CURRENT_SOURCE_DIR}/helper.frag" --vn kHelper -o helper.inc
+    DEPENDS helper.frag VERBATIM)
+  lichii_test(conservative SOURCES conservative.test.cpp span.vert.inc span.frag.inc stream.frag.inc depth-write.inc helper.inc
     DEPS gpu/vk/renderer os/kernel/memory)
   target_include_directories(test-tests-renderer-conservative PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   set_tests_properties(tests/renderer/conservative PROPERTIES

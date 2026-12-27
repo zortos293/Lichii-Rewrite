@@ -1,6 +1,7 @@
 #include "gpu/vk/pipeline/state.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <spirv/unified1/spirv.hpp11>
 
 #include <limits>
 
@@ -19,6 +20,33 @@ Capabilities TestCaps() {
         limits.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     caps.features.independentBlend = true;
     return caps;
+}
+
+TEST_CASE("Shader import requires enabled helper and float control capabilities") {
+    auto caps = TestCaps();
+    const auto accepts = [&](spv::Capability capability) {
+        const std::array<u32, 12> prefix{spv::MagicNumber,
+                                         0x00010600,
+                                         0,
+                                         2,
+                                         0,
+                                         2u << 16 | u32(spv::Op::OpCapability),
+                                         u32(capability),
+                                         5u << 16 | u32(spv::Op::OpEntryPoint),
+                                         u32(spv::ExecutionModel::Fragment),
+                                         1,
+                                         0x6e69616d,
+                                         0};
+        return HasMain(prefix, VK_SHADER_STAGE_FRAGMENT_BIT, caps);
+    };
+    CHECK(accepts(spv::Capability::Shader));
+    CHECK_THROWS_AS(accepts(spv::Capability::DemoteToHelperInvocation), Error);
+    CHECK_THROWS_AS(accepts(spv::Capability::DenormFlushToZero), Error);
+    caps.v13.shaderDemoteToHelperInvocation = true;
+    CHECK(accepts(spv::Capability::DemoteToHelperInvocation));
+    CHECK_THROWS_AS(accepts(spv::Capability::DenormFlushToZero), Error);
+    caps.driver.shaderDenormFlushToZeroFloat32 = true;
+    CHECK(accepts(spv::Capability::DenormFlushToZero));
 }
 
 TEST_CASE("Only patch pipelines key the control count and require tessellation support") {

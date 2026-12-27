@@ -5,6 +5,8 @@
 #include "gpu/vk/pipeline/spans.hpp"
 #include "gpu/vk/pipeline/state.hpp"
 
+#include <spirv/unified1/spirv.hpp11>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -33,7 +35,9 @@ std::optional<VkShaderStageFlagBits> StageFlag(shader::Stage stage) {
     }
 }
 
-bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const VkPhysicalDeviceLimits& limits) {
+} // namespace
+
+bool pipeline::HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const Capabilities& caps) {
     if (words.size() < 5 || words.front() != 0x07230203) {
         return false;
     }
@@ -48,16 +52,29 @@ bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const VkPh
         if (!count || count > words.size()) {
             return false;
         }
+        const auto op = spv::Op(words.front() & spv::OpCodeMask);
+        if (op == spv::Op::OpCapability && count == 2) {
+            const auto capability = spv::Capability(words[1]);
+            if (capability == spv::Capability::DemoteToHelperInvocation &&
+                !caps.v13.shaderDemoteToHelperInvocation) {
+                throw Error{"shader demote to helper invocation", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+            if (capability == spv::Capability::DenormFlushToZero &&
+                !caps.driver.shaderDenormFlushToZeroFloat32) {
+                throw Error{"shader float32 flush to zero", VK_ERROR_FEATURE_NOT_PRESENT};
+            }
+        }
         // SPIR-V OpEntryPoint: execution model, id and nul-terminated name.
-        const auto op = words.front() & 0xffff;
-        if (op == 15 && count >= 5 && words[1] == model && words[3] == 0x6e69616d && words[4] == 0) {
+        if (op == spv::Op::OpEntryPoint && count >= 5 && words[1] == model && words[3] == 0x6e69616d &&
+            words[4] == 0) {
             if (stage != VK_SHADER_STAGE_COMPUTE_BIT) {
                 return true;
             }
             entry = words[2];
         }
         // Both translators emit OpExecutionMode LocalSize with literal dimensions.
-        if (op == 16 && count == 6 && entry && words[1] == entry && words[2] == 17) {
+        if (op == spv::Op::OpExecutionMode && count == 6 && entry && words[1] == entry && words[2] == 17) {
+            const auto& limits = caps.properties.limits;
             auto remaining = limits.maxComputeWorkGroupInvocations;
             for (u32 axis = 0; axis < 3; ++axis) {
                 const auto size = words[3 + axis];
@@ -72,6 +89,8 @@ bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const VkPh
     }
     return false;
 }
+
+namespace {
 
 struct Descriptor {
     u32 set, binding;
@@ -486,7 +505,7 @@ std::expected<const PipelineShader*, Error> Pipelines::Import(shader::Stage stag
     if (caps != *available) {
         throw Error{"shader capabilities mismatch", VK_ERROR_FEATURE_NOT_PRESENT};
     }
-    if (!HasMain(translated.spirv, *flag, device.Caps().properties.limits)) {
+    if (!pipeline::HasMain(translated.spirv, *flag, device.Caps())) {
         throw Error{"missing SPIR-V stage entry point", VK_ERROR_INITIALIZATION_FAILED};
     }
     Source source{*flag, translated.spirv, {}};

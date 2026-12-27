@@ -142,7 +142,8 @@ struct Shader {
             switch (op) {
             case OpCapability:
                 Require(size == 2 && (spv::Capability(w[1]) == spv::Capability::Shader ||
-                                      spv::Capability(w[1]) == spv::Capability::SignedZeroInfNanPreserve));
+                                      spv::Capability(w[1]) == spv::Capability::SignedZeroInfNanPreserve ||
+                                      spv::Capability(w[1]) == spv::Capability::DenormFlushToZero));
                 break;
             case OpMemoryModel:
                 Require(size == 3 && spv::AddressingModel(w[1]) == spv::AddressingModel::Logical);
@@ -152,9 +153,11 @@ struct Shader {
                 entry = w[2];
                 break;
             case OpExecutionMode:
-                Require(size >= 3 &&
+                Require(size >= 3 && w[1] == entry &&
                         (spv::ExecutionMode(w[2]) == spv::ExecutionMode::OriginUpperLeft ||
-                         spv::ExecutionMode(w[2]) == spv::ExecutionMode::SignedZeroInfNanPreserve));
+                         spv::ExecutionMode(w[2]) == spv::ExecutionMode::SignedZeroInfNanPreserve ||
+                         (spv::ExecutionMode(w[2]) == spv::ExecutionMode::DenormFlushToZero && size == 4 &&
+                          w[3] == 32)));
                 break;
             case OpExtInstImport:
                 Require(size == 6 && std::memcmp(w.data() + 2, "GLSL.std.450", 13) == 0);

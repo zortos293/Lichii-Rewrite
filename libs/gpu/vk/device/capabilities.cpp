@@ -51,6 +51,10 @@ void Capabilities::Apply(const Quirks& quirks) {
     if (quirks.Applies("shaderFloat16")) {
         v12.shaderFloat16 = VK_FALSE;
     }
+    if (quirks.Applies("shaderDemoteToHelperInvocation") ||
+        quirks.Applies(VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME)) {
+        v13.shaderDemoteToHelperInvocation = VK_FALSE;
+    }
     if (quirks.Applies("shaderDenormFlushToZeroFloat32")) {
         driver.shaderDenormFlushToZeroFloat32 = VK_FALSE;
     }

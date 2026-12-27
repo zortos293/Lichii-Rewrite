@@ -118,6 +118,20 @@ An implicit texture sample is allowed only in a block entered solely when a
 known uniform word is zero. The renderer checks the uploaded word on every
 draw and refuses active sampling.
 
+The interface permits the translator's 32-bit `DenormFlushToZero` execution
+mode. Shader import checks float controls and the enabled Vulkan 1.3
+`shaderDemoteToHelperInvocation` feature before creating modules. Helper
+queries and subgroup operations remain unsupported for spans even when
+ordinary draws can use them.
+
+On a 32-lane device an implicit sample can cause the Maxwell translator to
+emit a subgroup dispatch loop even if the guest never reads another lane.
+The [ScarletNX adapter](../../shader/snx/fragment-flow.patch) uses the
+translator's structured branches for acyclic fragment flow when derivatives
+alone require reconvergence. Guest lane operations, barriers, helper-dependent
+work, loops and unstructured control flow retain their original handling.
+The patch participates in the shader cache revision.
+
 The geometry stage writes errors to a private storage buffer at set 2, binding 0.
 The renderer flushes the zeroed word before submission and records a
 geometry-write to host-read barrier. After the fence it invalidates the mapping

@@ -9,6 +9,7 @@
 #include <limits>
 
 #include "depth-write.inc"
+#include "helper.inc"
 #include "span.frag.inc"
 #include "span.vert.inc"
 #include "stream.frag.inc"
@@ -222,6 +223,19 @@ TEST_CASE("One unsupported transformed triangle vetoes the entire readback and s
     REQUIRE_FALSE(done);
     CHECK(done.error().operation == "unsupported conservative primitive");
     CHECK_FALSE(scene.gpu->SamplesPassed(scene.state.submission.queue));
+    CHECK((scene.Read() == Plane{}));
+}
+
+TEST_CASE("A helper query works on ordinary triangles but cannot observe span primitives") {
+    Scene scene{kHelper};
+    const std::array quad{At(2, 2), At(6, 2), At(6, 6), At(2, 2), At(6, 6), At(2, 6)};
+    scene.state.raster.conservative = false;
+    CHECK(std::ranges::count(scene.Render(quad, 16), 0xff0000ffu) == 16);
+    scene.state.raster.conservative = true;
+    scene.Submit(quad);
+    const auto done = scene.gpu->NextCompletion();
+    REQUIRE_FALSE(done);
+    CHECK(done.error().operation == "unsupported conservative shader interface");
     CHECK((scene.Read() == Plane{}));
 }
 

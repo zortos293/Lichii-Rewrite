@@ -51,6 +51,32 @@ std::vector<std::string> Operands(std::string_view text, std::string_view opcode
     }
 }
 
+TEST_CASE("Maxwell structures derivative-only branches without dropping guest warp operations") {
+    constexpr std::array<u32, 20> header{0x1462};
+    // ScarletNX shader_direct_regressions.c: fragment_flow_derivatives and lane_after_branch.
+    constexpr u64 texture =
+        0xc038000000000000ull | 74ull << 36 | 1ull << 31 | 2ull << 28 | 7ull << 16 | 4ull << 8;
+    constexpr u64 branch = 0xe24000000080000f, nop = 0x50b0000000070f00;
+    const auto fragment = [&](u64 first, u64 second) {
+        const std::array code{kSchedule, first, second, texture, kSchedule, kMaxwellExit};
+        TranslateRequest request{GuestIsa::Maxwell, Stage::Fragment, std::as_bytes(std::span(code)), header};
+        request.caps.lanes = Lanes::Warp32;
+        return Inspect(request);
+    };
+    const auto sample = fragment(branch, nop);
+    CHECK(sample.contains("OpImageSampleImplicitLod"));
+    CHECK_FALSE(sample.contains("OpGroupNonUniform"));
+    CHECK_FALSE(sample.contains("OpIsHelperInvocation"));
+    CHECK_FALSE(sample.contains("OpSwitch"));
+    const auto lane = fragment(branch, 0xf0c8000000070003);
+    CHECK(lane.contains("SubgroupLocalInvocationId"));
+    CHECK(lane.contains("OpGroupNonUniformUMin"));
+    CHECK(lane.contains("OpIsHelperInvocation"));
+    const auto loop = fragment(nop, 0xe2400fffff00000f);
+    CHECK(loop.contains("OpGroupNonUniformUMin"));
+    CHECK(loop.contains("OpIsHelperInvocation"));
+}
+
 TEST_CASE("Each promoted Maxwell half addition rounds before the next one") {
     constexpr std::array code{kSchedule, kBankLoad,   u64{0x5d10000000170102}, u64{0x5d10000000270203},
                               kSchedule, kMaxwellExit};
