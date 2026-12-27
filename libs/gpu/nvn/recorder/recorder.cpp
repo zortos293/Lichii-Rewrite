@@ -57,6 +57,9 @@ Cost Count(const Barrier&) {
 Cost Count(ResolveDepthBuffer) {
     return {};
 }
+Cost Count(const ZCullTransfer&) {
+    return {};
+}
 Cost Count(const ResetSamples&) {
     return {8};
 }
@@ -515,7 +518,8 @@ Result Recorder::Store(Buffer& buffer, Command command, u64 size) {
                          std::array<u64, 2>{update->destination, update->data.size()}, update->data);
         }
     }
-    if (!std::holds_alternative<ResolveDepthBuffer>(command)) {
+    if (!std::holds_alternative<ResolveDepthBuffer>(command) &&
+        !std::holds_alternative<ZCullTransfer>(command)) {
         open.spilled = true;
     }
     open.list.records.emplace_back(std::move(command));

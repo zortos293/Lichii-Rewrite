@@ -311,6 +311,159 @@ TEST_CASE("Recorded D32F follows its color slot until rebind and stays pinned th
     }
 }
 
+TEST_CASE("ZCull saves conservative tile bounds and restores them without rewriting depth") {
+    Fixture f;
+    std::array<std::byte, 4096> bytes{};
+    const Memory pool{0x20000, bytes};
+    f.resources.reports = pool;
+    const ImageView depth{{PoolId{7}, 0, 264, 0}, Format::D32Float, {33, 2}, Linear{132}};
+    const auto owner = std::make_shared<int>();
+    const Inputs inputs{.depth = Pinned<ImageView>{depth, owner}};
+    constexpr u64 page = 512;
+    using Bounds = std::array<f32, 4>;
+    std::array<f32, 66> pixels;
+    pixels.fill(.6f);
+    pixels[32] = .25f;
+    pixels[33] = .4f;
+    pixels[65] = .75f;
+    REQUIRE(pool.Write(pool.base, pixels));
+    const auto address = pool.base + page;
+    f.Cmd("BeginRecording");
+    f.Cmd("SaveZCullData", kGpu + page, 288);
+    const auto save = f.End();
+    const auto first = f.Send(kA, {save}, inputs);
+    CHECK(pool.Read<Bounds>(address) == Bounds{});
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.replay.Complete(first));
+    CHECK(pool.Read<Bounds>(address) == Bounds{.4f, .6f, .25f, .75f});
+    f.Cmd("BeginRecording");
+    f.Cmd("RestoreZCullData", kGpu + page, 288);
+    const auto restore = f.End();
+    const auto second = f.Send(kA, {restore, save}, inputs);
+    const Bounds wider{.1f, .8f, 0, 1};
+    REQUIRE(pool.Write(address, wider));
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.replay.Complete(second));
+    CHECK(pool.Read<Bounds>(address) == wider);
+    f.Cmd("BeginRecording");
+    f.Cmd("Barrier", 0x81);
+    const auto third = f.Send(kA, {f.End(), save}, inputs);
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.replay.Complete(third));
+    CHECK(pool.Read<Bounds>(address) == Bounds{.4f, .6f, .25f, .75f});
+    pixels[0] = .9f;
+    REQUIRE(pool.Write(pool.base, pixels));
+    f.resources.Written(depth.storage);
+    const auto fourth = f.Send(kA, {restore, save}, inputs);
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.replay.Complete(fourth));
+    CHECK(pool.Read<Bounds>(address) == Bounds{.4f, .9f, .25f, .75f});
+    CHECK(pool.Read<decltype(pixels)>(pool.base) == pixels);
+}
+
+TEST_CASE("ZCull validates the entire supplied range at submit and never aliases depth") {
+    Fixture f;
+    std::array<std::byte, 4096> bytes{};
+    f.resources.reports = Memory{0x20000, bytes};
+    const ImageView depth{{PoolId{7}, 0, 512, 0}, Format::D32Float, {8, 8}, BlockLinear{}};
+    const Inputs inputs{.depth = Pinned<ImageView>{depth, std::make_shared<int>()}};
+    for (auto name : {"SaveZCullData", "RestoreZCullData"}) {
+        const auto record = [&](u64 address, u64 size) {
+            f.Cmd("BeginRecording");
+            f.Cmd(name, address, size);
+            return std::array{f.End()};
+        };
+        const auto list = record(kGpu + 512, 256);
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, list));
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, record(kGpu + 512, 7), inputs));
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, record(kGpu + 513, 256), inputs));
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, record(kGpu + 480, 256), inputs));
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, record(kGpu + 3840, 288), inputs));
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, record(~u64{31}, 256), inputs));
+        CHECK_FALSE(f.replay.Submit(kA, f.recorder, record(kGpu + 512, 0x100000100), inputs));
+    }
+    CHECK(f.replay.Pump() == 0);
+    CHECK_FALSE(f.replay.Failed());
+    CHECK(f.renderer.events.empty());
+    CHECK(f.resources.writes.empty());
+}
+
+TEST_CASE("A ZCull range must fit every tile, including partial rows and columns") {
+    struct Case {
+        u32 width, height;
+        u64 bytes;
+    };
+    for (const auto [width, height, size] :
+         {Case{1, 1, 8}, Case{32, 32, 8}, Case{33, 1, 16}, Case{64, 64, 32}, Case{65, 64, 48},
+          Case{65, 65, 72}, Case{129, 193, 280}}) {
+        CAPTURE(width, height, size);
+        Fixture f;
+        std::vector<std::byte> bytes(4096 + width * height * sizeof(f32));
+        const Memory memory{0x20000, bytes};
+        f.resources.reports = memory;
+        const ImageView depth{{PoolId{7}, 4096, bytes.size() - 4096, 0},
+                              Format::D32Float,
+                              {width, height},
+                              Linear{width * sizeof(f32)}};
+        const Inputs inputs{.depth = Pinned<ImageView>{depth, std::make_shared<int>()}};
+        const auto submit = [&](u64 count) {
+            f.Cmd("BeginRecording");
+            f.Cmd("SaveZCullData", kGpu, count);
+            f.Cmd("RestoreZCullData", kGpu, count);
+            return f.replay.Submit(kA, f.recorder, std::array{f.End()}, inputs);
+        };
+        std::fill_n(bytes.begin(), 4096, std::byte{0xa5});
+        CHECK_FALSE(submit(size - 1));
+        REQUIRE(f.replay.Pump() == 0);
+        CHECK(bytes.front() == std::byte{0xa5});
+        REQUIRE(memory.Write(memory.base + bytes.size() - sizeof(f32), .5f));
+        const auto accepted = submit(size);
+        REQUIRE(accepted);
+        REQUIRE(f.replay.Pump() == 1);
+        REQUIRE(f.replay.Complete(*accepted));
+        REQUIRE(f.resources.writes.size() == 1);
+        CHECK(f.resources.writes.front().size == size);
+        CHECK(memory.Read<f32>(memory.base + size - sizeof(f32)) == .5f);
+        CHECK(bytes[size] == std::byte{0xa5});
+    }
+}
+
+TEST_CASE("Nested ZCull commands wait before reading depth and hold both leases until retirement") {
+    Fixture f;
+    std::array<std::byte, 4096> bytes{};
+    const Memory pool{0x20000, bytes};
+    f.resources.reports = pool;
+    const ImageView depth{{PoolId{7}, 0, 512, 0}, Format::D32Float, {8, 8}, BlockLinear{}};
+    auto owner = std::make_shared<int>();
+    std::weak_ptr<int> depth_live = owner, buffer_live = f.resources.pool;
+    f.Cmd("BeginRecording");
+    f.Cmd("SaveZCullData", kGpu + 512, 512);
+    const auto inner = f.End();
+    f.Cmd("BeginRecording");
+    f.Include(inner);
+    const auto outer = f.End();
+    const std::array waits{Submission{kB, SubmissionId{1}}};
+    const auto queued = f.Send(kA, {outer}, {.waits = waits, .depth = Pinned<ImageView>{depth, owner}});
+    f.Release(inner);
+    f.Release(outer);
+    owner.reset();
+    f.resources.pool.reset();
+    REQUIRE(f.replay.Pump() == 0);
+    REQUIRE(pool.Write(pool.base + 4, .7f));
+    const auto gate = f.Send(kB, {});
+    REQUIRE(f.replay.Pump() == 1);
+    REQUIRE(f.replay.Complete(gate));
+    REQUIRE(f.replay.Pump() == 1);
+    CHECK_FALSE(depth_live.expired());
+    CHECK_FALSE(buffer_live.expired());
+    CHECK(pool.Read<f32>(pool.base + 516) == .7f);
+    REQUIRE(f.resources.writes.size() == 1);
+    CHECK(f.resources.writes.front() == BufferRange{PoolId{7}, 512, 8, 0});
+    REQUIRE(f.replay.Complete(queued));
+    CHECK(depth_live.expired());
+    CHECK(buffer_live.expired());
+}
+
 TEST_CASE("Depth visibility requires one live D32F surface including layout padding") {
     Fixture f;
     f.Cmd("BeginRecording");

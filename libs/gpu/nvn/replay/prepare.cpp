@@ -1155,14 +1155,14 @@ struct Builder {
         return {};
     }
 
-    Status Record(ResolveDepthBuffer) {
+    Status CheckDepth(std::string_view name) {
         if (!state.depth || !state.depth_owner) {
             return std::unexpected(MissingResource);
         }
         const auto& depth = *state.depth;
         if (depth.format != Format::D32Float || depth.samples != 1 || depth.extent.depth != 1 ||
             depth.layers != 1 || depth.levels != 1 || depth.base_layer || depth.base_mip) {
-            Unimplemented("nvnCommandBufferResolveDepthBuffer");
+            Unimplemented(name);
             return std::unexpected(InvalidCommand);
         }
         const auto layout = image::DescribeMip(depth);
@@ -1172,7 +1172,50 @@ struct Builder {
             return std::unexpected(InvalidMemory);
         }
         batch.leases.push_back(state.depth_owner);
+        return {};
+    }
+
+    Status Record(ResolveDepthBuffer) {
+        if (auto status = CheckDepth("nvnCommandBufferResolveDepthBuffer"); !status) {
+            return status;
+        }
         batch.commands.emplace_back(BarrierKind::Images);
+        return {};
+    }
+
+    Status Record(const ZCullTransfer& transfer) {
+        const auto name = transfer.operation == ZCullTransfer::Save ? "nvnCommandBufferSaveZCullData"
+                                                                    : "nvnCommandBufferRestoreZCullData";
+        if (auto status = CheckDepth(name); !status) {
+            return status;
+        }
+        const auto& depth = *state.depth;
+        const auto width = depth.extent.width;
+        const auto height = depth.extent.height;
+        if (width > 16384 || height > 16384 || transfer.address % 32) {
+            return std::unexpected(InvalidMemory);
+        }
+        const auto payload = ZCull::Payload(depth.extent);
+        if (transfer.size < payload) {
+            Unimplemented(transfer.operation == ZCullTransfer::Save
+                              ? "nvnCommandBufferSaveZCullData (short range)"
+                              : "nvnCommandBufferRestoreZCullData (short range)");
+            return std::unexpected(InvalidCommand);
+        }
+        auto buffer = Buffer(transfer.address, transfer.size);
+        if (!buffer) {
+            return std::unexpected(buffer.error());
+        }
+        const auto pixels = resources.ReportAddress(depth.storage);
+        const auto bounds = resources.ReportAddress(buffer->value);
+        if (!pixels || !bounds || pixels->address > std::numeric_limits<u64>::max() - depth.storage.size ||
+            bounds->address > std::numeric_limits<u64>::max() - transfer.size ||
+            (pixels->address < bounds->address + transfer.size &&
+             bounds->address < pixels->address + depth.storage.size)) {
+            return std::unexpected(InvalidMemory);
+        }
+        buffer->value.size = payload;
+        batch.commands.emplace_back(ZCull{transfer.operation, depth, buffer->value, *pixels, *bounds});
         return {};
     }
 

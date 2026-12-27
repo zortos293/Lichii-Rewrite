@@ -123,6 +123,11 @@ struct Barrier {
     i32 bits;
 };
 struct ResolveDepthBuffer {};
+struct ZCullTransfer {
+    enum Operation { Save, Restore };
+    Operation operation;
+    u64 address, size;
+};
 struct ResetSamples {};
 enum class Counter : u32 { Timestamp, SamplesPassed };
 struct Report {
@@ -331,7 +336,8 @@ using Command = std::variant<
     SetRenderCondition, ClearTexture, ClearBuffer, SetViewportDepthRange, SetDepthBounds, SetPointSize,
     SetLineWidth, SetRasterizerDiscard, SetDepthClamp, SetProvokingVertex, SetViewportSwizzle,
     ResolveDepthBuffer, SetPolygonOffsetClamp, SetSampleMask, SetStencil, SetAlphaRef, SetBlendColor,
-    SetConservative, SetDilation, SetSubpixelBias, SetPatchSize, SetInnerLevels, SetOuterLevels>;
+    SetConservative, SetDilation, SetSubpixelBias, SetPatchSize, SetInnerLevels, SetOuterLevels,
+    ZCullTransfer>;
 
 enum class Error {
     UnknownFunction,

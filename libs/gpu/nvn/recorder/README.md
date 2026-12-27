@@ -46,13 +46,19 @@ record nothing for this call. We keep its position for replay without charging c
 control bytes. A resolve-only list costs the same as an empty list, including the normal
 begin and end control entries. This is reference accounting, not a console measurement.
 
+`SaveZCullData` and `RestoreZCullData` keep their position, 64-bit GPU address and
+guest-sized byte count in host records. The A32 binding reads the aligned register
+pair and the stacked size. Like [ScarletNX](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1970-L1981)
+we charge no guest bytes, but [replay](../replay/README.md) performs the transfers
+against the depth attachment active at submission.
+
 Aligned draws, dispatches and inline updates use guest command bytes. Records that do not fit
 their charge, and the rest of that recording, use owned storage. Control memory is counted, not
 written. Handles are opaque IDs, not guest or host pointers. A handle survives buffer finalization
 but not explicit handle release, pool retirement over its ranges or a write into a charged range.
 Adding a window alone does not overwrite a recording.
 
-The immediate backend has no tiled cache or ZCull metadata. Its
+The immediate backend has no tiled cache or hardware ZCull. Its
 [cache actions and optimization hints](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1830-L1904)
 require an open command buffer but charge no command or control bytes. A tile
 flush is not a guest barrier. [Stencil cull criteria](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/nvn/nvn_cmd.c#L1961-L1969)

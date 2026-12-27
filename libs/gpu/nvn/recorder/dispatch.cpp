@@ -568,6 +568,10 @@ Result Recorder::Execute(const Binding& args) {
             return Append(buffer, Barrier{args.bits});
         } else if constexpr (fn == CommandBufferResolveDepthBuffer) {
             return Append(buffer, ResolveDepthBuffer{});
+        } else if constexpr (fn == CommandBufferSaveZCullData || fn == CommandBufferRestoreZCullData) {
+            constexpr auto operation =
+                fn == CommandBufferSaveZCullData ? ZCullTransfer::Save : ZCullTransfer::Restore;
+            return Append(buffer, ZCullTransfer{operation, args.address, args.size});
         } else if constexpr (fn == CommandBufferResetCounter) {
             if (static_cast<Counter>(args.type) != Counter::SamplesPassed) {
                 return Unsupported(fn);
@@ -1027,6 +1031,8 @@ Result Recorder::Dispatch(Function fn, const Frame<Word>& frame, u64* x0) {
     route(a32::CommandBufferDispatchCompute{}, a64::CommandBufferDispatchCompute{});
     route(a32::CommandBufferBarrier{}, a64::CommandBufferBarrier{});
     route(a32::CommandBufferResolveDepthBuffer{}, a64::CommandBufferResolveDepthBuffer{});
+    route(a32::CommandBufferSaveZCullData{}, a64::CommandBufferSaveZCullData{});
+    route(a32::CommandBufferRestoreZCullData{}, a64::CommandBufferRestoreZCullData{});
     route(a32::CommandBufferResetCounter{}, a64::CommandBufferResetCounter{});
     route(a32::CommandBufferReportCounter{}, a64::CommandBufferReportCounter{});
     route(a32::CommandBufferReportValue{}, a64::CommandBufferReportValue{});

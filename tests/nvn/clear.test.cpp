@@ -1263,6 +1263,69 @@ TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 attachment discards and numbered 
     }
 }
 
+TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 ZCull round trips preserve depth tests and later writes") {
+    constexpr u64 depth = 0x2000, saved = 0x4000, copy = 0x5000, after = 0x6000;
+    m.Call("nvnTextureFinalize", {kSecond});
+    m.Call("nvnTextureBuilderSetDevice", {kBuilder, kDevice});
+    m.Call("nvnTextureBuilderSetDefaults", {kBuilder});
+    m.Call("nvnTextureBuilderSetFlags", {kBuilder, 0x40});
+    m.Call("nvnTextureBuilderSetSize2D", {kBuilder, 8, 6});
+    m.Call("nvnTextureBuilderSetFormat", {kBuilder, 0x34});
+    m.Call("nvnTextureBuilderSetStorage", {kBuilder, kPool, depth});
+    REQUIRE(m.Call("nvnTextureInitialize", {kSecond, kBuilder}) == 1);
+    const auto size = m.Call("nvnTextureGetZCullStorageSize", {kSecond});
+    REQUIRE(size == 256);
+    constexpr u64 payload = 2 * sizeof(f32);
+    REQUIRE(m.arena->Write(kStorage + saved + payload, 0xa55aa55au));
+    m.Call("nvnCommandBufferBeginRecording", {kCommand});
+    m.Call("nvnCommandBufferBindProgram", {kCommand, kProgram, 3});
+    REQUIRE(m.arena->Write(kBuilder, kFirst));
+    m.Call("nvnCommandBufferSetRenderTargets", {kCommand, 1, kBuilder, 0, kSecond});
+    m.Call("nvnCommandBufferSetViewport", {kCommand, 0, 0, 8, 6});
+    REQUIRE(m.arena->Write(kBuilder, std::array<f32, 4>{0, 0, 1, 1}));
+    m.Call("nvnCommandBufferClearColor", {kCommand, 0, kBuilder, 15});
+    m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 1.f);
+    m.Call("nvnCommandBufferSaveZCullData", {kCommand, kGpu + saved, payload});
+    m.Call("nvnCommandBufferCopyBufferToBuffer", {kCommand, kGpu + saved, kGpu + copy, payload, 0});
+    m.Call("nvnCommandBufferBarrier", {kCommand, 0x81});
+    bool changed = false;
+    SECTION("Unchanged depth passes LESS") {}
+    SECTION("An intervening clear rejects the same fragments") {
+        changed = true;
+        m.Call("nvnCommandBufferClearDepthStencil", {kCommand, 1}, 0.f);
+    }
+    m.Call("nvnCommandBufferRestoreZCullData", {kCommand, kGpu + copy, payload});
+    m.Call("nvnDepthStencilStateSetDefaults", {kBuilder});
+    m.Call("nvnDepthStencilStateSetDepthTestEnable", {kBuilder, 1});
+    m.Call("nvnCommandBufferBindDepthStencilState", {kCommand, kBuilder});
+    m.Call("nvnCommandBufferDrawArrays", {kCommand, 4, 0, 3});
+    m.Call("nvnCommandBufferSaveZCullData", {kCommand, kGpu + after, size});
+    REQUIRE(m.arena->Write(kBuilder, std::array<i32, 6>{0, 0, 0, 8, 6, 1}));
+    m.Call("nvnCommandBufferCopyTextureToBuffer", {kCommand, kFirst, 0, kBuilder, kGpu + 0x8000});
+    const auto list = m.Call("nvnCommandBufferEndRecording", {kCommand});
+    for (u32 pass : {1u, 2u}) {
+        Submit(list);
+        REQUIRE_FALSE(m.error);
+        m.Call("nvnQueueFinish", {kQueue});
+        REQUIRE(m.trace.completions == pass);
+        using Bounds = std::array<f32, 2>;
+        REQUIRE(m.arena->Read<Bounds>(kStorage + saved) == Bounds{1, 1});
+        REQUIRE(m.arena->Read<u32>(kStorage + saved + payload) == 0xa55aa55au);
+        REQUIRE(m.arena->Read<Bounds>(kStorage + copy) == Bounds{1, 1});
+        REQUIRE(m.arena->Read<Bounds>(kStorage + after) == Bounds{0, changed ? 0.f : 1.f});
+        for (u32 y = 0; y < 6; ++y) {
+            for (u32 x = 0; x < 8; ++x) {
+                CAPTURE(pass, x, y);
+                const bool inside = !changed && (2 * x + 1) * 6 + (2 * y + 1) * 8 < 2 * 8 * 6;
+                REQUIRE(m.arena->Read<u32>(kStorage + 0x8000 + (8 * y + x) * 4) ==
+                        (inside ? 0xff0000ffu : 0xffff0000u));
+                REQUIRE(m.arena->Read<f32>(kStorage + depth + y * 128 + x * 4) ==
+                        (changed || inside ? 0.f : 1.f));
+            }
+        }
+    }
+}
+
 TEST_CASE_METHOD(GraphicsFixture<Vulkan>, "A64 draws inherit the bound program and D32F target together") {
     constexpr u64 kDepthOffset = 0x2000;
     m.Call("nvnTextureFinalize", {kSecond});

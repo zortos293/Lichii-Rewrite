@@ -174,6 +174,44 @@ TEST_CASE("A32 depth visibility adds no guest command or control bytes") {
     CHECK_FALSE(f.recorder.Snapshot(draws));
 }
 
+TEST_CASE("ZCull host records keep aligned A32 pairs, stacked sizes and wide A64 sizes") {
+    Fixture<u32> f;
+    f.Init();
+    f.Cmd("BeginRecording");
+    constexpr u32 size = 352;
+    Frame<u32> frame{{f.kBuffer, 0xfeed, 0x120, 0x43}};
+    for (auto name : {"nvnCommandBufferSaveZCullData", "nvnCommandBufferRestoreZCullData"}) {
+        frame.stack = std::as_bytes(std::span{&size, 1}).first(3);
+        const auto result = f.recorder.Invoke(name, frame);
+        REQUIRE_FALSE(result);
+        CHECK(result.error() == Error::ShortStack);
+        frame.stack = std::as_bytes(std::span{&size, 1});
+        f.Run(name, frame);
+    }
+    f.Counts(0, 16);
+    const auto records = f.recorder.Snapshot(Handle{f.Cmd("EndRecording")});
+    REQUIRE(records);
+    REQUIRE(records->size() == 2);
+    f.Counts(0, 24);
+    const auto& save = std::get<ZCullTransfer>(records->front());
+    const auto& restore = std::get<ZCullTransfer>(records->back());
+    CHECK(save.operation == ZCullTransfer::Save);
+    CHECK(restore.operation == ZCullTransfer::Restore);
+    CHECK(save.address == 0x4300000120);
+    CHECK(restore.address == save.address);
+    CHECK(save.size == size);
+    CHECK(restore.size == size);
+
+    Fixture<> wide;
+    wide.Init();
+    wide.Cmd("BeginRecording");
+    wide.Cmd("SaveZCullData", 0x120, 0x100000100);
+    const auto list = wide.recorder.Snapshot(Handle{wide.Cmd("EndRecording")});
+    REQUIRE(list);
+    REQUIRE(list->size() == 1);
+    CHECK(std::get<ZCullTransfer>(list->front()).size == 0x100000100);
+}
+
 TEST_CASE("Report records keep their GPU addresses and charge the driver's command bytes") {
     Fixture<> f;
     f.Init();

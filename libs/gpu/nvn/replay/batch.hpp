@@ -147,12 +147,26 @@ struct WriteReport {
     std::variant<Counter, u32> source;
 };
 
+struct ZCull {
+    static constexpr u32 kTile = 32;
+    static constexpr u64 kPairBytes = 2 * sizeof(f32);
+    static constexpr u64 Tiles(u32 extent) { return (u64{extent} + kTile - 1) / kTile; }
+    static constexpr u64 Payload(Extent extent) {
+        return kPairBytes * Tiles(extent.width) * Tiles(extent.height);
+    }
+
+    ZCullTransfer::Operation operation;
+    ImageView depth;
+    BufferRange buffer;
+    ReportTarget pixels, bounds;
+};
+
 struct Batch {
     Submission submission;
     std::vector<Submission> waits;
     std::shared_ptr<Programs> programs;
     std::vector<std::variant<Draw, Dispatch, Clear, TextureDraw, CopyCall, BarrierKind, ResetSamples,
-                             WriteReport, SetRenderEnable, CompareReports>>
+                             WriteReport, SetRenderEnable, CompareReports, ZCull>>
         commands;
     std::vector<Lease> leases;
     std::optional<EventWait> event_wait;
