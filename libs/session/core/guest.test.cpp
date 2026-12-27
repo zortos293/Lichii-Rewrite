@@ -145,6 +145,22 @@ TEST_CASE("A guest breakpoint is not a successful exit") {
     CHECK(app.guest.Join() == fatal);
 }
 
+TEST_CASE("an NRO of the pinned size cannot claim journal recovery by faulting") {
+    Homebrew app{kBreakpoint};
+    std::ofstream{app.boot.path, std::ios::binary | std::ios::app} << "ASET";
+    std::filesystem::resize_file(app.boot.path, 3950232);
+    const auto rejected = app.guest.Start(app.boot, app.services, {.input = GuestInput::Amberlith});
+    REQUIRE(rejected);
+    CHECK(rejected->kind == FatalKind::CannotLoad);
+    CHECK_FALSE(app.guest.IsAmberlith());
+    REQUIRE_FALSE(app.guest.Start(app.boot, app.services));
+    REQUIRE(app.guest.WaitUntil(Clock::now() + 10s));
+    const auto fault = app.guest.Join();
+    REQUIRE(fault);
+    CHECK(fault->kind == FatalKind::GuestCrash);
+    CHECK(app.guest.Restart(app.services));
+}
+
 TEST_CASE("The worker can time out and stop a guest that never exits") {
     Homebrew app{kLoop};
     REQUIRE_FALSE(app.guest.Start(app.boot, app.services));
