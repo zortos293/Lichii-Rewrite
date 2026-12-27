@@ -15,6 +15,22 @@ TEST_CASE("Surface-free devices have a graphics queue but cannot present") {
     CHECK_FALSE((*device)->PresentImage({}, {}));
 }
 
+TEST_CASE("Fragment helper queries use the enabled Vulkan 1.3 feature") {
+    const auto opened = Device::OpenHeadless();
+    REQUIRE(opened);
+    const auto& device = **opened;
+    VkPhysicalDeviceVulkan13Features supported{};
+    supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    VkPhysicalDeviceFeatures2 features{};
+    features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    features.pNext = &supported;
+    device.Loader().vkGetPhysicalDeviceFeatures2(device.Physical(), &features);
+    Capabilities available{};
+    available.v13 = supported;
+    available.Apply(device.Policy());
+    CHECK(device.Caps().v13.shaderDemoteToHelperInvocation == available.v13.shaderDemoteToHelperInvocation);
+}
+
 TEST_CASE("Lavapipe creates a sampler with a typed custom border") {
     const auto opened = Device::OpenHeadless();
     REQUIRE(opened);

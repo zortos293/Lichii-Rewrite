@@ -252,6 +252,7 @@ void Device::CreateDevice() {
     v13.sType = caps.v13.sType;
     v13.synchronization2 = VK_TRUE;
     v13.dynamicRendering = VK_TRUE;
+    v13.shaderDemoteToHelperInvocation = caps.v13.shaderDemoteToHelperInvocation;
     VkPhysicalDeviceVulkan12Features v12{};
     v12.sType = caps.v12.sType;
     v12.pNext = &v13;

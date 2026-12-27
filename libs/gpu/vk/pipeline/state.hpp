@@ -76,6 +76,7 @@ inline constexpr u32 kAlphaSpecId = 0;
 
 bool ProvokingLast(const Capabilities& caps, const DrawState& draw, Topology topology);
 State Describe(const Capabilities& caps, const DrawState& draw, Topology topology);
+bool HasMain(std::span<const u32> words, VkShaderStageFlagBits stage, const Capabilities& caps);
 void CheckAlphaTest(std::span<const u32> words, u32 push_bytes);
 void CheckVertexInputs(std::span<const u32> words, std::span<const Input> inputs);
 void CheckFormats(const Device& device, const State& state);

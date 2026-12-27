@@ -1,6 +1,7 @@
 #include "gpu/vk/pipeline/state.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <spirv/unified1/spirv.hpp11>
 
 #include <limits>
 
@@ -19,6 +20,33 @@ Capabilities TestCaps() {
         limits.framebufferStencilSampleCounts = VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     caps.features.independentBlend = true;
     return caps;
+}
+
+TEST_CASE("Shader import requires enabled helper and float control capabilities") {
+    auto caps = TestCaps();
+    const auto accepts = [&](spv::Capability capability) {
+        const std::array<u32, 12> prefix{spv::MagicNumber,
+                                         0x00010600,
+                                         0,
+                                         2,
+                                         0,
+                                         2u << 16 | u32(spv::Op::OpCapability),
+                                         u32(capability),
+                                         5u << 16 | u32(spv::Op::OpEntryPoint),
+                                         u32(spv::ExecutionModel::Fragment),
+                                         1,
+                                         0x6e69616d,
+                                         0};
+        return HasMain(prefix, VK_SHADER_STAGE_FRAGMENT_BIT, caps);
+    };
+    CHECK(accepts(spv::Capability::Shader));
+    CHECK_THROWS_AS(accepts(spv::Capability::DemoteToHelperInvocation), Error);
+    CHECK_THROWS_AS(accepts(spv::Capability::DenormFlushToZero), Error);
+    caps.v13.shaderDemoteToHelperInvocation = true;
+    CHECK(accepts(spv::Capability::DemoteToHelperInvocation));
+    CHECK_THROWS_AS(accepts(spv::Capability::DenormFlushToZero), Error);
+    caps.driver.shaderDenormFlushToZeroFloat32 = true;
+    CHECK(accepts(spv::Capability::DenormFlushToZero));
 }
 
 TEST_CASE("Only patch pipelines key the control count and require tessellation support") {
@@ -217,7 +245,7 @@ TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active c
     CHECK_THROWS_AS(key(), Error);
 }
 
-TEST_CASE("The conservative span grid keys the footprint and rejects unsupported state and host limits") {
+Capabilities SpanCaps() {
     auto caps = TestCaps();
     caps.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
     auto& features = caps.features;
@@ -231,6 +259,62 @@ TEST_CASE("The conservative span grid keys the footprint and rejects unsupported
     limits.maxBoundDescriptorSets = 3;
     limits.maxPerStageDescriptorStorageBuffers = limits.maxPerStageResources = 1;
     limits.maxStorageBufferRange = 4;
+    return caps;
+}
+
+TEST_CASE("Physical GPUs need centered samples and precise counts for the same conservative grid") {
+    auto caps = SpanCaps();
+    const std::array colors{std::optional{ColorTarget{{{}, Format::Rgba8Unorm, {64, 64}, Linear{256}}}}};
+    const Viewport view{0, 64, 64, -64, 0, 1, {}};
+    DrawState draw{
+        .submission = {}, .colors = colors, .viewports = {&view, 1}, .raster = {.conservative = true}};
+    const auto describe = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto touched = describe();
+    draw.raster.dilation = Dilation::HalfPixel;
+    const auto dilated = describe();
+    REQUIRE(touched.spans != dilated.spans);
+    for (auto type : {VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU}) {
+        CAPTURE(type);
+        caps.properties.deviceType = type;
+        auto& limits = caps.properties.limits;
+        limits.standardSampleLocations = true;
+        caps.features.occlusionQueryPrecise = true;
+        draw.raster.dilation = {};
+        CHECK((describe() == touched));
+        draw.raster.dilation = Dilation::HalfPixel;
+        CHECK((describe() == dilated));
+        const auto required = [&](auto& capability) {
+            const auto saved = capability;
+            --capability;
+            CHECK_THROWS_AS(describe(), Error);
+            capability = saved;
+        };
+        required(limits.standardSampleLocations);
+        required(caps.features.occlusionQueryPrecise);
+        required(caps.features.geometryShader);
+        required(caps.features.shaderInt64);
+        required(caps.features.vertexPipelineStoresAndAtomics);
+        required(limits.subPixelPrecisionBits);
+        required(limits.maxGeometryShaderInvocations);
+        required(limits.maxGeometryOutputVertices);
+        required(limits.maxGeometryInputComponents);
+        required(limits.maxGeometryOutputComponents);
+        required(limits.maxGeometryTotalOutputComponents);
+        required(limits.maxBoundDescriptorSets);
+        required(limits.maxPerStageDescriptorStorageBuffers);
+        required(limits.maxPerStageResources);
+        required(limits.maxStorageBufferRange);
+    }
+    for (auto type : {VK_PHYSICAL_DEVICE_TYPE_OTHER, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU}) {
+        caps.properties.deviceType = type;
+        CHECK_THROWS_AS(describe(), Error);
+    }
+}
+
+TEST_CASE("The conservative span grid keys the footprint and rejects unsupported state and host limits") {
+    auto caps = SpanCaps();
+    auto& features = caps.features;
+    auto& limits = caps.properties.limits;
     std::array<std::optional<ColorTarget>, 1> colors{};
     auto& target = colors[0].emplace();
     target.image.format = Format::Rgba8Unorm;

@@ -1,0 +1,31 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+Copyright 2026 the ScarletNX contributors
+https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/gpu/shader/spirv_translate.c#L1914-L1922
+
+Prefer the existing structured quad path for acyclic derivative-only
+fragment flow. Preserve the subgroup dispatcher when the guest observes
+lanes, uses barriers or helpers, or the structure cannot express the flow.
+
+diff --git a/src/nx/gpu/shader/spirv_translate.c b/src/nx/gpu/shader/spirv_translate.c
+--- a/src/nx/gpu/shader/spirv_translate.c
++++ b/src/nx/gpu/shader/spirv_translate.c
+@@ -2260,6 +2260,17 @@
+-        if (!advanced_blend && !dynamic_stack && !has_calls && (!converge || g_spirv_translate.maximal_reconvergence) &&
+-            !unknown_brx)
++        int quad_only = converge && stage == ST_FS && !needs_subgroup && !has_barrier && !needs_demote &&
++                        !g_spirv_translate.maximal_reconvergence;
++        if (!advanced_blend && !dynamic_stack && !has_calls && !unknown_brx &&
++            (!converge || quad_only || g_spirv_translate.maximal_reconvergence))
+             structure = shader_structure(insn, n, block_start, pop_targets);
++        if (quad_only && structure) {
++            for (u32 k = 0; k < structure->nscopes; k++)
++                if (structure->scope[k].loop) {
++                    free(structure);
++                    structure = NULL;
++                    break;
++                }
++            if (structure) converge = 0;
++        }
+         if (!structure && !flow_why[0])
+             snprintf(flow_why, sizeof flow_why, "%s",
+                      advanced_blend ? "advanced blend"
