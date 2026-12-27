@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Amberlith contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Record format: Amberlith 21c75b5ff574, source/journal.h and source/runner.c.
+// Record format: Amberlith 21c75b5ff574, source/journal.h, source/runner.c and source/mode.c (ModeKey).
 #include "session/core/journal.hpp"
 
 #include <algorithm>
@@ -34,18 +34,37 @@ bool Counts(std::string_view text, std::array<size_t, 4>& counts) {
     return std::ranges::all_of(counts, [&](size_t& n) { return Number(text, n); }) && text.empty();
 }
 
+bool DriverMode(std::string_view mode) {
+    if (Take(mode, " ") != "notime" || Take(mode, " ") != "cpu") {
+        return false;
+    }
+    while (!mode.empty()) {
+        const auto word = Take(mode, " ");
+        if (word != "fs" && word != "kernel" && word != "nvn" && word != "service") {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string RunKey(std::string_view mode) {
+    constexpr std::string_view kStandalone[] = {
+        "notime cpu audio",    "notime cpu clocks",
+        "notime cpu display",  "notime cpu graphics",
+        "notime cpu music",    "notime cpu video",
+        "costboth notime cpu", "notime cpu service skip=ldn skip=bsd-local skip=set-sys skip=time-perm",
+    };
     if (mode.ends_with('\n')) {
         mode.remove_suffix(1);
     }
-    if (Take(mode, " ") != "quick" || Take(mode, " ") != "notime" || Take(mode, " ") != "cpu") {
+    if (mode.ends_with(' ') || Take(mode, " ") != "quick" ||
+        (!DriverMode(mode) && !std::ranges::contains(kStandalone, mode))) {
         return {};
     }
-    std::vector<std::string_view> words{"cpu", "notime"};
+    std::vector<std::string_view> words;
     while (!mode.empty()) {
         const auto word = Take(mode, " ");
-        if ((word != "fs" && word != "kernel" && word != "nvn" && word != "service") ||
-            std::ranges::contains(words, word)) {
+        if (std::ranges::contains(words, word)) {
             return {};
         }
         words.push_back(word);
@@ -96,13 +115,12 @@ bool Journal::Resume(std::string_view mode, std::string_view journal, std::strin
         !journal.starts_with(previous_)) {
         return false;
     }
-    auto added = journal.substr(previous_.size());
-    if (previous_.empty()) {
-        const auto key = RunKey(mode);
-        if (key.empty() || Take(added, "\t\n") != key) {
-            return false;
-        }
+    const auto key = RunKey(mode);
+    auto records = journal;
+    if (key.empty() || Take(records, "\t\n") != key) {
+        return false;
     }
+    auto added = previous_.empty() ? records : journal.substr(previous_.size());
     if (Take(added, "\t\n") != std::format("launch {}", crashes_.size() + 1) ||
         (!crashes_.empty() && Take(added, "\t\n") != "crashed " + crashes_.back())) {
         return false;

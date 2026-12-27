@@ -146,6 +146,25 @@ NRO bytes and the same virtual card. It creates a new process and service regist
 attempt. The guest reads its own journal, marks the interrupted case and resumes. The launcher
 does not edit the report or add a ban. `relaunches` in the session result counts these retries.
 
+In addition to the [test driver modes](../../tests/amberlith/README.md), these exact mode files
+support journal recovery. Use one line per fresh card, with or without a final LF.
+
+```text
+quick notime cpu audio
+quick notime cpu music
+quick notime cpu clocks
+quick notime cpu display
+quick notime cpu video
+quick notime cpu graphics
+quick costboth notime cpu
+quick notime cpu service skip=ldn skip=bsd-local skip=set-sys skip=time-perm
+```
+
+Do not combine these selections or change the exclusions. The worker matches the
+[guest's run key](https://github.com/scarletnx/amberlith/blob/21c75b5ff574a4b7c596721ba36cef27c5da12e2/source/mode.c#L1005-L1112)
+on each relaunch. These are CLI runs, not new comparator groups. Check the guest's case rows
+and final summary even when the CLI exits successfully.
+
 All launches share the original deadline. The worker stops at 16 relaunches, a repeated case,
 an unchanged or invalid journal, a changed mode, or a fault outside a recorded case. A timeout,
 host crash or normal exit never triggers a retry. The journal and crash list stay on the virtual
