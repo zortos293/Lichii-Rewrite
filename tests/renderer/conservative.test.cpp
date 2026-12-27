@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 #include "depth-write.inc"
 #include "span.frag.inc"
@@ -98,6 +99,35 @@ struct Scene {
     }
 };
 
+TEST_CASE("Conservative quad rims change independently of repeated diagonal samples") {
+    Scene scene;
+    auto& raster = scene.state.raster;
+    const auto check = [&](f32 inset, u32 margin, u64 samples) {
+        const auto a = 24 + inset;
+        const auto b = 40 - inset;
+        const std::array quad{At(a, a), At(b, a), At(b, b), At(a, a), At(b, b), At(a, b)};
+        Plane expected{};
+        for (u32 y = 24 + margin; y < 40 - margin; ++y) {
+            for (u32 x = 24 + margin; x < 40 - margin; ++x) {
+                expected[y * 64 + x] = 0xff0000ffu;
+            }
+        }
+        CHECK((scene.Render(quad, samples) == expected));
+    };
+    raster.conservative = false;
+    check(.75f, 1, 196);
+    raster.conservative = true;
+    check(.75f, 0, 302);
+    raster.subpixel_bias = {4, 4};
+    check(.75f, 0, 302);
+    raster.subpixel_bias = {};
+    check(1.25f, 1, 236);
+    raster.dilation = Dilation::HalfPixel;
+    check(1.25f, 0, 330);
+    raster.dilation = {};
+    check(1.25f, 1, 236);
+}
+
 TEST_CASE("Overlapping conservative triangles retain order, flat selection and repeated samples") {
     Scene scene;
     std::array vertices{At(1, 1),        At(27, 32, kBlue), At(8, 50, kBlue),
@@ -165,6 +195,14 @@ TEST_CASE("One unsupported transformed triangle vetoes the entire readback and s
     std::array vertices{At(1, 1), At(27, 32), At(8, 50), At(4, 8), At(31, 19), At(10, 48)};
     SECTION("outside clip volume") {
         vertices.back().position[0] = 2;
+    }
+    SECTION("non-finite position") {
+        vertices.back().position[0] = std::numeric_limits<f32>::quiet_NaN();
+    }
+    SECTION("constant non-finite smooth input") {
+        for (size_t i = 3; i < vertices.size(); ++i) {
+            vertices[i].smooth[0] = std::numeric_limits<f32>::infinity();
+        }
     }
     SECTION("non-unit W") {
         vertices.back().position[3] = 2;

@@ -16,7 +16,11 @@ constexpr auto kGeometry = std::bit_cast<std::array<u32, sizeof(kBytes) / sizeof
 SpanGrid Grid(const Capabilities& caps, const DrawState& draw, Topology topology, bool last) {
     const auto& f = caps.features;
     const auto& limits = caps.properties.limits;
-    if (caps.properties.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU || !f.geometryShader || !f.shaderInt64 ||
+    const auto type = caps.properties.deviceType;
+    const bool supported_gpu =
+        (type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU || type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) &&
+        limits.standardSampleLocations && f.occlusionQueryPrecise;
+    if ((type != VK_PHYSICAL_DEVICE_TYPE_CPU && !supported_gpu) || !f.geometryShader || !f.shaderInt64 ||
         !f.vertexPipelineStoresAndAtomics || limits.subPixelPrecisionBits != 8 ||
         limits.maxGeometryShaderInvocations < 4 || limits.maxGeometryOutputVertices < 64 ||
         limits.maxGeometryInputComponents < 12 || limits.maxGeometryOutputComponents < 12 ||
@@ -58,7 +62,7 @@ SpanGrid Grid(const Capabilities& caps, const DrawState& draw, Topology topology
 std::vector<u32> SpanShader(const Device& device) {
     const auto& policy = device.Policy();
     if (policy.Applies("geometryShader") || policy.Applies("shaderInt64") ||
-        policy.Applies("vertexPipelineStoresAndAtomics") ||
+        policy.Applies("vertexPipelineStoresAndAtomics") || policy.Applies("occlusionQueryPrecise") ||
         policy.Applies("VK_EXT_conservative_rasterization")) {
         throw Error{"conservative raster policy", VK_ERROR_FEATURE_NOT_PRESENT};
     }

@@ -84,13 +84,20 @@ Line lists, strips and wireframe polygons use a static line width in the key.
 Non-unit sizes require the corresponding device feature and must fit the reported
 range. Non-unit point sizes for polygons and point-list restart are unsupported.
 
-## Conservative coverage on software Vulkan
+## Conservative coverage on Vulkan
 
 For direct, filled triangle lists the renderer can insert a private geometry
-stage between the translated vertex and fragment stages. It requires a CPU
-device with eight subpixel bits, geometry shaders, 64-bit integers and vertex
-pipeline atomics. This is a **simulated grid**, not a measurement of console
-rounding or a request for the native conservative raster extension.
+stage between the translated vertex and fragment stages. CPU, integrated and
+discrete devices need exactly eight subpixel bits, geometry shaders, 64-bit
+integers and vertex pipeline stores and atomics. Integrated and discrete GPUs
+also need standard sample locations and precise occlusion queries. The single
+sample then lies at the center of each pixel, inside the integer-edged strip,
+and the query counts overlapping primitives separately. Virtual and other
+device types remain unsupported.
+
+This is a **simulated grid**, not a measurement of console rounding. The
+renderer neither requests native conservative rasterization nor depends on
+the driver's maximum extra overestimation. Driver bans still apply.
 
 The viewport must cover a single-sample RGBA8 target from the origin with
 negative height. Both dimensions must be powers of two no larger than 64.
@@ -112,8 +119,20 @@ known uniform word is zero. The renderer checks the uploaded word on every
 draw and refuses active sampling.
 
 The geometry stage writes errors to a private storage buffer at set 2, binding 0.
-After the fence the renderer checks this word before publishing the draw's
-readback or precise sample query. An unsupported primitive fails the whole draw.
+The renderer flushes the zeroed word before submission and records a
+geometry-write to host-read barrier. After the fence it invalidates the mapping
+and checks the word before publishing the draw's readback or precise sample
+query. An unsupported primitive fails the whole draw.
+
+CTest pins `tests/renderer/conservative` to lavapipe. To check the same
+pixels, sample counts and refusal paths on a physical GPU, build the Linux
+test and run it directly with only that device's ICD. Check the selected
+device in the Vulkan log.
+
+```sh
+cmake --build --preset linux --target test-tests-renderer-conservative
+VK_DRIVER_FILES="$icd" build/linux/tests/renderer/test-tests-renderer-conservative
+```
 
 `conservative.spv` contains only the host shader in `conservative.geom`.
 Unlike the Linux test shaders, production builds embed it and need no GLSL

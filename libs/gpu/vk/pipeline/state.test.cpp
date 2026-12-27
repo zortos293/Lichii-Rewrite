@@ -217,7 +217,7 @@ TEST_CASE("Alpha testing defaults to Always and cannot silently drop an active c
     CHECK_THROWS_AS(key(), Error);
 }
 
-TEST_CASE("The conservative span grid keys the footprint and rejects unsupported state and host limits") {
+Capabilities SpanCaps() {
     auto caps = TestCaps();
     caps.properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
     auto& features = caps.features;
@@ -231,6 +231,62 @@ TEST_CASE("The conservative span grid keys the footprint and rejects unsupported
     limits.maxBoundDescriptorSets = 3;
     limits.maxPerStageDescriptorStorageBuffers = limits.maxPerStageResources = 1;
     limits.maxStorageBufferRange = 4;
+    return caps;
+}
+
+TEST_CASE("Physical GPUs need centered samples and precise counts for the same conservative grid") {
+    auto caps = SpanCaps();
+    const std::array colors{std::optional{ColorTarget{{{}, Format::Rgba8Unorm, {64, 64}, Linear{256}}}}};
+    const Viewport view{0, 64, 64, -64, 0, 1, {}};
+    DrawState draw{
+        .submission = {}, .colors = colors, .viewports = {&view, 1}, .raster = {.conservative = true}};
+    const auto describe = [&] { return Describe(caps, draw, Topology::Triangles); };
+    const auto touched = describe();
+    draw.raster.dilation = Dilation::HalfPixel;
+    const auto dilated = describe();
+    REQUIRE(touched.spans != dilated.spans);
+    for (auto type : {VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU}) {
+        CAPTURE(type);
+        caps.properties.deviceType = type;
+        auto& limits = caps.properties.limits;
+        limits.standardSampleLocations = true;
+        caps.features.occlusionQueryPrecise = true;
+        draw.raster.dilation = {};
+        CHECK((describe() == touched));
+        draw.raster.dilation = Dilation::HalfPixel;
+        CHECK((describe() == dilated));
+        const auto required = [&](auto& capability) {
+            const auto saved = capability;
+            --capability;
+            CHECK_THROWS_AS(describe(), Error);
+            capability = saved;
+        };
+        required(limits.standardSampleLocations);
+        required(caps.features.occlusionQueryPrecise);
+        required(caps.features.geometryShader);
+        required(caps.features.shaderInt64);
+        required(caps.features.vertexPipelineStoresAndAtomics);
+        required(limits.subPixelPrecisionBits);
+        required(limits.maxGeometryShaderInvocations);
+        required(limits.maxGeometryOutputVertices);
+        required(limits.maxGeometryInputComponents);
+        required(limits.maxGeometryOutputComponents);
+        required(limits.maxGeometryTotalOutputComponents);
+        required(limits.maxBoundDescriptorSets);
+        required(limits.maxPerStageDescriptorStorageBuffers);
+        required(limits.maxPerStageResources);
+        required(limits.maxStorageBufferRange);
+    }
+    for (auto type : {VK_PHYSICAL_DEVICE_TYPE_OTHER, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU}) {
+        caps.properties.deviceType = type;
+        CHECK_THROWS_AS(describe(), Error);
+    }
+}
+
+TEST_CASE("The conservative span grid keys the footprint and rejects unsupported state and host limits") {
+    auto caps = SpanCaps();
+    auto& features = caps.features;
+    auto& limits = caps.properties.limits;
     std::array<std::optional<ColorTarget>, 1> colors{};
     auto& target = colors[0].emplace();
     target.image.format = Format::Rgba8Unorm;
