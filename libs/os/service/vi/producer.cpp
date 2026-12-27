@@ -1,5 +1,10 @@
 // Copyright 2017-2018 libnx Authors
 // Switch IGraphicBufferProducer parcels: libnx dbcc1beafc6b47b5, nx/source/display/buffer_producer.c.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2014 The Android Open Source Project
+// GetBufferHistory behaviour: MaranBr, Lichii 13f11ebf49fdf239, nvnflinger/buffer_queue_producer.cpp.
 #include "os/service/vi/producer.hpp"
 
 #include "base/unimplemented.hpp"
@@ -21,6 +26,7 @@ constexpr u32 kCancelBuffer = 8;
 constexpr u32 kConnect = 10;
 constexpr u32 kDisconnect = 11;
 constexpr u32 kSetPreallocatedBuffer = 14;
+constexpr u32 kGetBufferHistory = 17;
 constexpr u32 kMaxStride = 4096;
 constexpr u32 kMaxRows = 2304;
 constexpr u32 kQueueDepth = 3;
@@ -62,18 +68,21 @@ struct Parcel {
     }
 };
 
-template <std::size_t N>
-Result Reply(std::span<u8> output, const std::array<u32, N>& words) {
-    constexpr u32 kSize = N * 4;
-    if (output.size() < 16 + kSize) {
+Result Reply(std::span<u8> output, std::span<const u32> words) {
+    const auto size = static_cast<u32>(words.size_bytes());
+    if (output.size() < 16 + size) {
         return kOperationFailed;
     }
-    constexpr std::array<u32, 4> kHeader{kSize, 16, 0, 16 + kSize};
-    std::memcpy(output.data(), kHeader.data(), 16);
-    if constexpr (N) {
-        std::memcpy(output.data() + 16, words.data(), kSize);
+    const std::array<u32, 4> header{size, 16, 0, 16 + size};
+    std::memcpy(output.data(), header.data(), 16);
+    if (!words.empty()) {
+        std::memcpy(output.data() + 16, words.data(), size);
     }
     return kSuccess;
+}
+
+i64 Now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
 
 } // namespace
@@ -167,12 +176,42 @@ Result Producer::Dequeue(Process& client, nv::Directory& maps, std::span<const u
     return kOperationFailed;
 }
 
-bool Producer::Release(Process& client, nv::Directory& maps, const Framebuffer& frame) {
+Result Producer::History(i32 request, std::span<u8> output) const {
+    if (request <= 0) {
+        return Reply(output, std::array{kBadValue, 0u, 0u});
+    }
+    constexpr u32 kWords = sizeof(Entry) / sizeof(u32);
+    const auto count = static_cast<u32>(std::min<u64>({sequence_, kHistorySize, static_cast<u32>(request)}));
+    std::array<u32, 3 + kHistorySize * kWords> words{0, count};
+    for (u32 i = 0; i < count; ++i) {
+        const auto& entry = history_[(sequence_ - i) % kHistorySize];
+        std::memcpy(&words[2 + i * kWords], &entry, sizeof(entry));
+    }
+    return Reply(output, std::span{words}.first(3 + count * kWords));
+}
+
+void Producer::Acquire(const Framebuffer& frame) {
+    const auto number = slots_.at(frame.slot).number;
+    auto& entry = history_[number % kHistorySize];
+    if (entry.number == number) {
+        entry.state = State::Acquired;
+    }
+}
+
+bool Producer::Release(Process& client, nv::Directory& maps, const Framebuffer& frame, bool presented) {
     const auto found = slots_.find(frame.slot);
     if (found == slots_.end() || found->second.frame.get() != &frame) {
         return false;
     }
-    found->second.frame.reset();
+    auto& slot = found->second;
+    auto& entry = history_[slot.number % kHistorySize];
+    if (entry.number == slot.number) {
+        entry.state = State::Free;
+        if (presented) {
+            entry.presented = Now();
+        }
+    }
+    slot.frame.reset();
     UpdateAvailability(client, maps);
     return true;
 }
@@ -203,6 +242,8 @@ Result Producer::Transact(Process& client, nv::Directory& maps, u32 code, std::s
             return Reply(output, std::array{kBadValue});
         }
         slots_.clear();
+        history_ = {};
+        sequence_ = 0;
         api_ = 0;
         available->Signal();
         return Reply(output, std::array{0u});
@@ -211,6 +252,8 @@ Result Producer::Transact(Process& client, nv::Directory& maps, u32 code, std::s
         return kOperationFailed;
     }
     switch (code) {
+    case kGetBufferHistory:
+        return args.size() == 1 ? History(static_cast<i32>(args[0]), output) : kOperationFailed;
     case kSetPreallocatedBuffer:
         if (!Configure(client, maps, args)) {
             return kOperationFailed;
@@ -262,6 +305,8 @@ Result Producer::Transact(Process& client, nv::Directory& maps, u32 code, std::s
             queue->push_back(frame);
             slot.frame = std::move(frame);
             slot.dequeued = false;
+            slot.number = ++sequence_;
+            history_[sequence_ % kHistorySize] = {sequence_, Now(), 0, State::Queued};
             const auto pending = std::ranges::count_if(
                 *queue, [binder](const auto& entry) { return entry.lock()->binder == binder; });
             return Reply(output, std::array{kWidth, kHeight, 0u, static_cast<u32>(pending), 0u});
