@@ -35,9 +35,9 @@ publish the latest state immediately. Use a separate registry for each emulated 
 
 The composition layer must convert P8 snapshots into `os::input::Frame`. The OS does not
 read the host hub. Use slots 0–7 for players, `handheld` with `Style::Handheld` for ID
-0x20 and `Style::None` on disconnect. Select the style explicitly; the sampler does not
-pair, rotate, or invent controllers. Scale calibrated stick coordinates to signed 16-bit
-values, positive right and up. Map **by name**, not by casting P8 masks:
+0x20 and `Style::None` on disconnect. Select the style explicitly. Supply single Joy-Cons
+upright. Scale calibrated stick coordinates to signed 16-bit values, positive right and up.
+Map **by name**, not by casting P8 masks:
 
 | Guest bits, low to high | Buttons |
 | --- | --- |
@@ -49,6 +49,22 @@ values, positive right and up. Map **by name**, not by casting P8 masks:
 One optional contact uses 1280×720 guest pixels. It reports start, move and one release
 sample. No pressure or contact timing is modeled.
 
+## Joy-Con hold type
+
+Command 120 takes a PID descriptor, the 64-bit applet resource user ID and a 64-bit
+[hold type](https://switchbrew.org/wiki/HID_services#NpadJoyHoldType). Command 121 takes
+the same descriptor and ID and returns the 64-bit value. Each live resource starts vertical
+(0). The sampler publishes the setting in `NpadCondition` at `0x3e200`, even before activation.
+Other values than 0 and 1 return `InvalidEnumValue` without publishing a sample. This is
+the emulator's invalid-enum policy, not a measured console result.
+
+Horizontal (1) changes the properties and footer of single Joy-Cons without changing style.
+Only their [SystemExt history](https://github.com/switchbrew/libnx/blob/e7117a7903db3a80f017828fe3dd46b7eac539be/nx/include/switch/services/hid.h#L228-L234)
+rotates. The left half turns counterclockwise and the right half clockwise. Face positions
+map to ABXY and SL/SR replace L/R. ZL/ZR drop out. Each stick stays on its own side.
+The JoyLeft and JoyRight histories retain the raw inputs. The exact button mapping, stick
+placement and metadata have not been checked on hardware.
+
 ## Coverage
 
 `hid.test.cpp` uses a synthetic thread and core set, real CMIF messages, U1 delivery and
@@ -57,7 +73,7 @@ recorded frames. It adapts [Amberlith's hid case](https://github.com/scarletnx/a
 and requires all 70 histories to have doubled stamps and consecutive samples. It does not
 execute an NRO, issue SVCs or connect a device.
 
-Commands 0, 11, 100–104, 106, 108 and 109 and `IAppletResource` 0 are served. Revision 109
+Commands 0, 11, 100–104, 106, 108, 109, 120 and 121 and `IAppletResource` 0 are served. Revision 109
 uses the same five standard styles as 103. No revision-specific extensions, motion,
 vibration, physical LEDs, pairing, battery, palette or `hid:sys` implementation is claimed.
 Other commands retain U0's counted missing-command or explicit stub policy.

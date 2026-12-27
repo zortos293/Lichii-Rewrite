@@ -66,18 +66,32 @@ struct Slot {
     std::array<u32, 2> full_palette;
     u32 joy_color = 2;
     std::array<u32, 4> joy_palette;
-    std::array<Ring<State>, 7> rings;
+    std::array<Ring<State>, 6> rings;
+    Ring<State> system_ext;
     std::array<u8, 6 * 0x708> sensors;
-    u32 device;
-    std::array<u8, 0x5000 - 0x418c> rest;
+    u32 device, reserved;
+    u64 properties;
+    std::array<u8, 0x41ac - 0x4198> other;
+    u8 footer;
+    std::array<u8, 0x5000 - 0x41ad> rest;
+};
+
+struct NpadCondition {
+    u32 reserved{};
+    u32 initialized = 1;
+    u32 hold{};
+    u32 valid = 1;
 };
 
 static_assert(sizeof(State) == 0x28 && offsetof(State, attributes) == 0x20);
 static_assert(sizeof(Ring<State>::Entry) == 0x30 && sizeof(Ring<State>) == 0x350);
 static_assert(offsetof(Ring<State>, tail) == 0x10 && offsetof(Ring<State>, entries) == 0x20);
 static_assert(sizeof(Contact) == 0x28 && sizeof(Screen) == 0x290 && sizeof(Ring<Screen>) == 0x2c38);
-static_assert(offsetof(Slot, rings) == 0x28 && offsetof(Slot, device) == 0x4188);
+static_assert(offsetof(Slot, rings) == 0x28 && offsetof(Slot, system_ext) == 0x1408);
+static_assert(offsetof(Slot, device) == 0x4188);
+static_assert(offsetof(Slot, properties) == 0x4190 && offsetof(Slot, footer) == 0x41ac);
 static_assert(sizeof(Slot) == 0x5000);
+static_assert(sizeof(NpadCondition) == 0x10 && offsetof(NpadCondition, hold) == 8);
 
 u64 Directions(Stick stick) {
     constexpr i32 kPress = 0x4000;
@@ -88,9 +102,13 @@ u64 Directions(Stick stick) {
 struct Connection {
     u32 device;
     u32 attributes;
+    u64 properties{};
+    u8 footer{};
 };
 
-Connection Describe(Style style) {
+Connection Describe(Style style, JoyHold hold) {
+    const bool vertical = hold == JoyHold::Vertical;
+    const u64 orientation = vertical ? 1u << 11 : 1u << 12;
     switch (style) {
     case Style::FullKey:
         return {1, 1};
@@ -99,36 +117,59 @@ Connection Describe(Style style) {
     case Style::JoyDual:
         return {48, 21};
     case Style::JoyLeft:
-        return {16, 5};
+        return {16, 5, orientation | (1u << 14), static_cast<u8>(vertical ? 9 : 8)};
     case Style::JoyRight:
-        return {32, 17};
+        return {32, 17, orientation | (1u << 13), static_cast<u8>(vertical ? 11 : 10)};
     case Style::None:
         return {};
     }
     return {};
 }
 
-bool Update(Slot& slot, Pad pad, u64 number) {
+State Sample(u64 number, u64 buttons, Stick left, Stick right, u32 attributes) {
+    buttons = (buttons & 0x0f00ffff) | (Directions(left) << 16) | (Directions(right) << 20);
+    return {number, buttons, left.x, left.y, right.x, right.y, attributes, 0};
+}
+
+State Horizontal(Pad pad, u64 number, u32 attributes) {
+    const auto invert = [](i16 axis) { return static_cast<i16>(std::min(-axis, 32767)); };
+    const auto map = [&](unsigned from, unsigned to) { return ((pad.buttons >> from) & 1) << to; };
+    const auto clicks_and_menu = pad.buttons & 0xc30;
+    if (pad.style == Style::JoyLeft) {
+        const auto face = map(15, 0) | map(12, 1) | map(14, 2) | map(13, 3);
+        return Sample(number, clicks_and_menu | face | map(24, 6) | map(25, 7),
+                      {invert(pad.left.y), pad.left.x}, {}, attributes);
+    }
+    const auto face = map(2, 0) | map(0, 1) | map(3, 2) | map(1, 3);
+    return Sample(number, clicks_and_menu | face | map(26, 6) | map(27, 7), {},
+                  {pad.right.y, invert(pad.right.x)}, attributes);
+}
+
+bool Update(Slot& slot, Pad pad, u64 number, JoyHold hold) {
     const auto style = std::to_underlying(pad.style);
-    const auto [device, attributes] = Describe(pad.style);
+    const auto [device, attributes, properties, footer] = Describe(pad.style, hold);
+    const bool single = pad.style == Style::JoyLeft || pad.style == Style::JoyRight;
     const auto left = pad.style == Style::JoyRight ? Stick{} : pad.left;
     const auto right = pad.style == Style::JoyLeft ? Stick{} : pad.right;
-    const auto buttons = (pad.buttons & 0x0f00ffff) | (Directions(left) << 16) | (Directions(right) << 20);
-    const State state{number, buttons, left.x, left.y, right.x, right.y, attributes, 0};
+    const auto state = Sample(number, pad.buttons, left, right, attributes);
     const State empty{.number = number};
     for (std::size_t i = 0; i < slot.rings.size(); ++i) {
-        const bool matches = style == (1u << i) || (i == 0 && pad.style == Style::Handheld) || i == 6;
-        slot.rings[i].Push(style && matches ? state : empty);
+        const bool matches = style == (1u << i) || (i == 0 && pad.style == Style::Handheld);
+        slot.rings[i].Push(matches ? state : empty);
     }
-    if (style == slot.style) {
+    slot.system_ext.Push(single && hold == JoyHold::Horizontal ? Horizontal(pad, number, attributes) : state);
+    const bool changed = style != slot.style;
+    if (!changed && slot.footer == footer) {
         return false;
     }
-    std::atomic_ref{slot.assignment}.store(pad.style == Style::JoyLeft || pad.style == Style::JoyRight);
+    std::atomic_ref{slot.assignment}.store(single);
     std::atomic_ref{slot.device}.store(device);
+    std::atomic_ref{slot.properties}.store(properties);
+    std::atomic_ref{slot.footer}.store(footer);
     std::atomic_ref{slot.full_color}.store(style ? 0u : 2u);
     std::atomic_ref{slot.joy_color}.store(style > 1 ? 0u : 2u);
     std::atomic_ref{slot.style}.store(style, std::memory_order_release);
-    return true;
+    return changed;
 }
 
 } // namespace
@@ -138,9 +179,12 @@ struct Layout {
     Ring<Screen> screen;
     std::array<u8, 0x9a00 - 0x400 - sizeof(screen)> other;
     std::array<Slot, Sampler::kSlots> slots;
-    std::array<u8, 0x40000 - 0x3ba00> rest;
+    std::array<u8, 0x3e200 - 0x3ba00> sensors;
+    NpadCondition condition;
+    std::array<u8, 0x40000 - 0x3e210> rest;
 };
 static_assert(offsetof(Layout, screen) == 0x400 && offsetof(Layout, slots) == 0x9a00);
+static_assert(offsetof(Layout, condition) == 0x3e200);
 static_assert(sizeof(Layout) == Sampler::kSize);
 
 Sampler::Sampler(SharedMemory& memory)
@@ -165,10 +209,11 @@ void Sampler::Publish(const Frame& frame) {
         if (!(styles & std::to_underlying(pad.style))) {
             pad = {};
         }
-        if (Update(layout_.slots[i], pad, sample_)) {
+        if (Update(layout_.slots[i], pad, sample_, hold)) {
             changes[i]->Signal();
         }
     }
+    std::atomic_ref{layout_.condition.hold}.store(std::to_underlying(hold), std::memory_order_release);
     const auto touch = touch_active ? frame.touch : std::nullopt;
     Screen screen{.number = sample_};
     if (touch || previous_touch_) {
