@@ -11,6 +11,7 @@
 
 #include <bit>
 #include <limits>
+#include <vector>
 
 #include "base/unimplemented.hpp"
 #include "os/kernel/kernel.results.hpp"
@@ -32,11 +33,11 @@ constexpr u32 kInvalidState = 8;
 constexpr u32 kBadValue = 11;
 constexpr u32 kFileOperationFailed = 0x30003;
 
-enum class Device { Nvmap, ControlGpu };
+enum class Device { Nvmap, ControlGpu, HostControl };
 
 struct File {
     Device device;
-    std::array<Ref<Event>, 3> events{};
+    std::vector<Ref<Event>> events;
 };
 
 struct Allocation {
@@ -110,10 +111,15 @@ struct Driver final : INvDrvServices {
             name.remove_suffix(1);
         }
         Device device;
+        u32 event_count = 0;
         if (name == "/dev/nvmap") {
             device = Device::Nvmap;
         } else if (name == "/dev/nvhost-ctrl-gpu" && client.Info().platform == Platform::Switch) {
             device = Device::ControlGpu;
+            event_count = 3;
+        } else if (name == "/dev/nvhost-ctrl" && client.Info().platform == Platform::Switch) {
+            device = Device::HostControl;
+            event_count = 64;
         } else {
             Unimplemented("nns::nvdrv::INvDrvServices::Open");
             error = kFileOperationFailed;
@@ -121,7 +127,7 @@ struct Driver final : INvDrvServices {
         }
         for (u32 slot = 1; slot < files.size(); ++slot) {
             if (!files[slot]) {
-                files[slot] = File{device};
+                files[slot] = File{device, std::vector<Ref<Event>>(event_count)};
                 fd = slot;
                 error = kOk;
                 return kSuccess;
@@ -147,6 +153,16 @@ struct Driver final : INvDrvServices {
             return kSuccess;
         }
         auto& file = *files[fd];
+        if (file.device == Device::HostControl) {
+            constexpr u32 kAllocated = 0x10000000;
+            const u32 slot = id & ~kAllocated;
+            if (slot >= file.events.size() || !file.events[slot]) {
+                error = kBadParameter;
+            } else {
+                event = file.events[slot];
+            }
+            return kSuccess;
+        }
         if (file.device != Device::ControlGpu || !id || id > file.events.size()) {
             error = kBadParameter;
             return kSuccess;
@@ -163,8 +179,18 @@ struct Driver final : INvDrvServices {
         const std::scoped_lock lock{mutex};
         error = Check(fd);
         if (!error) {
-            error = files[fd]->device == Device::Nvmap ? Nvmap(request, input, output)
-                                                       : Control(request, input, output);
+            auto& file = *files[fd];
+            switch (file.device) {
+            case Device::Nvmap:
+                error = Nvmap(request, input, output);
+                break;
+            case Device::ControlGpu:
+                error = ControlGpu(request, input, output);
+                break;
+            case Device::HostControl:
+                error = HostControl(file, request, input, output);
+                break;
+            }
         }
         return kSuccess;
     }
@@ -189,7 +215,7 @@ struct Driver final : INvDrvServices {
             } else if (extra.Count() < sizeof(u32)) {
                 error = kBadParameter;
             } else {
-                error = Control(request, input, output);
+                error = ControlGpu(request, input, output);
                 if (!error) {
                     std::memcpy(extra.Bytes().data(), &kTpcMask, sizeof(kTpcMask));
                 }
@@ -209,7 +235,27 @@ private:
         return fd < files.size() && files[fd] ? kOk : kInvalidState;
     }
 
-    static u32 Control(u32 request, In input, Out output) {
+    static u32 HostControl(File& file, u32 request, In input, Out output) {
+        constexpr u32 kRegister = 0xc004001f;
+        constexpr u32 kUnregister = 0xc0040020;
+        if (request != kRegister && request != kUnregister) {
+            Unimplemented("nns::nvdrv::INvDrvServices::Ioctl::HostControl");
+            return kNotImplemented;
+        }
+        u32 slot;
+        if (input.Count() < sizeof(slot) || output.Count() < sizeof(slot)) {
+            return kBadParameter;
+        }
+        std::memcpy(&slot, input.Bytes().data(), sizeof(slot));
+        if (slot >= file.events.size()) {
+            return kBadParameter;
+        }
+        file.events[slot] = request == kRegister ? MakeRef<Event>() : Ref<Event>{};
+        std::memcpy(output.Bytes().data(), &slot, sizeof(slot));
+        return kOk;
+    }
+
+    static u32 ControlGpu(u32 request, In input, Out output) {
         if (request == 0x80044701) {
             constexpr u32 kZcullContextSize = 1;
             if (output.Count() < sizeof(u32)) {
