@@ -1,12 +1,24 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <future>
 
 #include "os/fs/vfs/romfs.hpp"
 #include "session/core/romfs.hpp"
 
 namespace lichii::session::headless {
+
+bool FlushSnapshot(auto& file, const ContinueLoad& progress) {
+    auto flushed = std::async(std::launch::async, [&file] { return file.Flush(); });
+    while (flushed.wait_for(std::chrono::milliseconds{100}) == std::future_status::timeout) {
+        if (!progress()) {
+            return false;
+        }
+    }
+    return flushed.get() && progress();
+}
 
 template <typename Backing>
 class Snapshot {
@@ -34,8 +46,8 @@ public:
         return true;
     }
 
-    bool Finish(std::span<const u8> header) {
-        if (!Append(0, header) || !file_.Flush()) {
+    bool Finish(std::span<const u8> header, const ContinueLoad& progress) {
+        if (!Append(0, header) || !FlushSnapshot(file_, progress)) {
             return false;
         }
         std::rotate(extents_.begin(), extents_.end() - 1, extents_.end());
@@ -147,7 +159,7 @@ Mount BuildSnapshot(const std::filesystem::path& path, const ContinueLoad& progr
     if (metadata.size() > limit - offset) {
         return std::unexpected(Fatal{FatalKind::CannotLoad, bounds, {}});
     }
-    if (!image->Append(offset, metadata) || !image->Finish(header)) {
+    if (!image->Append(offset, metadata) || !image->Finish(header, progress)) {
         return std::unexpected(Fatal{FatalKind::CannotLoad, disk, {}});
     }
     return os::service::fs::RomFs{offset + metadata.size(), [image](u64 start, std::span<u8> bytes) {

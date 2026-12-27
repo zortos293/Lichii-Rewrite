@@ -105,11 +105,12 @@ Windows), including case and spaces. A component cannot contain `/`, `\` or `:`.
 generated image including alignment and tables.
 
 Each launch builds a private snapshot before guest entry. Allow enough temporary space for the
-data and tables and include the copy time in `--timeout-ms` (the default is 10 seconds). The
-worker copies in 256 KiB chunks, skips all-zero chunks, and keeps an index in memory. The
+data and tables and include both copy and flush time in `--timeout-ms` (the default is 10 seconds).
+The worker copies in 256 KiB chunks, skips all-zero chunks, and keeps an index in memory.
+It sends heartbeats while the final flush is pending. A failed copy or flush aborts the launch. The
 temporary file is anonymous on POSIX and exclusive with delete-on-close on Windows. A RAM-backed
 temporary filesystem uses system memory for its contents. The snapshot is immutable after
-loading, not an atomic snapshot of concurrent host edits. A failed copy aborts the launch.
+loading, not an atomic snapshot of concurrent host edits.
 
 The guest sees only the immutable bytes through `fsp-srv` commands 200 (current process) and
 201 (matching program ID). A different ID or no mount returns `TargetNotFound`. The worker

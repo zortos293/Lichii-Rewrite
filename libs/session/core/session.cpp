@@ -231,11 +231,8 @@ private:
         if (configured_ && configured_->romfs) {
             options.mount_romfs = [this, services]() -> std::optional<Fatal> {
                 auto image = headless::MountRomFs(*configured_->romfs, [this, next = Clock::now()]() mutable {
-                    if (Clock::now() < next) {
-                        return true;
-                    }
-                    next = Clock::now() + 100ms;
-                    if (pulse_) {
+                    if (pulse_ && Clock::now() >= next) {
+                        next = Clock::now() + 100ms;
                         pulse_(host_.user);
                     }
                     std::lock_guard lock{mutex_};
