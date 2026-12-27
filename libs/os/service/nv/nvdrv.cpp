@@ -293,6 +293,7 @@ private:
     }
 
     u32 MapCommand(u32 request, std::array<u32, 8>& args) {
+        constexpr u32 kPageSize = 4096;
         constexpr u32 kCreate = 0xc0080101;
         constexpr u32 kFromId = 0xc0080103;
         constexpr u32 kAlloc = 0xc0200104;
@@ -333,8 +334,8 @@ private:
             break;
         case kAlloc: {
             const u64 address = args[6] | (static_cast<u64>(args[7]) << 32);
-            const u32 align = std::max(args[3], 4096u);
-            if (map.allocation || !std::has_single_bit(align) || !address || address % align ||
+            const u32 align = std::max(args[3], kPageSize);
+            if (map.allocation || !std::has_single_bit(align) || !address || address % kPageSize ||
                 !client.Memory().Access(address, map.size, MemoryPermission::ReadWrite)) {
                 return kBadParameter;
             }
@@ -344,7 +345,7 @@ private:
         case kParam: {
             const auto& a = map.allocation;
             const std::array<u32, 6> values{map.size,
-                                            a ? a->alignment : 4096u,
+                                            a ? a->alignment : kPageSize,
                                             a ? static_cast<u32>(a->address) : 0,
                                             a ? 0x40000000u : 0,
                                             a ? a->kind : 0,
