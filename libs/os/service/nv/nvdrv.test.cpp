@@ -95,6 +95,28 @@ TEST_CASE_METHOD(Nv, "nvmap ioctls check guest backing and return it on last fre
     Map(fd, 0xc0180105, {handle}, 11);
 }
 
+TEST_CASE_METHOD(Nv, "nvmap keeps the requested alignment separate from page-aligned CPU backing") {
+    Initialize();
+    const auto fd = Open("/dev/nvmap");
+    const auto handle = Map(fd, 0xc0080101, {8192})[1];
+    constexpr u32 kAddress = kBacking + 4096;
+    constexpr u32 kAlignment = 128 * 1024;
+    static_assert(kAddress % 4096 == 0 && kAddress % kAlignment != 0);
+
+    Map(fd, 0xc0200104, {handle, 0, 1, 3 * 4096, 0, 0, kAddress}, 4);
+    Map(fd, 0xc0200104, {handle, 0, 1, kAlignment, 0, 0, kAddress + 1}, 4);
+    auto& arena = dynamic_cast<memory::Arena&>(process->Memory());
+    REQUIRE(arena.Protect(kAddress + 4096, 4096, MemoryPermission::Read).Ok());
+    Map(fd, 0xc0200104, {handle, 0, 1, kAlignment, 0, 0, kAddress}, 4);
+    REQUIRE(arena.Protect(kAddress + 4096, 4096, MemoryPermission::ReadWrite).Ok());
+
+    Map(fd, 0xc0200104, {handle, 0, 1, kAlignment, 0, 0, kAddress});
+    Map(fd, 0xc0200104, {handle, 0, 1, 4096, 0, 0, kAddress + 4096}, 4);
+    REQUIRE(Map(fd, 0xc00c0109, {handle, 2})[2] == kAlignment);
+    REQUIRE(Map(fd, 0xc00c0109, {handle, 3})[2] == kAddress);
+    REQUIRE(Map(fd, 0xc0180105, {handle}) == Args{handle, 0, kAddress, 0, 8192, 0});
+}
+
 TEST_CASE_METHOD(Nv, "ioctl shape and permission failures cannot publish a mapping") {
     Initialize();
     const auto fd = Open("/dev/nvmap");
