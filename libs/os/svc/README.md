@@ -44,6 +44,27 @@ limit is 96 if the loader supplies none. A handle to an exited thread can retain
 slot. The scheduler collects exited workers before a full slot table rejects a new
 thread. The process has 120 slots and uses ordered cores, three on Switch or six on Switch 2.
 
+## Switch 1 undefined instructions
+
+For an A64 `UndefinedInstruction`, the guest gets the first chance to handle the trap.
+The kernel enters the process at its initial PC with X0 = `0x104` and X1 pointing to the
+`0x78`-byte frame at `GetInfo(UserExceptionContextAddress) + 0x148`. SP points just
+below the frame, aligned to 16 bytes. The frame belongs to one thread at a time.
+The CPU reports an undefined instruction, not a distinct system-register syndrome.
+The frame records that class with the A64 instruction length and the faulting PC.
+
+Only the handling thread can restore X0–X8, LR, SP, PC and NZCV with
+`ReturnFromException(0)`. The kernel does not advance the saved PC. A nonzero result
+or an exit during delivery leaves the fault visible to `Guest::Fault()`. A nested
+fault stops the process. Breakpoints and memory faults still stop directly.
+
+The ABI follows [Switchbrew's exception handling notes](https://switchbrew.org/wiki/SVC#Exception_handling)
+and the libnx authors' [trap descriptor and frame](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/include/switch/arm/thread_context.h#L37-L97).
+The [libnx entry stub](https://github.com/switchbrew/libnx/blob/846b36ed45ee65afaafc683edc77cb115b58c689/nx/source/runtime/exception.s#L19-L27)
+declines an exception when the application supplies no handler. That is not a guest pass.
+
+## Resource lifetimes
+
 `CreateEvent` reserves one event until the last reference to either endpoint goes away,
 including references held by waiters. It uses the process limit, defaulting to 800.
 

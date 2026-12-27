@@ -1,5 +1,6 @@
 #include "os/svc/kernel.hpp"
 
+#include <algorithm>
 #include <random>
 
 #include "base/log.hpp"
@@ -8,6 +9,22 @@ namespace lichii::os::svc {
 
 using namespace result::svc;
 using result::svc::kInvalidHandle;
+
+namespace {
+
+constexpr u64 kExceptionOffset = 0x148;
+constexpr u64 kTrapDescriptor = 0x104;
+constexpr u32 kUndefinedA64Syndrome = 1u << 25;
+
+struct ExceptionFrame {
+    std::array<u64, 9> x{};
+    u64 lr, sp, pc;
+    u32 pstate, afsr0{}, afsr1{}, esr;
+    u64 far;
+};
+static_assert(sizeof(ExceptionFrame) == 0x78);
+
+} // namespace
 
 Kernel::Kernel(Ref<Process> owner, std::shared_ptr<service::ServiceRegistry> services,
                ipc::ServiceOptions options)
@@ -35,6 +52,7 @@ Result Guest::Start(cpu::Registers initial, i32 priority, i32 core) {
     }
     kernel.started = true;
     kernel.default_core = core;
+    kernel.entry_pc = initial.pc;
     auto& limits = kernel.process->Limits();
     if (!limits.Limit(LimitableResource::Threads) && !limits.SetLimit(LimitableResource::Threads, 96)) {
         return kLimitReached;
@@ -134,8 +152,12 @@ Result Kernel::Start(Handle handle) {
     }
     auto result = scheduler.Start(*thread, [this, entry](GuestThread& guest) {
         guest.Cpu().Run(*entry);
-        const std::scoped_lock finish{mutex};
-        if (--running_ == 0) {
+        std::unique_lock finish{mutex};
+        --running_;
+        if (handling && handling->thread_id == guest.Info().id && !stopped) {
+            finish.unlock();
+            Stop();
+        } else if (running_ == 0) {
             stopped = true;
             done.notify_all();
         }
@@ -150,6 +172,9 @@ void Kernel::Stop(std::optional<cpu::Exception> exception, std::string error) {
     const std::scoped_lock lock{mutex};
     if (!stopped && !error.empty()) {
         host_error = std::move(error);
+    }
+    if (!exception && handling) {
+        exception = handling->original;
     }
     if (exception && !fault) {
         fault = exception;
@@ -238,6 +263,10 @@ cpu::Next Host::Svc(cpu::Registers& registers, u32 number) noexcept {
             }
         } else {
             Dispatch(*this, self_, number, std::span{registers.x}.first<8>());
+            if (exception_result_) {
+                FinishException(registers, *exception_result_);
+                exception_result_.reset();
+            }
         }
     } catch (const std::exception& error) {
         Log(LogLevel::Error, "svc", "SVC {:#x}: {}", number, error.what());
@@ -252,9 +281,84 @@ cpu::Next Host::Poll(cpu::Registers&) noexcept {
     return kernel_.scheduler.Poll(self_) ? cpu::Next::Resume : cpu::Next::Exit;
 }
 
-cpu::Next Host::Raise(cpu::Registers&, const cpu::Exception& exception) noexcept {
-    kernel_.Stop(exception);
-    return cpu::Next::Exit;
+cpu::Next Host::Raise(cpu::Registers& registers, const cpu::Exception& exception) noexcept {
+    if (exception.kind != cpu::Exception::Kind::UndefinedInstruction ||
+        self_.Owner().Info().platform != Platform::Switch) {
+        kernel_.Stop(exception);
+        return cpu::Next::Exit;
+    }
+    {
+        std::unique_lock lock{kernel_.mutex};
+        if (kernel_.handling && kernel_.handling->thread_id == self_.Info().id) {
+            lock.unlock();
+            kernel_.Stop(exception);
+            return cpu::Next::Exit;
+        }
+        if (kernel_.handling) {
+            kernel_.scheduler.Release(self_);
+            kernel_.done.wait(lock, [&] { return kernel_.stopped || !kernel_.handling; });
+        }
+        if (kernel_.stopped) {
+            return cpu::Next::Exit;
+        }
+        kernel_.handling = Kernel::UserException{self_.Info().id, exception};
+    }
+    if (!kernel_.scheduler.Poll(self_)) {
+        return cpu::Next::Exit;
+    }
+    const auto address = kernel_.arena->Regions().kernel.address + kExceptionOffset;
+    const auto flags =
+        registers.negative << 31 | registers.zero << 30 | registers.carry << 29 | registers.overflow << 28;
+    ExceptionFrame frame{.lr = registers.x[30],
+                         .sp = registers.sp,
+                         .pc = registers.pc,
+                         .pstate = flags,
+                         .esr = kUndefinedA64Syndrome,
+                         .far = registers.pc};
+    std::ranges::copy_n(registers.x.begin(), frame.x.size(), frame.x.begin());
+    if (!kernel_.arena->Write(address, frame)) {
+        kernel_.Stop(exception);
+        return cpu::Next::Exit;
+    }
+    registers.x[0] = kTrapDescriptor;
+    registers.x[1] = address;
+    registers.sp = address & ~u64{15};
+    registers.pc = kernel_.entry_pc;
+    registers.negative = registers.zero = registers.carry = registers.overflow = 0;
+    return cpu::Next::Resume;
+}
+
+void Host::ReturnFromException(Thread&, Result result) {
+    exception_result_ = result;
+}
+
+void Host::FinishException(cpu::Registers& registers, Result result) {
+    std::unique_lock lock{kernel_.mutex};
+    if (!kernel_.handling || kernel_.handling->thread_id != self_.Info().id) {
+        lock.unlock();
+        kernel_.Stop({}, "ReturnFromException outside the handling thread");
+        return;
+    }
+    const auto address = kernel_.arena->Regions().kernel.address + kExceptionOffset;
+    const auto frame = kernel_.arena->Read<ExceptionFrame>(address);
+    if (!result.Ok() || !frame) {
+        const auto original = kernel_.handling->original;
+        lock.unlock();
+        Log(LogLevel::Warning, "svc", "ReturnFromException {:#x} at {:#x}, instruction {:#x}", result.raw,
+            original.address, original.detail);
+        kernel_.Stop(original);
+        return;
+    }
+    std::ranges::copy(frame->x, registers.x.begin());
+    registers.x[30] = frame->lr;
+    registers.sp = frame->sp;
+    registers.pc = frame->pc;
+    registers.negative = frame->pstate >> 31;
+    registers.zero = frame->pstate >> 30 & 1;
+    registers.carry = frame->pstate >> 29 & 1;
+    registers.overflow = frame->pstate >> 28 & 1;
+    kernel_.handling.reset();
+    kernel_.done.notify_all();
 }
 
 u64 Host::Ticks() noexcept {
