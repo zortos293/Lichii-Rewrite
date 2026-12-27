@@ -1,5 +1,6 @@
 #include "os/service/vi/client.test.hpp"
 
+#include "base/unimplemented.hpp"
 #include "os/kernel/kernel.results.hpp"
 
 namespace lichii::os::service::nv {
@@ -150,6 +151,69 @@ TEST_CASE_METHOD(Nv, "control GPU: pointer input, mapped Ioctl3 outputs and even
     REQUIRE(reply[3] == 0);
     REQUIRE(Open("/dev/nvhost-ctrl-gpu") == fd);
     REQUIRE(GetEvent(driver, query) != event);
+}
+
+constexpr u32 kRegister = 0xc004001f;
+constexpr u32 kUnregister = 0xc0040020;
+
+TEST_CASE_METHOD(Nv, "host control owns registered event slots for the lifetime of each descriptor") {
+    Initialize();
+    const auto fd = Open(std::string_view{"/dev/nvhost-ctrl\0", 17});
+    const auto other = Open("/dev/nvhost-ctrl");
+    auto query = Request(4, 2).Arg(0, fd).Arg(1, 0x10000000u);
+    REQUIRE(Send(driver, query)[8] == 4);
+    Map(fd, kRegister, {0});
+    const auto event = GetEvent(driver, query);
+    REQUIRE_FALSE(event->IsSignaled());
+    REQUIRE(GetEvent(driver, Request(4, 2).Arg(0, fd).Arg(1, 0u)) == event);
+    Map(other, kRegister, {0});
+    REQUIRE(GetEvent(driver, Request(4, 2).Arg(0, other).Arg(1, 0x10000000u)) != event);
+    Map(fd, kRegister, {0});
+    const auto replacement = GetEvent(driver, query);
+    REQUIRE(replacement != event);
+    REQUIRE(Map(fd, kRegister, {63}) == Args{63});
+    auto last = Request(4, 2).Arg(0, fd).Arg(1, 0x1000003fu);
+    const auto distinct = GetEvent(driver, last);
+    REQUIRE(distinct != event);
+    Map(fd, kUnregister, {0});
+    REQUIRE(Send(driver, query)[3] == 0);
+    REQUIRE(GetEvent(driver, last) == distinct);
+    Map(fd, kRegister, {0});
+    REQUIRE(GetEvent(driver, query) != replacement);
+    REQUIRE(Send(driver, Request(2, 1).Arg(0, fd))[8] == 0);
+    REQUIRE(Send(driver, last)[8] == 8);
+    REQUIRE(Open("/dev/nvhost-ctrl") == fd);
+    REQUIRE(Send(driver, last)[8] == 4);
+    REQUIRE_FALSE(distinct->IsSignaled());
+}
+
+TEST_CASE_METHOD(Nv, "host control rejects malformed slots, GPU ioctls and unsupported waits") {
+    Initialize();
+    const auto fd = Open("/dev/nvhost-ctrl");
+    const auto gpu = Open("/dev/nvhost-ctrl-gpu");
+    REQUIRE(process->Memory().Write(kIn, 1u));
+    REQUIRE(Send(driver, Ioctl(fd, kRegister, 3))[8] == 4);
+    auto short_output =
+        Request(1, 2).Pointer(kIn, 4).Map(0, 0, true).Map(kOut, 3).Arg(0, fd).Arg(1, kRegister);
+    REQUIRE(Send(driver, short_output)[8] == 4);
+    auto query = Request(4, 2).Arg(0, fd).Arg(1, 0x10000001u);
+    REQUIRE(Send(driver, query)[8] == 4);
+    REQUIRE(Send(driver, Ioctl(fd, kRegister, 4, kIn))[8] == 0);
+    const auto event = GetEvent(driver, query);
+    REQUIRE(GetEvent(driver, Request(4, 2).Arg(0, gpu).Arg(1, 1u)) != event);
+    for (const u32 id : {64u, 0x10000041u, 0x10010001u, 0x20000001u}) {
+        Map(fd, kRegister, {id}, 4);
+        Map(fd, kUnregister, {id}, 4);
+        REQUIRE(Send(driver, Request(4, 2).Arg(0, fd).Arg(1, id))[8] == 4);
+    }
+    Map(gpu, kRegister, {1}, 1);
+    Map(fd, 0x80044701, {}, 1);
+    Map(fd, 0xc010001e, {1, 1, 0xffffffff, 1}, 1);
+    REQUIRE(std::ranges::any_of(UnimplementedCalls(), [](const auto& call) {
+        return call.name == "nns::nvdrv::INvDrvServices::Ioctl::HostControl";
+    }));
+    REQUIRE(GetEvent(driver, query) == event);
+    REQUIRE_FALSE(event->IsSignaled());
 }
 
 } // namespace
