@@ -17,8 +17,19 @@ Three virtual devices open. Nothing opens a host device or forwards a host ioctl
 | Device | Supported requests |
 | --- | --- |
 | `/dev/nvmap` | Create, FromId, Alloc, Free, Param, GetId |
-| `/dev/nvhost-ctrl-gpu` | Zcull context size, TPC masks including Ioctl3, copied events 1–3 |
+| `/dev/nvhost-ctrl-gpu` | GPU characteristics, Zcull context size and geometry, TPC masks including Ioctl3, copied events 1–3 |
 | `/dev/nvhost-ctrl` | EventRegister, EventUnregister, QueryEvent for registered slots 0–63 |
+
+`GetCharacteristics` (`0xc0b04705`, Ioctl only) returns a 160-byte GM20B profile
+after a 16-byte header. The caller supplies space for the full profile and a
+nonzero address token. The driver updates the size and echoes the token without
+dereferencing it. The chip and memory geometry describe the Switch 1 GPU, not
+the host. Unlike ScarletNX, this service reports no allocatable page sizes,
+driver feature flags or channel engine classes. It has no GPU address space,
+syncpoint source, profiling or submission path.
+
+`ZCullGetInfo` (`0x80284702`) returns ten words of region geometry. It does not
+save or restore depth data. Both requests check the buffers before writing.
 
 `/dev/nvhost-ctrl` owns a separate table per descriptor. Registration creates an
 unsignaled event. Query by slot or `0x10000000 | slot` copies the same event.
@@ -47,6 +58,9 @@ game, guest driver or firmware.
 ## Sources
 
 - [ScarletNX nvdrv.c and adjacent ioctl definitions](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/hle/services/nvdrv.c)
+- [ScarletNX GM20B profile and Zcull geometry](https://github.com/scarletnx/ScarletNX/blob/e1ceb819bd2b48d11322bafc7852584c6c0a5c84/src/nx/hle/services/nvdrv.c#L1838-L1988),
+  [Lichii control GPU](https://github.com/zortos293/lichii/blob/04a8bc894f230718690995677cb3cf6f9673a229/src/core/hle/service/nvdrv/devices/nvhost_ctrl_gpu.cpp#L279-L429)
+  and [libnx 4.12.0 requests](https://github.com/switchbrew/libnx/blob/7644c9b26099aa2d2145bc72a21ee24190e92085/nx/source/nvidia/ioctl/nvhost-ctrl-gpu.c#L7-L128).
 - [libnx framebuffer allocation](https://github.com/switchbrew/libnx/blob/dbcc1beafc6b47b5ffbeb8ba82463a7d45da40bb/nx/source/display/framebuffer.c#L79-L101)
   and [nvMapCreate validation](https://github.com/switchbrew/libnx/blob/dbcc1beafc6b47b5ffbeb8ba82463a7d45da40bb/nx/source/nvidia/map.c#L32-L56).
 - [Lichii initialization and NvResult handling](https://github.com/zortos293/lichii/blob/ce9a6ca748bb841702f7b91dbaad85fc187c6cb6/src/core/hle/service/nvdrv/nvdrv_interface.cpp)
