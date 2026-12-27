@@ -1,11 +1,16 @@
 #include "session/core/guest.hpp"
 
+#include <bit>
 #include <filesystem>
 #include <fstream>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "os/fs/vfs/romfs.hpp"
 #include "os/service/family.hpp"
+#include "os/service/fs/client.test.hpp"
+#include "os/service/fs/fs.results.hpp"
+#include "session/core/romfs.hpp"
 
 namespace lichii::session {
 namespace {
@@ -58,6 +63,75 @@ TEST_CASE("The session runs an NRO to ExitProcess and retains its snapshot") {
     CHECK_FALSE(snapshot.lichii_version.empty());
     CHECK_FALSE(app.guest.Join());
     CHECK(snapshot == app.guest.Snapshot());
+}
+
+std::vector<u8> Assets(u8 value) {
+    using Tables = os::fs::vfs::RomFsTables;
+    Tables tables;
+    auto root = tables.Root();
+    tables.AddFile(root, "data", Tables::kStart, 4);
+    std::vector<u8> image(Tables::kStart + 4);
+    image[Tables::kStart] = value;
+    image.append_range(tables.Finish(image, image.size()));
+    const std::array<u64, 7> header{0x54455341, 0, 0, 0, 0, 0x38, image.size()};
+    std::vector<u8> assets;
+    assets.append_range(std::bit_cast<std::array<u8, sizeof(header)>>(header));
+    assets.append_range(image);
+    return assets;
+}
+
+TEST_CASE("NRO storage keeps its own snapshot alive until the last reader closes") {
+    Homebrew app{kExitProcess};
+    std::ifstream file{app.boot.path, std::ios::binary};
+    std::vector<u8> source{std::istreambuf_iterator<char>{file}, {}};
+    source.append_range(Assets(42));
+    std::weak_ptr<const std::vector<u8>> lifetime;
+    os::service::fs::RomFs reader;
+    {
+        auto bytes = std::make_shared<const std::vector<u8>>(std::move(source));
+        lifetime = bytes;
+        auto first = headless::MountNroRomFs(std::move(bytes));
+        REQUIRE(first);
+        reader = *first;
+    }
+    REQUIRE_FALSE(lifetime.expired());
+    std::array<u8, 1> byte{};
+    REQUIRE(reader.Read(os::fs::vfs::RomFsTables::kStart, byte));
+    CHECK(byte[0] == 42);
+    reader = {};
+    CHECK(lifetime.expired());
+}
+
+TEST_CASE("Repeated NRO starts replace storage without replacing the selected card") {
+    using os::service::fs::test::Request;
+    auto client = std::make_shared<os::service::fs::test::Client>();
+    Homebrew app{kExitProcess};
+    const auto size = std::filesystem::file_size(app.boot.path);
+    auto sd = os::fs::vfs::Volume::Card();
+    REQUIRE(sd->Create("/marker", os::fs::vfs::Kind::File).Ok());
+    auto launch = [&](u8 value) {
+        std::filesystem::resize_file(app.boot.path, size);
+        if (value) {
+            const auto assets = Assets(value);
+            std::ofstream file{app.boot.path, std::ios::binary | std::ios::app};
+            REQUIRE(file.write(reinterpret_cast<const char*>(assets.data()),
+                               static_cast<std::streamsize>(assets.size())));
+        }
+        REQUIRE_FALSE(app.guest.Start(app.boot, {client, &client->registry}, {.sd = sd}));
+        REQUIRE(app.guest.WaitUntil(Clock::now() + 10s));
+        REQUIRE_FALSE(app.guest.Join());
+        const auto proxy = client->Service("fsp-srv");
+        client->Send(proxy, Request(1, 2).Pid());
+        client->Send(client->Object(proxy, Request(18)), Request(7).Path("/marker"));
+        return proxy;
+    };
+    const auto first = client->Object(launch(42), Request(200));
+    const auto second = client->Object(launch(73), Request(200));
+    client->Send(launch(0), Request(200), os::result::fs::kTargetNotFound);
+    for (const auto& [handle, value] : {std::pair{first, 42}, std::pair{second, 73}}) {
+        client->Send(handle, Request(0, 4).Map(1).Arg(0, u64{0x200}).Arg(2, 1u));
+        CHECK(client->buffer[0] == value);
+    }
 }
 
 TEST_CASE("A guest breakpoint is not a successful exit") {

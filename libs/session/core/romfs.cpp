@@ -3,6 +3,8 @@
 #include <cstring>
 #include <fstream>
 
+#include "os/loader/loader.hpp"
+
 namespace lichii::session::headless {
 namespace {
 
@@ -72,6 +74,25 @@ bool ValidLayout(std::span<const u8> image) {
 }
 
 } // namespace
+
+Mount MountNroRomFs(std::shared_ptr<const std::vector<u8>> nro) {
+    const auto app = os::loader::InspectNro(*nro);
+    if (!app) {
+        return std::unexpected(Fatal{FatalKind::CannotLoad, "Invalid NRO layout", {}});
+    }
+    const auto image = app->romfs;
+    if (image.empty()) {
+        return os::service::fs::RomFs{};
+    }
+    if (!ValidLayout(image)) {
+        return std::unexpected(Fatal{FatalKind::CannotLoad, "Invalid plain RomFS layout", {}});
+    }
+    const std::shared_ptr<const u8> data{std::move(nro), image.data()};
+    return os::service::fs::RomFs{image.size(), [data](u64 offset, std::span<u8> output) {
+                                      std::memcpy(output.data(), data.get() + offset, output.size());
+                                      return true;
+                                  }};
+}
 
 Mount MountRomFs(const RomFsInput& source, const ContinueLoad& progress) try {
     if (source.kind == RomFsKind::Directory) {

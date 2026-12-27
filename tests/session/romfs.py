@@ -51,11 +51,46 @@ def run(status, *args, error=None):
     assert result["relaunches"] == result["child_code"] == 0, result
     if error:
         assert error in proc.stderr, proc
-    if status == 0:
+    if status == 0 and "--exefs" in args:
         assert result["title_id"] == f"{program:016X}", result
         assert result["build_ids"] == ["02" * 32, "01" * 32], result
     elif error != "Guest breakpoint":
         assert "build_ids" not in result, result
+
+
+def test_nro():
+    path = root / "storage.nro"
+    segment = 65536
+    nro = bytearray(5 * segment)
+    struct.pack_into("<I", nro, 0, 0x14000020)
+    struct.pack_into("<4sII", nro, 0x10, b"NRO0", 0, len(nro))
+    struct.pack_into("<6I", nro, 0x20, 0, 3 * segment, 3 * segment, segment, 4 * segment, segment)
+    by_program = struct.pack("<Q", program)
+    assert code.count(by_program) == 1
+    nro[0x80:0x80 + len(code)] = code.replace(by_program, bytes(8))
+    payload = image(b"embedded")
+    icon = b"icon!"
+    offset = 0x38 + len(icon)
+
+    def aset(data, start=offset):
+        return struct.pack("<4sI6Q", b"ASET", 0, 0x38, len(icon), 0, 0, start, len(data)) + icon + data
+
+    def check(assets, status=0, error=None):
+        path.write_bytes(nro + assets)
+        run(status, str(path), error=error)
+        assert path.read_bytes() == nro + assets
+
+    check(b"")
+    check(aset(b""))
+    struct.pack_into("<I", nro, 0x18080, len(payload))
+    nro[0x18084:0x18084 + len(payload)] = payload
+    check(aset(payload))
+    check(aset(image(b"changed!")), 1, "Guest breakpoint")
+    check(aset(payload)[:-1], 1, "Invalid NRO layout")
+    check(aset(payload, offset - 1), 1, "Invalid NRO layout")
+    check(aset(payload, (1 << 64) - 1), 1, "Invalid NRO layout")
+    check(aset(payload[:-1]), 1, "Invalid plain RomFS layout")
+    check(aset(payload))
 
 
 def test_metadata():
@@ -176,6 +211,7 @@ with tempfile.TemporaryDirectory(dir=".") as work:
         test_metadata()
         test_directory()
         sys.exit(0)
+    test_nro()
     first = image(b"a\x00b\xff\x01\x02\x03!")
     second = image(b"a\x00b\xff\x01\x02\x03?")
     romfs.write_bytes(first)

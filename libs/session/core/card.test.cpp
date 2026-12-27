@@ -5,6 +5,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "os/service/fs/client.test.hpp"
+
 namespace lichii::session::headless {
 namespace {
 
@@ -24,7 +26,10 @@ TEST_CASE("only the selected SD mode and synthetic report cross the session boun
     REQUIRE(command);
     const auto card = Card::Prepare(std::get<DebugRequest>(*command).json);
     REQUIRE(card);
-    REQUIRE(card->Services()->Contains("fsp-srv"));
+    using os::service::fs::test::Request;
+    os::service::fs::test::Client client({.sd = card->sd});
+    const auto sd = client.Object(client.proxy, Request(18));
+    client.Send(sd, Request(7).Path("/amberlith/mode"));
     CHECK_FALSE(card->sd->Open("/unrelated", 1));
     auto mode = card->sd->Open("/amberlith/mode", 1);
     REQUIRE(mode);

@@ -67,13 +67,6 @@ std::unique_ptr<Card> Card::Prepare(std::string_view json) {
     return card;
 }
 
-std::shared_ptr<os::service::ServiceRegistry> Card::Services() const {
-    auto services = std::make_shared<os::service::ServiceRegistry>();
-    os::service::InstallFamilies(*services);
-    os::service::fs::Register(*services, {.sd = sd});
-    return services;
-}
-
 bool Card::Resume() {
     return Read(*sd, "/amberlith/mode", kMaxMode) == mode_ &&
            journal_.Resume(Text(mode_), Text(Read(*sd, kJournalPath, kMaxJournal)),

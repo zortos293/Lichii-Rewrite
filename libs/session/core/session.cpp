@@ -219,14 +219,15 @@ private:
         if (!guest_) {
             return fake_.Load(*boot);
         }
-        auto services = card_ ? card_->Services() : std::make_shared<os::service::ServiceRegistry>();
-        if (!card_) {
-            os::service::InstallFamilies(*services);
-        }
+        auto services = std::make_shared<os::service::ServiceRegistry>();
+        os::service::InstallFamilies(*services);
         if (configured_ && boot) {
             configured_->Prepare(card_ != nullptr);
         }
         auto options = configured_ ? configured_->options : GuestOptions{};
+        if (card_) {
+            options.sd = card_->sd;
+        }
         if (configured_ && configured_->romfs) {
             options.mount_romfs = [this, services]() -> std::optional<Fatal> {
                 auto image = headless::MountRomFs(*configured_->romfs, [this, next = Clock::now()]() mutable {
